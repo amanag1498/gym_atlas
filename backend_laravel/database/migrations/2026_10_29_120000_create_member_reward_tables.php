@@ -51,7 +51,7 @@ return new class extends Migration
             $table->json('metadata')->nullable();
             $table->timestamps();
             $table->index(['member_id', 'local_date']);
-            $table->index(['gym_id', 'member_membership_id', 'local_date']);
+            $table->index(['gym_id', 'member_membership_id', 'local_date'], 'reward_events_gym_membership_date_idx');
             $table->index(['type', 'source_type', 'source_id']);
         });
 
@@ -68,7 +68,7 @@ return new class extends Migration
             $table->date('started_on');
             $table->date('ended_on')->nullable();
             $table->timestamps();
-            $table->index(['member_membership_id', 'started_on', 'ended_on']);
+            $table->index(['member_membership_id', 'started_on', 'ended_on'], 'reward_pauses_membership_dates_idx');
         });
 
         Schema::create('member_reward_exits', function (Blueprint $table): void {

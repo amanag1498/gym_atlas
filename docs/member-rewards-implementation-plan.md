@@ -1,6 +1,6 @@
 # Gym Atlas Rewards implementation plan
 
-Status: Phases 1–4 implemented locally; Phase 5 local validation completed. Rewards remain behind the disabled launch gate. No rewards migration or app build has been deployed.
+Status: Phases 1–4 implemented locally; Phase 5 local validation completed. Rewards remain behind the disabled launch gate. The first production migration attempt stopped on a MySQL index-name limit; its partially created tables need recovery before retry. No rewards app build has been deployed.
 
 ## Member experience
 
@@ -74,7 +74,7 @@ The backend has a reward ledger, launch gate, join and renewal awards, daily ste
 
 | Gate | Local result |
 | --- | --- |
-| Data migration, ledger, scoring and API | In-memory SQLite migration and the full Laravel suite passed on 29 October: 583 tests, 5,220 assertions. Focused referral tests cover new and verified accounts, post-attribution activity, duplicate conversion, per-gym conversion, existing membership rejection, and deleted-visit reversal. |
+| Data migration, ledger, scoring and API | In-memory SQLite migration and the full Laravel suite passed after the MySQL index-name fix: 584 tests, 5,279 assertions. Focused referral tests cover new and verified accounts, post-attribution activity, duplicate conversion, per-gym conversion, existing membership rejection, and deleted-visit reversal. |
 | Request-level member journey | A single integration test passes through membership scoring, a real attendance service check-in, member step-sync API, owner perk and achievement APIs, member ranking and claim APIs, and owner reversal. It verifies the resulting global/gym totals and retained claim. |
 | Correction and retry review | Historical step reductions reverse unearned tiers and later increases reissue them once. Reissued milestone and badge events stay idempotent on retries. A replacement first visit can rebuild a reversed gym referral conversion. A future launch timestamp keeps the API and awards gated. |
 | Attendance and workout edge cases | Reward service tests cover the workout/check-in boundary, delayed check-in, late steps, Sunday/closure skipping, freeze/resume, exit/rejoin, same-day multiple gyms, idempotency, and correction replay. |
@@ -86,4 +86,10 @@ The backend has a reward ledger, launch gate, join and renewal awards, daily ste
 
 Member artifacts: `flutter_member_app/build/app/outputs/bundle/release/app-release.aab` (SHA-256 `d0472f7a14d0973190b8546a230cd53e191dca12622c80f136129ed9844b0627`) and `flutter_member_app/build/ios/ipa/Gym Atlas.ipa` (SHA-256 `2f54ac4582a9af9f0ec83ad1d4ff9c23bf76575afcf2c661bf26530329b6d5cc`). Xcode's first IPA export failed because its copy step picked Homebrew rsync; re-exporting the same archive with the system rsync first in `PATH` succeeded. Local `codesign --verify` reports `CSSMERR_TP_NOT_TRUSTED`, so the signing chain should be checked on a trusted release machine before distribution.
 
-Claude Code review, on-device verification, Admin distribution signing if the Admin app is shipped to stores, and production deployment are outstanding release gates. The final local pass found no connected Android device or booted iOS simulator. The Member AAB passes `jarsigner -verify`; the exported IPA still reports `CSSMERR_TP_NOT_TRUSTED` under local `codesign --verify`. No production switch, historical backfill, upload, or deployment was performed.
+Claude Code review, on-device verification, Admin distribution signing if the Admin app is shipped to stores, and production deployment are outstanding release gates. The final local pass found no connected Android device or booted iOS simulator. The Member AAB passes `jarsigner -verify`; the exported IPA still reports `CSSMERR_TP_NOT_TRUSTED` under local `codesign --verify`. No production rewards switch or historical backfill was performed during local validation.
+
+### MySQL migration retry after the first failed production attempt
+
+The first rewards migration initially used two Laravel-generated index names longer than MySQL's 64-character identifier limit. Both indexes now have explicit short names. The three rewards migrations have been audited for index and foreign-key names, and the in-memory migration test checks every created index name.
+
+MySQL can leave tables created before a failed `ALTER TABLE` even when Laravel has not marked the migration complete. Before retrying, back up the production database and inspect `migrate:status`, table existence, and row counts. The first failure at `member_reward_events` can leave `gym_closures`, `branch_reward_schedules`, and `member_reward_events`. Only if all three are empty and the first migration remains pending, drop those three newly created tables in a maintenance window, pull the fixed code, and rerun `php artisan migrate --force`. Do not run `migrate:fresh` or drop any existing application tables.
