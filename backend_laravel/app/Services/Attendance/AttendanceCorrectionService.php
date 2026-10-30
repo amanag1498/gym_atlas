@@ -8,6 +8,7 @@ use App\Models\AttendanceLog;
 use App\Models\Branch;
 use App\Models\Gym;
 use App\Models\User;
+use App\Services\Rewards\MemberRewardService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -59,6 +60,8 @@ class AttendanceCorrectionService
 
         DB::transaction(function () use ($request, $reviewer, $notes): void {
             $requestedAt = Carbon::parse($request->requested_check_in_at);
+            $originalDate = $request->attendanceLog?->checked_in_at?->copy()
+                ->timezone(config('rewards.timezone'))->toDateString();
 
             if ($request->attendanceLog) {
                 $log = $request->attendanceLog;
@@ -96,6 +99,15 @@ class AttendanceCorrectionService
             $request->reviewed_by = $reviewer->id;
             $request->reviewed_at = now();
             $request->save();
+
+            $newDate = $requestedAt->copy()->timezone(config('rewards.timezone'))->toDateString();
+            $fromDate = $originalDate !== null && $originalDate < $newDate ? $originalDate : $newDate;
+            app(MemberRewardService::class)->rebuildAttendanceRewardsFrom(
+                (int) $request->member_id,
+                $fromDate,
+                'correction:'.$request->id,
+                $reviewer,
+            );
         });
 
         return $request->fresh(['attendanceLog', 'member', 'requestedByUser', 'reviewedByUser']);

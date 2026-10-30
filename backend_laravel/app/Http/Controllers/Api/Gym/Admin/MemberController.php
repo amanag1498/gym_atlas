@@ -21,6 +21,8 @@ use App\Services\Member\MemberAppService;
 use App\Services\Members\GymMemberAccessService;
 use App\Services\Members\MemberEmailInvitationService;
 use App\Services\Members\MemberGymInvitationService;
+use App\Services\Privacy\ConsentService;
+use App\Services\Users\AppPresenceService;
 use App\Services\Users\ManagedUserService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
@@ -37,6 +39,8 @@ class MemberController extends Controller
         private readonly MemberGymInvitationService $memberGymInvitationService,
         private readonly MemberEmailInvitationService $memberEmailInvitationService,
         private readonly GymMemberAccessService $gymMemberAccessService,
+        private readonly ConsentService $consentService,
+        private readonly AppPresenceService $appPresenceService,
     ) {}
 
     public function index(Request $request)
@@ -174,6 +178,8 @@ class MemberController extends Controller
                 'activity_logs' => ActivityLogResource::collection($timeline['activity_logs']),
                 'activity_timeline' => $timeline['activity_timeline'],
                 'member_timeline' => $timeline['member_timeline'],
+                'consent_state' => $this->consentService->state($member),
+                'member_app_presence' => $this->appPresenceService->summary($member, 'member'),
             ],
         );
     }

@@ -58,6 +58,33 @@ class ReportController extends Controller
         return $this->respond($request, 'leads');
     }
 
+    public function export(Request $request, string $type)
+    {
+        $gym = $this->scopeResolver->resolveGym($request, true);
+        $branch = $this->scopeResolver->resolveBranch($request, false);
+        $branchIds = $this->scopeResolver->branchesQuery($request->user())
+            ->where('gym_id', $gym->id)
+            ->pluck('branches.id')
+            ->map(fn (mixed $id): int => (int) $id)
+            ->all();
+        $branchScopeId = $branch?->id ?? (count($branchIds) === 1 ? $branchIds[0] : null);
+        abort_unless($this->scopedPermissionResolver->hasPermission($request->user(), PermissionName::GymDashboardView->value, $gym->id, $branchScopeId), 403, 'You do not have permission to export reports.');
+        if ($request->user()->hasRole(RoleName::GymStaff->value)) {
+            abort_unless($this->scopedPermissionResolver->hasCustomPermission($request->user(), 'view_reports', $gym->id, $branchScopeId), 403);
+        }
+        $filters = $this->reportService->parseFilters($request, $gym, $branch ? [(int) $branch->id] : $branchIds);
+        $dataset = $this->reportService->buildExport($type, $gym, $filters);
+
+        return response()->streamDownload(function () use ($dataset): void {
+            $handle = fopen('php://output', 'w');
+            fputcsv($handle, $dataset['export_columns'] ?? $dataset['columns']);
+            foreach ($dataset['export_rows'] ?? $dataset['rows'] as $row) {
+                fputcsv($handle, $row);
+            }
+            fclose($handle);
+        }, 'gym-'.$dataset['key'].'-'.now()->format('Ymd-His').'.csv', ['Content-Type' => 'text/csv']);
+    }
+
     private function respond(Request $request, string $type)
     {
         $gym = $this->scopeResolver->resolveGym($request, true);

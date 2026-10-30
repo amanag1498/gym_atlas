@@ -11,6 +11,22 @@ class MemberRepository implements SmartAttendanceCheckInClient {
 
   Future<Map<String, dynamic>> fetchContext() async =>
       _client.get('/member/context');
+  Future<Map<String, dynamic>> fetchRewards() async =>
+      _client.get('/member/rewards');
+  Future<Map<String, dynamic>> applyReferralCode(String code) =>
+      _client.post('/member/referral/apply', data: {'code': code});
+  Future<Map<String, dynamic>> claimRewardPerk(int perkId) =>
+      _client.post('/member/rewards/perks/$perkId/claim');
+  Future<Map<String, dynamic>> updateRewardProfile({
+    required bool leaderboardVisible,
+    String? displayName,
+  }) => _client.put(
+    '/member/rewards/profile',
+    data: {
+      'leaderboard_visible': leaderboardVisible,
+      'display_name': displayName,
+    },
+  );
   Future<Map<String, dynamic>> fetchEvents({int page = 1, int perPage = 100}) =>
       _client.get(
         '/member/events',

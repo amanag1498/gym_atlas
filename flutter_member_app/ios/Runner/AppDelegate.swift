@@ -1,12 +1,16 @@
+#if SMART_ATTENDANCE_ENABLED
 import CoreBluetooth
 import CoreLocation
-import Flutter
 import Security
+#endif
+import Flutter
 import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
+  #if SMART_ATTENDANCE_ENABLED
   private var smartAttendanceScanner: SmartAttendanceBleScanner?
+  #endif
 
   override func application(
     _ application: UIApplication,
@@ -14,6 +18,7 @@ import UIKit
   ) -> Bool {
     GeneratedPluginRegistrant.register(with: self)
 
+    #if SMART_ATTENDANCE_ENABLED
     guard let registrar = self.registrar(forPlugin: "SmartAttendanceBleScanner") else {
       return false
     }
@@ -40,11 +45,13 @@ import UIKit
       name: "com.techybugs.gymatlas.member/smart_attendance_ble_events",
       binaryMessenger: registrar.messenger()
     ).setStreamHandler(scanner)
+    #endif
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }
 
+#if SMART_ATTENDANCE_ENABLED
 private final class SmartAttendanceBleScanner: NSObject, FlutterStreamHandler, CBCentralManagerDelegate, CLLocationManagerDelegate {
   private let serviceUuid = CBUUID(string: "8b0f9c60-4f6d-4b40-9e8d-2d5d3f73a1a1")
   private let beaconUuid = UUID(uuidString: "8b0f9c60-4f6d-4b40-9e8d-2d5d3f73a1a1")!
@@ -763,3 +770,4 @@ private enum SmartAttendanceKeychain {
     case status(OSStatus)
   }
 }
+#endif

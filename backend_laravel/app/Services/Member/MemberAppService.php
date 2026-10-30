@@ -17,6 +17,7 @@ use App\Models\User;
 use App\Models\WorkoutPlan;
 use App\Models\WorkoutSession;
 use App\Services\Members\GymMemberAccessService;
+use App\Services\Rewards\MemberRewardService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -325,6 +326,7 @@ class MemberAppService
                     'payment_status' => $membership->payment_status,
                     'updated_at' => now(),
                 ])->save();
+                app(MemberRewardService::class)->endMembership($membership);
             }
 
             if ($profile !== null && $gymId !== null) {

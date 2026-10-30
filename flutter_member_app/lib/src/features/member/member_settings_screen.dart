@@ -669,7 +669,14 @@ Future<void> _openConsentManager(
 ) async {
   final items = (session.consentState['items'] as List<dynamic>? ?? const [])
       .whereType<Map>()
-      .map((value) => Map<String, dynamic>.from(value))
+      .map((value) {
+        final item = Map<String, dynamic>.from(value);
+        if (item['purpose'] == 'biometric_attendance') {
+          item['description'] =
+              'Use biometric identifiers to record gym visits when your gym offers it.';
+        }
+        return item;
+      })
       .toList();
   await showDialog<void>(
     context: context,

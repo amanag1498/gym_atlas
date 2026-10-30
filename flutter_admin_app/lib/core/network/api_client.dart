@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'dart:typed_data';
 
 import '../config/app_config.dart';
 
@@ -59,6 +60,18 @@ class ApiClient {
       queryParameters: queryParameters,
     );
     return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Uint8List> getBytes(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final response = await _dio.get<List<int>>(
+      path,
+      queryParameters: queryParameters,
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(response.data ?? const <int>[]);
   }
 
   Future<Map<String, dynamic>> post(

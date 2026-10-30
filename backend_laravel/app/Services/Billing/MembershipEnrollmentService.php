@@ -7,6 +7,7 @@ use App\Models\MemberMembership;
 use App\Models\MembershipPlan;
 use App\Models\Payment;
 use App\Models\User;
+use App\Services\Rewards\MemberRewardService;
 use Carbon\Carbon;
 use Illuminate\Validation\ValidationException;
 
@@ -74,6 +75,8 @@ class MembershipEnrollmentService
 
             $membership = $membership->fresh(['payments', 'membershipPlan']);
         }
+
+        app(MemberRewardService::class)->awardMembership($membership);
 
         return [
             'membership' => $membership,

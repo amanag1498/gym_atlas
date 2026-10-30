@@ -32,6 +32,7 @@ import java.util.UUID
 import kotlin.math.roundToInt
 
 class MainActivity : FlutterFragmentActivity() {
+    private val smartAttendanceEnabled = false
     private var smartAttendanceScanner: SmartAttendanceBleScanner? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -47,42 +48,44 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        val scanner = SmartAttendanceBleScanner(this)
-        smartAttendanceScanner = scanner
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            SMART_ATTENDANCE_BLE_CHANNEL,
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "startForegroundScan" -> scanner.start(result, background = false)
-                "startBackgroundScan" -> scanner.start(result, background = true)
-                "configureBackgroundAttendance" -> {
-                    val arguments = call.arguments as? Map<*, *>
-                    val baseUrl = arguments?.get("baseUrl")?.toString()?.trim().orEmpty()
-                    val accessToken = arguments?.get("accessToken")?.toString()?.trim().orEmpty()
-                    val gymId = (arguments?.get("gymId") as? Number)?.toLong()
-                    if (!baseUrl.startsWith("https://") || accessToken.isBlank() || gymId == null || gymId <= 0) {
-                        result.error("invalid_background_config", "Valid API, session, and gym details are required.", null)
-                    } else {
-                        val configStore = SmartAttendanceBackgroundConfigStore(this)
-                        if (configStore.load()?.gymId != gymId) {
-                            SmartAttendanceNativeSessionStore(this).clear()
+        if (smartAttendanceEnabled) {
+            val scanner = SmartAttendanceBleScanner(this)
+            smartAttendanceScanner = scanner
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                SMART_ATTENDANCE_BLE_CHANNEL,
+            ).setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startForegroundScan" -> scanner.start(result, background = false)
+                    "startBackgroundScan" -> scanner.start(result, background = true)
+                    "configureBackgroundAttendance" -> {
+                        val arguments = call.arguments as? Map<*, *>
+                        val baseUrl = arguments?.get("baseUrl")?.toString()?.trim().orEmpty()
+                        val accessToken = arguments?.get("accessToken")?.toString()?.trim().orEmpty()
+                        val gymId = (arguments?.get("gymId") as? Number)?.toLong()
+                        if (!baseUrl.startsWith("https://") || accessToken.isBlank() || gymId == null || gymId <= 0) {
+                            result.error("invalid_background_config", "Valid API, session, and gym details are required.", null)
+                        } else {
+                            val configStore = SmartAttendanceBackgroundConfigStore(this)
+                            if (configStore.load()?.gymId != gymId) {
+                                SmartAttendanceNativeSessionStore(this).clear()
+                            }
+                            configStore.save(
+                                SmartAttendanceBackgroundConfig(baseUrl.trimEnd('/'), accessToken, gymId),
+                            )
+                            result.success(null)
                         }
-                        configStore.save(
-                            SmartAttendanceBackgroundConfig(baseUrl.trimEnd('/'), accessToken, gymId),
-                        )
-                        result.success(null)
                     }
+                    "stopScan" -> scanner.stop(result)
+                    "androidSdkInt" -> result.success(Build.VERSION.SDK_INT)
+                    else -> result.notImplemented()
                 }
-                "stopScan" -> scanner.stop(result)
-                "androidSdkInt" -> result.success(Build.VERSION.SDK_INT)
-                else -> result.notImplemented()
             }
+            EventChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                SMART_ATTENDANCE_BLE_EVENTS_CHANNEL,
+            ).setStreamHandler(scanner)
         }
-        EventChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            SMART_ATTENDANCE_BLE_EVENTS_CHANNEL,
-        ).setStreamHandler(scanner)
     }
 
     override fun onDestroy() {

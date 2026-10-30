@@ -6,6 +6,7 @@ use App\Enums\PermissionName;
 use App\Enums\RoleName;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Gym\Admin\UpdateGymSettingsRequest;
+use App\Models\EmailDelivery;
 use App\Models\NotificationPreference;
 use App\Services\Audit\AuditLogService;
 use App\Services\Authorization\ScopedPermissionResolver;
@@ -34,6 +35,11 @@ class SettingController extends Controller
         return $this->success([
             ...$this->gymSettingService->all($gym),
             'notification_preferences' => $this->notificationPreferenceCatalogService->forUser($request->user()),
+            'recent_email_deliveries' => EmailDelivery::query()
+                ->where('gym_id', $gym->id)
+                ->latest()
+                ->take(12)
+                ->get(['id', 'recipient_email', 'subject', 'status', 'created_at']),
         ], 'Gym settings fetched successfully.');
     }
 

@@ -8,6 +8,7 @@ use App\Http\Resources\Workout\MemberDailyStepResource;
 use App\Models\MemberDailyStep;
 use App\Models\MemberProfile;
 use App\Services\Member\MemberAppService;
+use App\Services\Rewards\MemberRewardService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -70,6 +71,7 @@ class MemberStepController extends Controller
             return $existing->refresh();
         });
 
+        app(MemberRewardService::class)->awardSteps($record);
         $this->memberAppService->forgetStepSummaryCacheFor($user, $memberProfile);
 
         return $this->success(

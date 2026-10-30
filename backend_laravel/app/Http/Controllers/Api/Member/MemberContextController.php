@@ -12,6 +12,7 @@ use App\Http\Resources\Member\TrainerConnectionResource;
 use App\Http\Resources\User\UserResource;
 use App\Models\MemberGymInvitation;
 use App\Services\Member\MemberAppService;
+use App\Services\Rewards\MemberRewardService;
 use Illuminate\Http\Request;
 
 class MemberContextController extends Controller
@@ -75,6 +76,7 @@ class MemberContextController extends Controller
             'capabilities' => [
                 'workout_day_selection' => true,
                 'food_catalog' => true,
+                'rewards' => app(MemberRewardService::class)->enabled(),
             ],
             'gym_invitations' => [
                 'pending_count' => $pendingInvitations->count(),

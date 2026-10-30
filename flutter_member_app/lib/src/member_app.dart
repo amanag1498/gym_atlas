@@ -39,6 +39,9 @@ import 'features/smart_attendance/smart_attendance_session_store.dart';
 const _smartAttendanceTestToolsEnabled = bool.fromEnvironment(
   'SMART_ATTENDANCE_TEST_TOOLS',
 );
+// Release builds keep BLE attendance dormant until its native permissions and
+// store disclosures are deliberately restored for both platforms.
+const _smartAttendanceEnabled = false;
 
 class MemberApp extends StatefulWidget {
   const MemberApp({super.key});
@@ -215,7 +218,9 @@ class _MemberAppState extends State<MemberApp> with WidgetsBindingObserver {
     sessionController.addListener(_openPendingEventIfReady);
     sessionController.addListener(_openPendingTrialRequestsIfReady);
     sessionController.addListener(_openPendingHomeSectionIfReady);
-    sessionController.addListener(_syncSmartAttendanceScan);
+    if (_smartAttendanceEnabled) {
+      sessionController.addListener(_syncSmartAttendanceScan);
+    }
     _appLinkSubscription = _appLinks.uriLinkStream.listen(
       _openAppLink,
       onError: (Object exception) {
@@ -346,6 +351,7 @@ class _MemberAppState extends State<MemberApp> with WidgetsBindingObserver {
   }
 
   void _syncSmartAttendanceScan() {
+    if (!_smartAttendanceEnabled) return;
     final shouldScan =
         sessionController.isAuthenticated &&
         sessionController.hasRequiredConsent &&
@@ -371,6 +377,7 @@ class _MemberAppState extends State<MemberApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     _appLifecycleState = state;
+    if (!_smartAttendanceEnabled) return;
     final shouldScan =
         sessionController.isAuthenticated &&
         sessionController.hasRequiredConsent &&
@@ -547,7 +554,9 @@ class _MemberAppState extends State<MemberApp> with WidgetsBindingObserver {
     sessionController.removeListener(_openPendingEventIfReady);
     sessionController.removeListener(_openPendingTrialRequestsIfReady);
     sessionController.removeListener(_openPendingHomeSectionIfReady);
-    sessionController.removeListener(_syncSmartAttendanceScan);
+    if (_smartAttendanceEnabled) {
+      sessionController.removeListener(_syncSmartAttendanceScan);
+    }
     router.dispose();
     runtimeController.dispose();
     smartAttendanceController.dispose();
@@ -586,7 +595,8 @@ class _MemberAppState extends State<MemberApp> with WidgetsBindingObserver {
                   guides: memberGuides,
                   child: child ?? const SizedBox.shrink(),
                 );
-                if ((!kDebugMode && !_smartAttendanceTestToolsEnabled) ||
+                if (!_smartAttendanceEnabled ||
+                    (!kDebugMode && !_smartAttendanceTestToolsEnabled) ||
                     !session.isAuthenticated) {
                   return content;
                 }

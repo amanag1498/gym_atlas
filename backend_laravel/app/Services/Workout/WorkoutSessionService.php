@@ -13,6 +13,7 @@ use App\Models\WorkoutScheduleOverride;
 use App\Models\WorkoutSession;
 use App\Models\WorkoutSessionExercise;
 use App\Services\Member\MemberAppService;
+use App\Services\Rewards\MemberRewardService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -421,6 +422,8 @@ class WorkoutSessionService
                 ),
                 'runtime_state' => null,
             ]);
+
+            app(MemberRewardService::class)->awardWorkout($session);
 
             return $session->fresh('exercises.exercise', 'exercises.sets', 'plan', 'member');
         });

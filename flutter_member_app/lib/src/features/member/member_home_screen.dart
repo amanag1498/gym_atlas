@@ -33,6 +33,7 @@ import 'member_settings_screen.dart';
 import 'member_trial_requests_screen.dart';
 import 'member_workout_book_screen.dart';
 import 'member_repository.dart';
+import 'member_rewards_screen.dart';
 import 'workout_day_selection.dart';
 import 'services/step_sync_service.dart';
 import 'socket_service.dart';
@@ -113,6 +114,7 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
   List<Map<String, dynamic>> _history = const [];
   Map<String, dynamic> _progressSummary = const {};
   Map<String, dynamic> _logbookSummary = const {};
+  Map<String, dynamic> _rewards = const {};
   List<Map<String, dynamic>> _notifications = const [];
   List<Map<String, dynamic>> _publicGyms = const [];
   List<Map<String, dynamic>> _independentTrainers = const [];
@@ -167,6 +169,9 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
     );
     _logbookSummary = Map<String, dynamic>.from(
       previewData['logbook_summary'] as Map? ?? const {},
+    );
+    _rewards = Map<String, dynamic>.from(
+      previewData['rewards'] as Map? ?? const {},
     );
     _notifications = records('notifications');
     _publicGyms = records('public_gyms');
@@ -271,6 +276,9 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
           _memberRepository.fetchIndependentTrainers,
           label: 'independent trainers',
         ),
+        _recordMap(freshContext['capabilities'])['rewards'] == true
+            ? _safeMapRequest(_memberRepository.fetchRewards, label: 'rewards')
+            : Future.value(const <String, dynamic>{'data': null}),
       ]);
       _contextData = freshContext;
       final userData = _contextData['user'];
@@ -301,6 +309,7 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
       _independentTrainers = _coachingRecords(results[7]);
+      _rewards = _recordMap(results[8]['data']);
       final nextScope = _realtimeScope(_contextData, _independentTrainers);
       final token = sessionController.token;
       if (_socket != null && token != null && previousScope != nextScope) {
@@ -796,6 +805,15 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
         onOpenSettings: _openSettingsScreen,
         onOpenLogbook: _openLogbookScreen,
         onOpenWorkout: _openDashboardWorkoutPreview,
+        rewards: _rewards,
+        onOpenRewards: () => Navigator.of(context)
+            .push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    MemberRewardsScreen(repository: _memberRepository),
+              ),
+            )
+            .then((_) => _load()),
         gymRelationships: gymRelationships,
         selectedGymId: selectedGymId,
         onSwitchGym: _openGymSwitcher,
@@ -1603,6 +1621,146 @@ class _WorkspaceLabel extends StatelessWidget {
   }
 }
 
+class _RewardsHomeCard extends StatelessWidget {
+  const _RewardsHomeCard({required this.rewards, required this.onTap});
+
+  final Map<String, dynamic> rewards;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final global = _recordMap(rewards['global']);
+    final gym = _recordMap(rewards['gym']);
+    final globalPoints = (global['points'] as num?)?.toInt() ?? 0;
+    final gymPoints = (gym['points'] as num?)?.toInt() ?? 0;
+    final gymName = gym['gym_name']?.toString() ?? 'Your gym';
+    final globalStreak = _recordMap(rewards['global_streak']);
+    final gymStreak = _recordMap(gym['streak']);
+    final todaySteps = _recordMap(rewards['today_steps']);
+    final board = (gym.isEmpty ? global['top_ten'] : gym['top_ten']);
+    final leaders = (board as List? ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+
+    return Semantics(
+      button: true,
+      label: 'Open rewards and rankings',
+      explicitChildNodes: true,
+      child: PremiumCard(
+        onTap: onTap,
+        glowColor: AppColors.accentAmber,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: AppColors.accentAmber.withValues(alpha: 0.13),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Icon(
+                    Icons.emoji_events_rounded,
+                    color: AppColors.warning,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Rewards',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(
+                              color: AppColors.textPrimary,
+                              fontWeight: FontWeight.w800,
+                            ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        gym.isEmpty
+                            ? '$globalPoints global points · Rank #${global['private_rank'] ?? '—'}'
+                            : '$globalPoints global · $gymPoints at $gymName',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  color: AppColors.textMuted,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              gym.isEmpty
+                  ? 'Global visit streak: ${globalStreak['current_days'] ?? 0} days'
+                  : 'Gym streak: ${gymStreak['current_days'] ?? 0} · Global streak: ${globalStreak['current_days'] ?? 0}',
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              todaySteps['next_target'] == null
+                  ? 'Steps: ${todaySteps['points'] ?? 0}/20 points today'
+                  : 'Next step goal: ${todaySteps['next_target']} · ${todaySteps['points'] ?? 0}/20 points today',
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 14),
+            const Divider(height: 1, color: AppColors.stroke),
+            const SizedBox(height: 12),
+            Text(
+              gym.isEmpty ? 'Global top 10' : '$gymName top 10 · last 30 days',
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (leaders.isEmpty)
+              const Text('No members have joined the public board yet.')
+            else
+              ...leaders.map(
+                (leader) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      SizedBox(width: 34, child: Text('#${leader['rank']}')),
+                      Expanded(
+                        child: Text(
+                          leader['display_name']?.toString() ?? 'Member',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      Text('${leader['points'] ?? 0} pts'),
+                    ],
+                  ),
+                ),
+              ),
+            const SizedBox(height: 10),
+            Text(
+              'View your rank and point history',
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: AppColors.primary,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _DashboardPage extends StatelessWidget {
   const _DashboardPage({
     required this.userName,
@@ -1627,6 +1785,8 @@ class _DashboardPage extends StatelessWidget {
     required this.onOpenSettings,
     required this.onOpenLogbook,
     required this.onOpenWorkout,
+    required this.rewards,
+    required this.onOpenRewards,
     required this.gymRelationships,
     required this.selectedGymId,
     required this.onSwitchGym,
@@ -1654,6 +1814,8 @@ class _DashboardPage extends StatelessWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenLogbook;
   final ValueChanged<Map<String, dynamic>> onOpenWorkout;
+  final Map<String, dynamic> rewards;
+  final VoidCallback onOpenRewards;
   final List<Map<String, dynamic>> gymRelationships;
   final int? selectedGymId;
   final VoidCallback onSwitchGym;
@@ -1868,6 +2030,13 @@ class _DashboardPage extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
+            if (rewards['enabled'] == true) ...[
+              RevealOnBuild(
+                delay: const Duration(milliseconds: 45),
+                child: _RewardsHomeCard(rewards: rewards, onTap: onOpenRewards),
+              ),
+              const SizedBox(height: 16),
+            ],
             RevealOnBuild(
               delay: const Duration(milliseconds: 55),
               child: _DashboardSection(

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../core/models/session_models.dart';
 import '../../core/network/api_client.dart';
 
@@ -18,6 +20,112 @@ class AdminRepository {
     final response = await _apiClient.get('/gym/context');
     return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
   }
+
+  Future<Map<String, dynamic>> fetchRewardOverview(int gymId) async {
+    final response = await _apiClient.get(
+      '/gym/rewards/overview',
+      queryParameters: {'gym_id': gymId},
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<Map<String, dynamic>> fetchRewardPerks(int gymId) async {
+    final response = await _apiClient.get(
+      '/gym/rewards/perks',
+      queryParameters: {'gym_id': gymId},
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> createRewardPerk(int gymId, Map<String, dynamic> data) =>
+      _apiClient.post('/gym/rewards/perks', data: {'gym_id': gymId, ...data});
+
+  Future<void> disableRewardPerk(int gymId, int perkId) => _apiClient.post(
+    '/gym/rewards/perks/$perkId/disable',
+    data: {'gym_id': gymId},
+  );
+
+  Future<void> fulfillRewardPerkClaim(int gymId, int claimId) =>
+      _apiClient.post(
+        '/gym/rewards/perk-claims/$claimId/fulfill',
+        data: {'gym_id': gymId},
+      );
+
+  Future<void> updateGymRewardsEnabled(int gymId, bool enabled) =>
+      _apiClient.put(
+        '/gym/rewards/settings',
+        data: {'gym_id': gymId, 'gym_enabled': enabled},
+      );
+
+  Future<List<Map<String, dynamic>>> fetchRewardClosures(int gymId) async {
+    final response = await _apiClient.get(
+      '/gym/rewards/closures',
+      queryParameters: {'gym_id': gymId},
+    );
+    return (response['data'] as List? ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> searchRewardMembers(
+    int gymId,
+    String search,
+  ) async {
+    final response = await _apiClient.get(
+      '/gym/rewards/members',
+      queryParameters: {'gym_id': gymId, 'search': search},
+    );
+    return (response['data'] as List? ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
+
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchRewardAwards(
+    int gymId, {
+    int page = 1,
+  }) => fetchCollection(
+    '/gym/rewards/awards',
+    page: page,
+    perPage: 20,
+    queryParameters: {'gym_id': gymId},
+  );
+
+  Future<void> saveRewardWeeklyOff(
+    int gymId,
+    int branchId,
+    List<String> days,
+  ) => _apiClient.put(
+    '/gym/rewards/branches/$branchId/weekly-off',
+    data: {'gym_id': gymId, 'weekly_off': days},
+  );
+
+  Future<void> createRewardClosure(int gymId, Map<String, dynamic> payload) =>
+      _apiClient.post(
+        '/gym/rewards/closures',
+        data: {'gym_id': gymId, ...payload},
+      );
+
+  Future<void> removeRewardClosure(int gymId, int closureId) => _apiClient
+      .delete('/gym/rewards/closures/$closureId', data: {'gym_id': gymId});
+
+  Future<void> awardRewardAchievement(
+    int gymId,
+    Map<String, dynamic> payload,
+  ) => _apiClient.post(
+    '/gym/rewards/awards',
+    data: {'gym_id': gymId, ...payload},
+  );
+
+  Future<void> reverseRewardAchievement(
+    int gymId,
+    int eventId,
+    String reason,
+  ) => _apiClient.post(
+    '/gym/rewards/awards/$eventId/reverse',
+    data: {'gym_id': gymId, 'reason': reason},
+  );
 
   Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
     String path, {
@@ -104,12 +212,155 @@ class AdminRepository {
     data: {'assigned_trainer_user_id': assignedTrainerUserId},
   );
 
+  Future<void> activateMember(int memberId) =>
+      _apiClient.post('/gym/members/$memberId/activate');
+
+  Future<void> deactivateMember(int memberId) =>
+      _apiClient.post('/gym/members/$memberId/deactivate');
+
+  Future<void> removeMemberFromGym(int memberId) =>
+      _apiClient.delete('/gym/members/$memberId');
+
   Future<Map<String, dynamic>> fetchMembershipDetail(int membershipId) async {
     final response = await _apiClient.get(
       '/gym/member-memberships/$membershipId',
     );
     return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
   }
+
+  Future<void> reactivateMembership(int membershipId, {String? notes}) =>
+      _apiClient.post(
+        '/gym/member-memberships/$membershipId/reactivate',
+        data: {if (notes != null && notes.trim().isNotEmpty) 'notes': notes},
+      );
+
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchGymEvents({
+    int page = 1,
+    Map<String, dynamic>? filters,
+  }) => fetchCollection('/gym/events', page: page, queryParameters: filters);
+
+  Future<Map<String, dynamic>> createGymEvent(
+    Map<String, dynamic> payload,
+  ) async {
+    final response = await _apiClient.post('/gym/events', data: payload);
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> updateGymEvent(int eventId, Map<String, dynamic> payload) =>
+      _apiClient.put('/gym/events/$eventId', data: payload);
+
+  Future<void> cancelGymEvent(int eventId, {required String reason}) =>
+      _apiClient.post('/gym/events/$eventId/cancel', data: {'reason': reason});
+
+  Future<List<Map<String, dynamic>>> fetchGymEventRoster(int eventId) async {
+    final result = await fetchCollection(
+      '/gym/events/$eventId/bookings',
+      perPage: 100,
+    );
+    return result.items;
+  }
+
+  Future<void> updateGymEventAttendance(
+    int eventId,
+    int bookingId, {
+    required String status,
+  }) => _apiClient.put(
+    '/gym/events/$eventId/bookings/$bookingId/attendance',
+    data: {'status': status},
+  );
+
+  Future<Map<String, dynamic>> fetchBiometricDevices() async {
+    final response = await _apiClient.get('/gym/biometric-devices');
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<Map<String, dynamic>> fetchMemberBiometricEnrollments(
+    int memberId,
+  ) async {
+    final response = await _apiClient.get(
+      '/gym/members/$memberId/biometric-enrollments',
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> requestMemberBiometricEnrollment(
+    int memberId, {
+    required List<int> deviceIds,
+    required List<String> modalities,
+  }) => _apiClient.post(
+    '/gym/members/$memberId/biometric-enrollments',
+    data: {'device_ids': deviceIds, 'modalities': modalities},
+  );
+
+  Future<Map<String, dynamic>> createBiometricDevice(
+    Map<String, dynamic> payload,
+  ) async {
+    final response = await _apiClient.post(
+      '/gym/biometric-devices',
+      data: payload,
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> updateBiometricDevice(
+    int deviceId,
+    Map<String, dynamic> payload,
+  ) => _apiClient.put('/gym/biometric-devices/$deviceId', data: payload);
+
+  Future<void> toggleBiometricDevice(int deviceId) =>
+      _apiClient.post('/gym/biometric-devices/$deviceId/toggle');
+
+  Future<Map<String, dynamic>> rotateBiometricDeviceSecret(int deviceId) async {
+    final response = await _apiClient.post(
+      '/gym/biometric-devices/$deviceId/rotate-secret',
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<Map<String, dynamic>> testBiometricDeviceConnection(
+    int deviceId,
+  ) async {
+    final response = await _apiClient.post(
+      '/gym/biometric-devices/$deviceId/test-connection',
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<Map<String, dynamic>> fetchSmartAttendanceHubs() async {
+    final response = await _apiClient.get('/gym/smart-attendance-hubs');
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<Map<String, dynamic>> createSmartAttendanceHub(
+    Map<String, dynamic> payload,
+  ) async {
+    final response = await _apiClient.post(
+      '/gym/smart-attendance-hubs',
+      data: payload,
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> updateSmartAttendanceHub(
+    int hubId,
+    Map<String, dynamic> payload,
+  ) => _apiClient.put('/gym/smart-attendance-hubs/$hubId', data: payload);
+
+  Future<void> toggleSmartAttendanceHub(int hubId) =>
+      _apiClient.post('/gym/smart-attendance-hubs/$hubId/toggle');
+
+  Future<Map<String, dynamic>> rotateSmartAttendanceHubSecret(int hubId) async {
+    final response = await _apiClient.post(
+      '/gym/smart-attendance-hubs/$hubId/rotate-secret',
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> confirmBiometricEnrollment(int linkId) =>
+      _apiClient.post('/gym/biometric-enrollments/$linkId/confirm');
+
+  Future<void> revokeBiometricEnrollment(int linkId) =>
+      _apiClient.post('/gym/biometric-enrollments/$linkId/revoke');
 
   Future<Map<String, dynamic>> fetchPlatformGymDetail(int gymId) async {
     final response = await _apiClient.get('/platform-admin/gyms/$gymId');
@@ -943,6 +1194,35 @@ class AdminRepository {
 
   Future<void> collectGymPayment(Map<String, dynamic> payload) =>
       _apiClient.post('/gym/payments', data: payload);
+
+  Future<void> reversePayment(int paymentId, {required String reason}) =>
+      _apiClient.post(
+        '/gym/payments/$paymentId/reverse',
+        data: {'reason': reason},
+      );
+
+  Future<void> createGymLedgerEntry(Map<String, dynamic> payload) =>
+      _apiClient.post('/gym/payments/ledger-entries', data: payload);
+
+  Future<void> reverseGymLedgerEntry(int entryId, {required String reason}) =>
+      _apiClient.post(
+        '/gym/payments/ledger-entries/$entryId/reverse',
+        data: {'reason': reason},
+      );
+
+  Future<Uint8List> fetchPaymentInvoice(int paymentId) =>
+      _apiClient.getBytes('/gym/payments/$paymentId/invoice');
+
+  Future<Uint8List> exportGymReport(
+    String type, {
+    Map<String, dynamic>? filters,
+  }) => _apiClient.getBytes(
+    '/gym/reports/export/$type',
+    queryParameters: filters,
+  );
+
+  Future<Uint8List> exportGymAuditLogs({Map<String, dynamic>? filters}) =>
+      _apiClient.getBytes('/gym/audit-logs/export', queryParameters: filters);
   Future<void> manualAttendance(Map<String, dynamic> payload) =>
       _apiClient.post('/gym/attendance/manual', data: payload);
   Future<void> scanAttendance(Map<String, dynamic> payload) =>

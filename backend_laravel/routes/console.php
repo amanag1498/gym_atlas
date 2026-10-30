@@ -3,6 +3,7 @@
 use App\Enums\ReminderType;
 use App\Services\Events\EventService;
 use App\Services\Notification\ReminderService;
+use App\Services\Rewards\MemberRewardService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -35,6 +36,11 @@ Schedule::command('notifications:prune-fcm-tokens')
 Schedule::command('memberships:reconcile-lifecycle')
     ->dailyAt('00:10')
     ->name('membership-lifecycle-reconciliation')
+    ->withoutOverlapping();
+Schedule::call(fn () => app(MemberRewardService::class)->reconcileStartedMemberships())
+    ->dailyAt('00:30')
+    ->timezone('Asia/Kolkata')
+    ->name('started-membership-rewards')
     ->withoutOverlapping();
 Schedule::command('biometric:reconcile-devices')
     ->everyMinute()

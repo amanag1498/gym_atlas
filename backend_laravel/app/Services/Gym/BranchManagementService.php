@@ -5,6 +5,7 @@ namespace App\Services\Gym;
 use App\Models\Branch;
 use App\Models\Gym;
 use App\Services\Media\GymImageService;
+use App\Services\Rewards\MemberRewardService;
 use App\Support\Scheduling\OperatingHours;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -46,8 +47,13 @@ class BranchManagementService
         }
         $payload = $this->buildPayload($branch->gym, $data, $branch);
         $facilityIds = Arr::get($data, 'facility_ids');
+        $oldWeeklyOff = $branch->weekly_off ?: [];
+        $oldTimings = $branch->timings;
 
         $branch->update($payload);
+        if ($oldWeeklyOff !== ($branch->weekly_off ?: []) || $oldTimings !== $branch->timings) {
+            app(MemberRewardService::class)->recordBranchScheduleChange($branch, $oldWeeklyOff, $oldTimings, $request?->user());
+        }
 
         if (is_array($facilityIds)) {
             $branch->facilities()->sync($facilityIds);

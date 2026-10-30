@@ -66,6 +66,7 @@ class GymSettingService
             'billing_settings_placeholder' => null,
             'staff_permission_defaults' => [],
             'transactional_email_enabled' => true,
+            'member_rewards_enabled' => false,
         ];
     }
 }

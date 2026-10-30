@@ -15,6 +15,7 @@ use App\Services\Audit\AuditLogService;
 use App\Services\Authorization\ScopeResolver;
 use App\Services\Biometric\BiometricAdapterCatalog;
 use App\Services\Biometric\BiometricEnrollmentService;
+use App\Services\Biometric\EbioServerClient;
 use Illuminate\Http\Request;
 
 class BiometricDeviceController extends Controller
@@ -82,6 +83,51 @@ class BiometricDeviceController extends Controller
         return $this->success($this->devicePayload($device), 'Biometric device updated.');
     }
 
+    public function toggle(Request $request, BiometricDevice $device)
+    {
+        $gym = $this->authorizeDevice($request, $device);
+        $wasActive = $device->is_active;
+        $device->forceFill([
+            'is_active' => ! $wasActive,
+            'status' => $wasActive ? 'disabled' : 'pending',
+        ])->save();
+        $this->audit->log('gym.biometric_device.toggled', 'update', $request, $device, $gym, $device->branch,
+            ['is_active' => $wasActive], ['is_active' => $device->is_active]);
+
+        return $this->success($this->devicePayload($device->load('branch')), $device->is_active ? 'Device enabled.' : 'Device disabled.');
+    }
+
+    public function rotateSecret(Request $request, BiometricDevice $device)
+    {
+        $gym = $this->authorizeDevice($request, $device);
+        $secret = $this->enrollments->rotateSecret($device);
+        $this->audit->log('gym.biometric_device.secret_rotated', 'update', $request, $device, $gym, $device->branch);
+
+        return $this->success([
+            'device' => $this->devicePayload($device->fresh(['branch'])),
+            'device_secret' => $secret,
+            'event_endpoint' => url("/api/biometric/devices/{$device->uuid}/events"),
+        ], 'Device secret rotated. Update the connector immediately.');
+    }
+
+    public function testConnection(Request $request, BiometricDevice $device, EbioServerClient $client)
+    {
+        $this->authorizeDevice($request, $device);
+        abort_unless($device->adapter_key === 'essl_ebioserver', 422, 'Connection testing is available for eBioServer devices.');
+        $result = $client->testConnection($device);
+        $device->forceFill([
+            'status' => $result['ok'] ? 'connected' : 'error',
+            'last_seen_at' => $result['ok'] ? now() : $device->last_seen_at,
+            'last_error' => $result['ok'] ? null : $result['message'],
+        ])->save();
+
+        return $this->success([
+            'device' => $this->devicePayload($device->fresh(['branch'])),
+            'connected' => (bool) $result['ok'],
+            'message' => $result['message'],
+        ], $result['message'], $result['ok'] ? 200 : 422);
+    }
+
     public function enroll(EnrollMemberBiometricRequest $request, User $member)
     {
         [$gym, $profile] = $this->profile($request, $member);
@@ -131,6 +177,14 @@ class BiometricDeviceController extends Controller
         abort_unless((int) $link->gym_id === (int) $gym->id && (int) $link->member_profile_id === (int) $profile->id, 404);
 
         return [$gym, $profile];
+    }
+
+    private function authorizeDevice(Request $request, BiometricDevice $device)
+    {
+        $gym = $this->scope->resolveGym($request, true);
+        abort_unless((int) $device->gym_id === (int) $gym->id && $this->scope->canAccessBranch($request->user(), $device->branch_id), 404);
+
+        return $gym;
     }
 
     private function devicePayload(BiometricDevice $device): array

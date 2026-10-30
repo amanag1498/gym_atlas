@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\Member\MemberAppService;
 use App\Services\Notification\NotificationService;
 use App\Services\Notification\TransactionalEmailService;
+use App\Services\Rewards\MemberRewardService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -75,6 +76,8 @@ class MemberMembershipLifecycleService
         $membership->paused_at = now()->startOfDay();
         $membership->save();
 
+        app(MemberRewardService::class)->pauseMembership($membership);
+
         $this->syncMemberProfileFromMembership($membership->fresh(['member.memberProfile']));
         $this->cancelAttendanceInactivityReminders($membership);
         $this->notifyMemberOfPause($membership);
@@ -113,6 +116,8 @@ class MemberMembershipLifecycleService
         }
 
         $membership->save();
+
+        app(MemberRewardService::class)->resumeMembership($membership);
 
         $this->syncMemberProfileFromMembership($membership->fresh(['member.memberProfile']));
         $this->notifyMemberOfResume($membership, $pausedDays);
@@ -158,6 +163,7 @@ class MemberMembershipLifecycleService
             $membership = MemberMembership::query()->lockForUpdate()->findOrFail($membership->id);
             $membership->status = MembershipStatus::Cancelled->value;
             $membership->save();
+            app(MemberRewardService::class)->endMembership($membership);
 
             $member = $membership->member()->first();
             $memberProfile = $member instanceof User

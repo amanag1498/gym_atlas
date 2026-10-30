@@ -7,10 +7,14 @@ use App\Enums\PaymentStatus;
 use App\Enums\RoleName;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Billing\MarkMembershipPaymentStatusRequest;
+use App\Http\Requests\Billing\ReversePaymentRequest;
 use App\Http\Requests\Billing\StoreGymPaymentRequest;
 use App\Http\Requests\Billing\StorePaymentRequest;
+use App\Http\Requests\Web\Gym\ReverseGymLedgerEntryRequest;
+use App\Http\Requests\Web\Gym\StoreGymLedgerEntryRequest;
 use App\Http\Resources\Billing\MemberMembershipResource;
 use App\Http\Resources\Billing\PaymentResource;
+use App\Models\GymLedgerEntry;
 use App\Models\MemberMembership;
 use App\Models\MemberProfile;
 use App\Models\Payment;
@@ -19,7 +23,9 @@ use App\Services\Audit\AuditLogService;
 use App\Services\Authorization\ScopedPermissionResolver;
 use App\Services\Authorization\ScopeResolver;
 use App\Services\Billing\BillingAccessService;
+use App\Services\Billing\PaymentInvoicePdfService;
 use App\Services\Billing\PaymentService;
+use App\Services\Gym\GymLedgerService;
 use App\Services\Members\GymMemberAccessService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -33,6 +39,8 @@ class PaymentController extends Controller
         private readonly ScopeResolver $scopeResolver,
         private readonly ScopedPermissionResolver $scopedPermissionResolver,
         private readonly GymMemberAccessService $gymMemberAccessService,
+        private readonly GymLedgerService $gymLedgerService,
+        private readonly PaymentInvoicePdfService $paymentInvoicePdfService,
     ) {}
 
     public function index(Request $request)
@@ -133,6 +141,75 @@ class PaymentController extends Controller
             PaymentResource::make($payment->load(['member', 'membership.membershipPlan', 'branch', 'collector', 'receipt'])),
             'Payment fetched successfully.'
         );
+    }
+
+    public function invoice(Payment $payment, Request $request)
+    {
+        $this->billingAccessService->assertGymAccess($request->user(), $payment->gym_id);
+        $this->billingAccessService->assertBranchAccess($request->user(), $payment->gym_id, $payment->branch_id);
+        $this->assertBillingViewAccess($request, $payment->gym_id, $payment->branch_id);
+        $invoice = $this->paymentInvoicePdfService->generate($payment);
+
+        return response($invoice['content'], 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$invoice['filename'].'"',
+            'Content-Length' => (string) strlen($invoice['content']),
+        ]);
+    }
+
+    public function reverse(ReversePaymentRequest $request, Payment $payment)
+    {
+        $gym = $this->billingAccessService->assertGymAccess($request->user(), $payment->gym_id);
+        $branch = $this->billingAccessService->assertBranchAccess($request->user(), $payment->gym_id, $payment->branch_id);
+        $this->assertCollectPaymentAccess($request, $payment->gym_id, $payment->branch_id);
+        $oldValues = $payment->toArray();
+        $reversed = $this->paymentService->reversePayment($payment->fresh(['membership.membershipPlan', 'receipt']), $request->validated('reason'));
+        $this->auditLogService->log('gym.payment.reversed', 'update', $request, $reversed, $gym, $branch, $oldValues, $reversed->toArray(), context: ['reason' => $request->validated('reason')]);
+
+        return $this->success(PaymentResource::make($reversed), 'Payment reversed successfully.');
+    }
+
+    public function ledgerEntries(Request $request)
+    {
+        $gym = $this->scopeResolver->resolveGym($request, true);
+        $branch = $this->scopeResolver->resolveBranch($request, false);
+        $this->assertBillingViewAccess($request, $gym->id, $branch?->id);
+        $query = GymLedgerEntry::query()->with(['branch', 'createdBy'])->where('gym_id', $gym->id)
+            ->when($branch, fn (Builder $builder) => $builder->where('branch_id', $branch->id))
+            ->latest('occurred_at');
+        $entries = $query->paginate((int) $request->integer('per_page', 20));
+
+        return $this->paginated($entries, $entries->getCollection()->map(fn (GymLedgerEntry $entry): array => $entry->toArray()), 'Finance ledger fetched successfully.');
+    }
+
+    public function storeLedgerEntry(StoreGymLedgerEntryRequest $request)
+    {
+        $gym = $this->scopeResolver->resolveGym($request, true);
+        $branch = $this->scopeResolver->resolveBranch($request, false);
+        $branchId = $request->integer('branch_id') ?: $branch?->id;
+        $this->assertCollectPaymentAccess($request, $gym->id, $branchId);
+        if ($branchId) {
+            abort_unless($this->scopeResolver->canAccessBranch($request->user(), $branchId), 403);
+        }
+        $entry = $this->gymLedgerService->createManualEntry($gym, $request->user(), [...$request->validated(), 'branch_id' => $branchId]);
+        $this->auditLogService->log('gym.ledger.entry.created', 'create', $request, $entry, $gym, $entry->branch, newValues: $entry->toArray());
+
+        return $this->success($entry, 'Ledger entry recorded successfully.', 201);
+    }
+
+    public function reverseLedgerEntry(ReverseGymLedgerEntryRequest $request, GymLedgerEntry $ledgerEntry)
+    {
+        $gym = $this->scopeResolver->resolveGym($request, true);
+        abort_unless((int) $ledgerEntry->gym_id === (int) $gym->id, 404);
+        $this->assertCollectPaymentAccess($request, $gym->id, $ledgerEntry->branch_id);
+        if ($ledgerEntry->branch_id) {
+            abort_unless($this->scopeResolver->canAccessBranch($request->user(), $ledgerEntry->branch_id), 404);
+        }
+        $oldValues = $ledgerEntry->toArray();
+        $reversed = $this->gymLedgerService->reverseManualEntry($ledgerEntry, $request->user(), $request->validated('reason'));
+        $this->auditLogService->log('gym.ledger.entry.reversed', 'update', $request, $reversed, $gym, $reversed->branch, $oldValues, $reversed->toArray(), context: ['reason' => $request->validated('reason')]);
+
+        return $this->success($reversed, 'Ledger entry reversed successfully.');
     }
 
     public function history(MemberMembership $memberMembership, Request $request)

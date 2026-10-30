@@ -16,6 +16,9 @@ import 'admin_repository.dart';
 import 'diet_plans_workspace.dart';
 import 'communications_workspace.dart';
 import 'notification_preferences_sheet.dart';
+import 'gym_operations_workspace.dart';
+import 'gym_rewards_workspace.dart';
+import 'admin_file_export.dart';
 
 Map<String, dynamic> _recordMap(Object? value) {
   return Map<String, dynamic>.from(value as Map? ?? const {});
@@ -170,6 +173,10 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
         Icons.qr_code_scanner_rounded,
         formType: _AdminFormType.attendance,
       ),
+      _AdminDestination('Events', Icons.event_available_rounded),
+      _AdminDestination('Rewards', Icons.emoji_events_rounded),
+      _AdminDestination('Biometric Devices', Icons.fingerprint_rounded),
+      _AdminDestination('Smart Attendance', Icons.bluetooth_searching_rounded),
       _AdminDestination(
         'Trial Requests',
         Icons.flag_rounded,
@@ -209,6 +216,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     }
 
     if (user.activeRole == 'branch_manager') {
+      if (destination.title == 'Rewards') return false;
       if (destination.title == 'Staff') {
         return user.hasAnyPermission(['manage_staff']);
       }
@@ -246,6 +254,14 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       case 'Payments':
         return user.hasAnyPermission(['view_billing']);
       case 'Attendance':
+        return user.hasAnyPermission([
+          'attendance.manage',
+          'manage_attendance',
+        ]);
+      case 'Events':
+        return user.hasAnyPermission(['event.view', 'event.manage']);
+      case 'Biometric Devices':
+      case 'Smart Attendance':
         return user.hasAnyPermission([
           'attendance.manage',
           'manage_attendance',
@@ -361,6 +377,23 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                       onOpenForm: (type, {prefill}) =>
                           _showFormSheet(type, prefill: prefill),
                       onOpenMemberDetail: _openMemberDetail,
+                    )
+                  : selected.title == 'Rewards'
+                  ? GymRewardsWorkspace(
+                      key: ValueKey(selected.title),
+                      appUser: user,
+                      repository: _repository,
+                    )
+                  : const {
+                      'Events',
+                      'Biometric Devices',
+                      'Smart Attendance',
+                    }.contains(selected.title)
+                  ? GymOperationsWorkspace(
+                      key: ValueKey(selected.title),
+                      title: selected.title,
+                      appUser: user,
+                      repository: _repository,
                     )
                   : selected.title == 'Trial Requests'
                   ? _TrialRequestsWorkspaceSection(
@@ -915,6 +948,31 @@ class __CollectionSectionState extends State<_CollectionSection> {
       if (mounted) {
         setState(() => _state.loading = false);
       }
+    }
+  }
+
+  Future<void> _runDueReminders() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => const ConfirmationDialog(
+        title: 'Run due reminders',
+        message: 'Process reminders that are due for this gym now?',
+        confirmLabel: 'Run reminders',
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.repository.runReminderEngine(const {});
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Due reminders processed.')));
+      await _load(reset: true);
+    } catch (exception) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
     }
   }
 
@@ -1610,6 +1668,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
               Navigator.of(context).pop();
               _runMembershipSimpleAction(payload, 'freeze');
             },
+            onReactivate: () {
+              Navigator.of(context).pop();
+              _runMembershipSimpleAction(payload, 'reactivate');
+            },
             onExtend: () {
               Navigator.of(context).pop();
               _showExtendMembershipSheet(payload);
@@ -1651,6 +1713,9 @@ class __CollectionSectionState extends State<_CollectionSection> {
       switch (action) {
         case 'freeze':
           await widget.repository.freezeMembership(membershipId);
+          break;
+        case 'reactivate':
+          await widget.repository.reactivateMembership(membershipId);
           break;
         case 'cancel':
           await widget.repository.cancelMembership(membershipId);
@@ -2706,6 +2771,15 @@ class __CollectionSectionState extends State<_CollectionSection> {
                         label: 'New',
                       ),
                     ),
+                  if (widget.destination.title == 'Scheduled Reminders')
+                    SizedBox(
+                      width: 190,
+                      child: OutlinedButton.icon(
+                        onPressed: _state.loading ? null : _runDueReminders,
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: const Text('Run due reminders'),
+                      ),
+                    ),
                 ],
               ),
               if (_filterOptions().isNotEmpty) ...[
@@ -2999,6 +3073,15 @@ class __CollectionSectionState extends State<_CollectionSection> {
       case 'payments_overdue':
         params['payment_status'] = 'overdue';
         break;
+      case 'memberships_active':
+        params['status'] = 'active';
+        break;
+      case 'memberships_expired':
+        params['status'] = 'expired';
+        break;
+      case 'memberships_expiring':
+        params['status'] = 'expiring-soon';
+        break;
       case 'catalog_active':
         params['status'] = 'active';
         break;
@@ -3098,12 +3181,17 @@ class __CollectionSectionState extends State<_CollectionSection> {
           _QuickFilterOption('members_inactive_7', 'Inactive 7 Days'),
         ];
       case 'Payments':
-      case 'Memberships':
       case 'Dues':
         return const [
           _QuickFilterOption('payments_paid', 'Paid'),
           _QuickFilterOption('payments_partial', 'Partial'),
           _QuickFilterOption('payments_overdue', 'Overdue'),
+        ];
+      case 'Memberships':
+        return const [
+          _QuickFilterOption('memberships_active', 'Active'),
+          _QuickFilterOption('memberships_expired', 'Expired'),
+          _QuickFilterOption('memberships_expiring', 'Expiring Soon'),
         ];
       case 'Cities':
       case 'Fitness Goals':
@@ -8431,6 +8519,7 @@ enum _BillingWorkspaceTab {
   overdue,
   partialPayments,
   paid,
+  financeLedger,
 }
 
 class _PaymentsAndDuesSection extends StatefulWidget {
@@ -8465,6 +8554,7 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
   int _page = 1;
   int _lastPage = 1;
   String _paymentMode = '';
+  bool _paymentActionBusy = false;
 
   bool get _hasMore => _page < _lastPage;
 
@@ -8510,7 +8600,13 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     });
 
     try {
-      final response = await (_usesPaymentEndpoint()
+      final response = await (_selectedTab == _BillingWorkspaceTab.financeLedger
+          ? widget.repository.fetchCollection(
+              '/gym/payments/ledger-entries',
+              page: _page,
+              perPage: 15,
+            )
+          : _usesPaymentEndpoint()
           ? widget.repository.fetchGymPayments(
               page: _page,
               perPage: 15,
@@ -8580,6 +8676,7 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
       case _BillingWorkspaceTab.pendingDues:
       case _BillingWorkspaceTab.allPayments:
       case _BillingWorkspaceTab.collectPayment:
+      case _BillingWorkspaceTab.financeLedger:
         break;
     }
 
@@ -8637,6 +8734,315 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     });
   }
 
+  Future<void> _reversePayment(Map<String, dynamic> payment) async {
+    final paymentId = (payment['id'] as num?)?.toInt();
+    if (paymentId == null) return;
+    final reasonController = TextEditingController();
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reverse payment'),
+        content: TextField(
+          controller: reasonController,
+          autofocus: true,
+          minLines: 2,
+          maxLines: 4,
+          decoration: const InputDecoration(labelText: 'Reason for reversal'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, reasonController.text.trim()),
+            child: const Text('Reverse payment'),
+          ),
+        ],
+      ),
+    );
+    if (reason == null || reason.trim().isEmpty || !mounted) return;
+    setState(() => _paymentActionBusy = true);
+    try {
+      await widget.repository.reversePayment(paymentId, reason: reason);
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Payment reversed.')));
+      await _load(reset: true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _paymentActionBusy = false);
+    }
+  }
+
+  Future<void> _shareInvoice(Map<String, dynamic> payment) async {
+    final paymentId = (payment['id'] as num?)?.toInt();
+    if (paymentId == null) return;
+    setState(() => _paymentActionBusy = true);
+    try {
+      final bytes = await widget.repository.fetchPaymentInvoice(paymentId);
+      if (!mounted) return;
+      final receipt =
+          payment['receipt_number']?.toString() ?? 'payment-$paymentId';
+      await shareAdminExport(
+        bytes: bytes,
+        fileName: 'gym-invoice-$receipt.pdf',
+        mimeType: 'application/pdf',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _paymentActionBusy = false);
+    }
+  }
+
+  Future<void> _showLedgerEntryForm() async {
+    final category = TextEditingController();
+    final title = TextEditingController();
+    final amount = TextEditingController();
+    final occurredAt = TextEditingController(
+      text: DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+    );
+    final description = TextEditingController();
+    var entryType = 'expense';
+    var paymentMode = 'cash';
+    var adjustmentDirection = 'outflow';
+    int? branchId;
+    List<Map<String, dynamic>> branches = const [];
+    try {
+      branches = (await widget.repository.fetchCollection(
+        '/gym/branches',
+        perPage: 100,
+      )).items;
+    } catch (_) {
+      // The current API scope still accepts an unassigned gym-wide entry.
+    }
+    if (!mounted) return;
+    final formKey = GlobalKey<FormState>();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            22,
+            22,
+            22,
+            MediaQuery.of(context).viewInsets.bottom + 22,
+          ),
+          child: Form(
+            key: formKey,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                Text(
+                  'New ledger entry',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: 14),
+                DropdownButtonFormField<String>(
+                  initialValue: entryType,
+                  decoration: const InputDecoration(labelText: 'Entry type'),
+                  items: const [
+                    DropdownMenuItem(value: 'expense', child: Text('Expense')),
+                    DropdownMenuItem(
+                      value: 'other_income',
+                      child: Text('Other income'),
+                    ),
+                    DropdownMenuItem(value: 'refund', child: Text('Refund')),
+                    DropdownMenuItem(
+                      value: 'adjustment',
+                      child: Text('Adjustment'),
+                    ),
+                  ],
+                  onChanged: (value) =>
+                      setSheetState(() => entryType = value ?? 'expense'),
+                ),
+                if (entryType == 'adjustment')
+                  DropdownButtonFormField<String>(
+                    initialValue: adjustmentDirection,
+                    decoration: const InputDecoration(labelText: 'Direction'),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'inflow',
+                        child: Text('Money in'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'outflow',
+                        child: Text('Money out'),
+                      ),
+                    ],
+                    onChanged: (value) => setSheetState(
+                      () => adjustmentDirection = value ?? 'outflow',
+                    ),
+                  ),
+                TextFormField(
+                  controller: category,
+                  decoration: const InputDecoration(labelText: 'Category *'),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Enter a category'
+                      : null,
+                ),
+                TextFormField(
+                  controller: title,
+                  decoration: const InputDecoration(labelText: 'Title *'),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Enter a title'
+                      : null,
+                ),
+                TextFormField(
+                  controller: amount,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(labelText: 'Amount *'),
+                  validator: (value) => (double.tryParse(value ?? '') ?? 0) <= 0
+                      ? 'Enter an amount greater than zero'
+                      : null,
+                ),
+                TextFormField(
+                  controller: occurredAt,
+                  decoration: const InputDecoration(
+                    labelText: 'Date and time *',
+                  ),
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: paymentMode,
+                  decoration: const InputDecoration(labelText: 'Payment mode'),
+                  items: const [
+                    DropdownMenuItem(value: 'cash', child: Text('Cash')),
+                    DropdownMenuItem(value: 'upi', child: Text('UPI')),
+                    DropdownMenuItem(value: 'card', child: Text('Card')),
+                    DropdownMenuItem(value: 'bank', child: Text('Bank')),
+                  ],
+                  onChanged: (value) =>
+                      setSheetState(() => paymentMode = value ?? 'cash'),
+                ),
+                if (branches.isNotEmpty)
+                  DropdownButtonFormField<int?>(
+                    initialValue: branchId,
+                    decoration: const InputDecoration(labelText: 'Branch'),
+                    items: [
+                      const DropdownMenuItem(
+                        value: null,
+                        child: Text('Gym wide'),
+                      ),
+                      ...branches.map(
+                        (branch) => DropdownMenuItem(
+                          value: (branch['id'] as num).toInt(),
+                          child: Text(branch['name']?.toString() ?? 'Branch'),
+                        ),
+                      ),
+                    ],
+                    onChanged: (value) => setSheetState(() => branchId = value),
+                  ),
+                TextFormField(
+                  controller: description,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(labelText: 'Description'),
+                ),
+                const SizedBox(height: 14),
+                FilledButton(
+                  onPressed: () async {
+                    if (!(formKey.currentState?.validate() ?? false)) return;
+                    final navigator = Navigator.of(sheetContext);
+                    try {
+                      await widget.repository.createGymLedgerEntry({
+                        'entry_type': entryType,
+                        if (entryType == 'adjustment')
+                          'adjustment_direction': adjustmentDirection,
+                        'category': category.text.trim(),
+                        'title': title.text.trim(),
+                        'amount': double.parse(amount.text.trim()),
+                        'payment_mode': paymentMode,
+                        'occurred_at': occurredAt.text.trim(),
+                        'description': description.text.trim(),
+                        if (branchId != null) 'branch_id': branchId,
+                      });
+                      if (sheetContext.mounted) navigator.pop();
+                      if (mounted) {
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Ledger entry recorded.'),
+                          ),
+                        );
+                        await _load(reset: true);
+                      }
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          SnackBar(content: Text(userFacingError(e))),
+                        );
+                      }
+                    }
+                  },
+                  child: const Text('Record entry'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _reverseLedgerEntry(Map<String, dynamic> entry) async {
+    final id = (entry['id'] as num?)?.toInt();
+    if (id == null) return;
+    final reasonController = TextEditingController();
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reverse ledger entry'),
+        content: TextField(
+          controller: reasonController,
+          minLines: 2,
+          maxLines: 4,
+          decoration: const InputDecoration(labelText: 'Reason *'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, reasonController.text.trim()),
+            child: const Text('Reverse'),
+          ),
+        ],
+      ),
+    );
+    if (reason == null || reason.isEmpty || !mounted) return;
+    try {
+      await widget.repository.reverseGymLedgerEntry(id, reason: reason);
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Ledger entry reversed.')));
+        await _load(reset: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final dueSummary = _dueSummary();
@@ -8691,6 +9097,18 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
                   );
                 }).toList(),
               ),
+              if (_selectedTab == _BillingWorkspaceTab.financeLedger &&
+                  _canCollectPayment) ...[
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: AppPrimaryButton(
+                    onPressed: _paymentActionBusy ? null : _showLedgerEntryForm,
+                    icon: Icons.add_rounded,
+                    label: 'New ledger entry',
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -8705,58 +9123,59 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
             ),
           )
         else ...[
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchController,
-                  onSubmitted: (_) => _load(reset: true),
-                  decoration: const InputDecoration(
-                    hintText: 'Search member by name, email, or phone',
-                    prefixIcon: Icon(Icons.search_rounded),
-                  ),
-                ),
-              ),
-              if (_usesPaymentEndpoint()) ...[
-                const SizedBox(width: 12),
-                SizedBox(
-                  width: 180,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _paymentMode.isEmpty ? null : _paymentMode,
+          if (_selectedTab != _BillingWorkspaceTab.financeLedger)
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    onSubmitted: (_) => _load(reset: true),
                     decoration: const InputDecoration(
-                      labelText: 'Payment mode',
+                      hintText: 'Search member by name, email, or phone',
+                      prefixIcon: Icon(Icons.search_rounded),
                     ),
-                    items: const [
-                      DropdownMenuItem<String>(
-                        value: '',
-                        child: Text('All modes'),
-                      ),
-                      DropdownMenuItem<String>(
-                        value: 'cash',
-                        child: Text('Cash'),
-                      ),
-                      DropdownMenuItem<String>(
-                        value: 'upi',
-                        child: Text('UPI'),
-                      ),
-                      DropdownMenuItem<String>(
-                        value: 'card',
-                        child: Text('Card'),
-                      ),
-                      DropdownMenuItem<String>(
-                        value: 'bank',
-                        child: Text('Bank'),
-                      ),
-                    ],
-                    onChanged: (value) {
-                      setState(() => _paymentMode = value ?? '');
-                      _load(reset: true);
-                    },
                   ),
                 ),
+                if (_usesPaymentEndpoint()) ...[
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: 180,
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _paymentMode.isEmpty ? null : _paymentMode,
+                      decoration: const InputDecoration(
+                        labelText: 'Payment mode',
+                      ),
+                      items: const [
+                        DropdownMenuItem<String>(
+                          value: '',
+                          child: Text('All modes'),
+                        ),
+                        DropdownMenuItem<String>(
+                          value: 'cash',
+                          child: Text('Cash'),
+                        ),
+                        DropdownMenuItem<String>(
+                          value: 'upi',
+                          child: Text('UPI'),
+                        ),
+                        DropdownMenuItem<String>(
+                          value: 'card',
+                          child: Text('Card'),
+                        ),
+                        DropdownMenuItem<String>(
+                          value: 'bank',
+                          child: Text('Bank'),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        setState(() => _paymentMode = value ?? '');
+                        _load(reset: true);
+                      },
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
+            ),
           const SizedBox(height: 16),
           Expanded(
             child: _isPermissionError(_error)
@@ -8776,6 +9195,8 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
                     isEmpty: _items.isEmpty && !_loading,
                     emptyTitle: _selectedTab == _BillingWorkspaceTab.paid
                         ? 'No paid payments yet'
+                        : _selectedTab == _BillingWorkspaceTab.financeLedger
+                        ? 'No finance ledger entries'
                         : _selectedTab == _BillingWorkspaceTab.overdue
                         ? 'No overdue dues'
                         : _selectedTab == _BillingWorkspaceTab.partialPayments
@@ -8809,11 +9230,29 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
                           final item = _items[index];
                           return RevealOnBuild(
                             delay: Duration(milliseconds: 40 * (index % 8)),
-                            child: _usesPaymentEndpoint()
+                            child:
+                                _selectedTab ==
+                                    _BillingWorkspaceTab.financeLedger
+                                ? _GymLedgerEntryCard(
+                                    entry: item,
+                                    onReverse:
+                                        _canCollectPayment &&
+                                            item['status'] == 'posted'
+                                        ? () => _reverseLedgerEntry(item)
+                                        : null,
+                                  )
+                                : _usesPaymentEndpoint()
                                 ? _GymPaymentRecordCard(
                                     item: item,
                                     onOpenMemberHistory: () =>
                                         _openMemberHistory(item),
+                                    onInvoice: () => _shareInvoice(item),
+                                    onReverse:
+                                        _canCollectPayment &&
+                                            item['status'] == 'recorded'
+                                        ? () => _reversePayment(item)
+                                        : null,
+                                    busy: _paymentActionBusy,
                                   )
                                 : _GymDueRecordCard(
                                     item: item,
@@ -8870,6 +9309,8 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
         return 'Partial Payments';
       case _BillingWorkspaceTab.paid:
         return 'Paid';
+      case _BillingWorkspaceTab.financeLedger:
+        return 'Finance Ledger';
     }
   }
 }
@@ -9363,10 +9804,16 @@ class _GymPaymentRecordCard extends StatelessWidget {
   const _GymPaymentRecordCard({
     required this.item,
     required this.onOpenMemberHistory,
+    required this.onInvoice,
+    required this.onReverse,
+    required this.busy,
   });
 
   final Map<String, dynamic> item;
   final VoidCallback onOpenMemberHistory;
+  final VoidCallback onInvoice;
+  final VoidCallback? onReverse;
+  final bool busy;
 
   @override
   Widget build(BuildContext context) {
@@ -9401,7 +9848,31 @@ class _GymPaymentRecordCard extends StatelessWidget {
                   ],
                 ),
               ),
-              _PaymentStatusBadge(status: paymentStatus),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  _PaymentStatusBadge(status: paymentStatus),
+                  PopupMenuButton<String>(
+                    enabled: !busy,
+                    onSelected: (action) {
+                      if (action == 'invoice') onInvoice();
+                      if (action == 'reverse') onReverse?.call();
+                    },
+                    itemBuilder: (context) => [
+                      const PopupMenuItem(
+                        value: 'invoice',
+                        child: Text('Share invoice'),
+                      ),
+                      if (onReverse != null)
+                        const PopupMenuItem(
+                          value: 'reverse',
+                          child: Text('Reverse payment'),
+                        ),
+                    ],
+                    icon: const Icon(Icons.more_vert_rounded),
+                  ),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 14),
@@ -9448,6 +9919,73 @@ class _GymPaymentRecordCard extends StatelessWidget {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _GymLedgerEntryCard extends StatelessWidget {
+  const _GymLedgerEntryCard({required this.entry, required this.onReverse});
+
+  final Map<String, dynamic> entry;
+  final VoidCallback? onReverse;
+
+  @override
+  Widget build(BuildContext context) {
+    final branch = _recordMap(entry['branch']);
+    final direction = entry['direction']?.toString() ?? 'outflow';
+    return PremiumCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  entry['title']?.toString() ?? 'Ledger entry',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              Text(_formatCurrency(entry['amount'])),
+              if (onReverse != null)
+                PopupMenuButton<String>(
+                  onSelected: (_) => onReverse?.call(),
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(
+                      value: 'reverse',
+                      child: Text('Reverse entry'),
+                    ),
+                  ],
+                  icon: const Icon(Icons.more_vert_rounded),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${_dashboardTitleCase(entry['entry_type']?.toString() ?? 'entry')} · ${entry['category'] ?? 'Uncategorized'} · ${branch['name'] ?? 'Gym wide'}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _InlineBadge(
+                label: direction == 'inflow' ? 'Money in' : 'Money out',
+              ),
+              _InlineBadge(label: entry['status']?.toString() ?? 'posted'),
+              _InlineBadge(label: prettyDateTime(entry['occurred_at'])),
+            ],
+          ),
+          if (entry['description']?.toString().isNotEmpty == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                entry['description'].toString(),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
         ],
       ),
     );
@@ -13119,6 +13657,7 @@ class _GymReportsWorkspaceSectionState
     extends State<_GymReportsWorkspaceSection> {
   String _reportKey = 'overview';
   bool _loading = true;
+  bool _exporting = false;
   String? _error;
   Map<String, dynamic> _report = const {};
   List<Map<String, dynamic>> _branches = const [];
@@ -13216,6 +13755,40 @@ class _GymReportsWorkspaceSectionState
     }
   }
 
+  Future<void> _exportReport() async {
+    setState(() => _exporting = true);
+    try {
+      final bytes = await widget.repository.exportGymReport(
+        _reportKey,
+        filters: {
+          if (_startDateController.text.trim().isNotEmpty)
+            'start_date': _startDateController.text.trim(),
+          if (_endDateController.text.trim().isNotEmpty)
+            'end_date': _endDateController.text.trim(),
+          if (_branchId != null) 'branch_id': _branchId,
+          if (_trainerId != null) 'trainer_id': _trainerId,
+          if (_planId != null) 'plan_id': _planId,
+          if (_status != null && _status!.isNotEmpty) 'status': _status,
+        },
+      );
+      if (!mounted) return;
+      final stamp = DateFormat('yyyyMMdd-HHmm').format(DateTime.now());
+      await shareAdminExport(
+        bytes: bytes,
+        fileName: 'gym-$_reportKey-$stamp.csv',
+        mimeType: 'text/csv',
+      );
+    } catch (exception) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final reportOptions = _recordMap(_report['report_options']);
@@ -13264,9 +13837,14 @@ class _GymReportsWorkspaceSectionState
                       ),
                     ),
                     OutlinedButton.icon(
-                      onPressed: null,
-                      icon: const Icon(Icons.file_download_outlined),
-                      label: const Text('Export unavailable'),
+                      onPressed: _loading || _exporting ? null : _exportReport,
+                      icon: _exporting
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.file_download_outlined),
+                      label: Text(_exporting ? 'Preparing CSV' : 'Export CSV'),
                     ),
                   ],
                 ),
@@ -13600,6 +14178,8 @@ class _GymSettingsWorkspaceSectionState
   String? _error;
   String? _successMessage;
   bool _preventDuplicateCheckIns = true;
+  bool _transactionalEmailsEnabled = true;
+  List<Map<String, dynamic>> _recentEmailDeliveries = const [];
   Set<String> _staffPermissionDefaults = <String>{};
 
   static const List<String> _permissionOptions = <String>[
@@ -13641,6 +14221,13 @@ class _GymSettingsWorkspaceSectionState
       setState(() {
         _preventDuplicateCheckIns =
             settings['attendance_duplicate_checkin_rule'] == true;
+        _transactionalEmailsEnabled =
+            settings['transactional_email_enabled'] != false;
+        _recentEmailDeliveries =
+            (settings['recent_email_deliveries'] as List<dynamic>? ?? const [])
+                .whereType<Map>()
+                .map((item) => Map<String, dynamic>.from(item))
+                .toList();
         _staffPermissionDefaults =
             (settings['staff_permission_defaults'] as List<dynamic>? ??
                     const [])
@@ -13668,6 +14255,7 @@ class _GymSettingsWorkspaceSectionState
     try {
       await widget.repository.updateGymSettings({
         'attendance_duplicate_checkin_rule': _preventDuplicateCheckIns,
+        'transactional_email_enabled': _transactionalEmailsEnabled,
         'billing_settings_placeholder': _billingController.text.trim().isEmpty
             ? null
             : _billingController.text.trim(),
@@ -13724,6 +14312,49 @@ class _GymSettingsWorkspaceSectionState
                     icon: Icons.check_circle_rounded,
                   ),
                 ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          PremiumCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Member Email',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Send transactional emails'),
+                  subtitle: const Text(
+                    'Controls member invitations, trial updates, payment receipts, and scheduled membership reminders.',
+                  ),
+                  value: _transactionalEmailsEnabled,
+                  onChanged: _saving
+                      ? null
+                      : (value) =>
+                            setState(() => _transactionalEmailsEnabled = value),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Recent delivery',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                if (_recentEmailDeliveries.isEmpty)
+                  const Text('No transactional email has been recorded yet.')
+                else
+                  ..._recentEmailDeliveries.map(
+                    (delivery) => ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(delivery['subject']?.toString() ?? 'Email'),
+                      subtitle: Text(
+                        '${delivery['recipient_email'] ?? ''} · ${delivery['created_at'] ?? ''}',
+                      ),
+                      trailing: Text(delivery['status']?.toString() ?? ''),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -14191,6 +14822,7 @@ class _GymAuditLogsWorkspaceSectionState
   List<Map<String, dynamic>> _logs = const [];
   List<Map<String, dynamic>> _branches = const [];
   bool _loading = true;
+  bool _exporting = false;
   String? _error;
   int _page = 1;
   int _lastPage = 1;
@@ -14271,6 +14903,40 @@ class _GymAuditLogsWorkspaceSectionState
       if (mounted) {
         setState(() => _loading = false);
       }
+    }
+  }
+
+  Future<void> _exportLogs() async {
+    setState(() => _exporting = true);
+    try {
+      final bytes = await widget.repository.exportGymAuditLogs(
+        filters: {
+          if (_actionController.text.trim().isNotEmpty)
+            'action': _actionController.text.trim(),
+          if (_actorController.text.trim().isNotEmpty)
+            'actor': _actorController.text.trim(),
+          if (_startDateController.text.trim().isNotEmpty)
+            'start_date': _startDateController.text.trim(),
+          if (_endDateController.text.trim().isNotEmpty)
+            'end_date': _endDateController.text.trim(),
+          if (_branchId != null) 'branch_id': _branchId,
+        },
+      );
+      if (!mounted) return;
+      final stamp = DateFormat('yyyyMMdd-HHmm').format(DateTime.now());
+      await shareAdminExport(
+        bytes: bytes,
+        fileName: 'gym-audit-logs-$stamp.csv',
+        mimeType: 'text/csv',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -14383,6 +15049,11 @@ class _GymAuditLogsWorkspaceSectionState
                     },
                     icon: const Icon(Icons.restart_alt_rounded),
                     label: const Text('Reset'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _loading || _exporting ? null : _exportLogs,
+                    icon: const Icon(Icons.download_rounded),
+                    label: Text(_exporting ? 'Preparing CSV' : 'Export CSV'),
                   ),
                 ],
               ),
@@ -19070,6 +19741,7 @@ class _GymMembershipDetailSheet extends StatelessWidget {
     required this.membership,
     this.onRenew,
     this.onFreeze,
+    this.onReactivate,
     this.onExtend,
     this.onCancel,
   });
@@ -19077,6 +19749,7 @@ class _GymMembershipDetailSheet extends StatelessWidget {
   final Map<String, dynamic> membership;
   final VoidCallback? onRenew;
   final VoidCallback? onFreeze;
+  final VoidCallback? onReactivate;
   final VoidCallback? onExtend;
   final VoidCallback? onCancel;
 
@@ -19156,6 +19829,12 @@ class _GymMembershipDetailSheet extends StatelessWidget {
                     icon: Icons.ac_unit_rounded,
                     onPressed: onFreeze,
                   ),
+                if (status == 'frozen' && onReactivate != null)
+                  QuickActionButton(
+                    label: 'Reactivate',
+                    icon: Icons.play_circle_outline_rounded,
+                    onPressed: onReactivate,
+                  ),
                 if (onExtend != null)
                   QuickActionButton(
                     label: 'Extend',
@@ -19198,6 +19877,260 @@ class _MemberDetailSheet extends StatelessWidget {
     return _hasAnyAdminPermission(appUser, permissions);
   }
 
+  Future<void> _setMemberActive(
+    BuildContext context,
+    int memberId,
+    bool active,
+  ) async {
+    final action = active ? 'activate' : 'deactivate';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => ConfirmationDialog(
+        title: '${_dashboardTitleCase(action)} member',
+        message: '${_dashboardTitleCase(action)} this member’s gym account?',
+        confirmLabel: _dashboardTitleCase(action),
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      if (active) {
+        await repository.activateMember(memberId);
+      } else {
+        await repository.deactivateMember(memberId);
+      }
+      if (context.mounted) {
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Member ${active ? 'activated' : 'deactivated'}.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
+      }
+    }
+  }
+
+  Future<void> _removeMember(BuildContext context, int memberId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => const ConfirmationDialog(
+        title: 'Remove member from gym?',
+        message:
+            'Gym access will end. Payment, attendance, and membership history will remain available for audit.',
+        confirmLabel: 'Remove member',
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await repository.removeMemberFromGym(memberId);
+      if (context.mounted) {
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Member removed from this gym. History was retained.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
+      }
+    }
+  }
+
+  Future<void> _manageBiometrics(BuildContext context, int memberId) async {
+    try {
+      final results = await Future.wait([
+        repository.fetchMemberBiometricEnrollments(memberId),
+        repository.fetchBiometricDevices(),
+      ]);
+      if (!context.mounted) return;
+      final links = (results[0]['links'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+      final devices = (results[1]['devices'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+      final selectedDevices = <int>{};
+      final modalities = <String>{'fingerprint'};
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetContext) => StatefulBuilder(
+          builder: (context, setSheetState) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(20),
+              children: [
+                Text(
+                  'Member biometrics',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: 12),
+                if (links.isEmpty)
+                  const Text(
+                    'No biometric links have been created for this member.',
+                  ),
+                ...links.map(
+                  (link) => ListTile(
+                    title: Text(link['device_name']?.toString() ?? 'Device'),
+                    subtitle: Text(
+                      '${link['status'] ?? 'unknown'} · ${link['modalities'] ?? ''}',
+                    ),
+                    trailing: Wrap(
+                      children: [
+                        if (link['status'] == 'pending')
+                          IconButton(
+                            tooltip: 'Confirm',
+                            icon: const Icon(Icons.check_circle_outline),
+                            onPressed: () async {
+                              try {
+                                await repository.confirmBiometricEnrollment(
+                                  (link['id'] as num).toInt(),
+                                );
+                                if (sheetContext.mounted) {
+                                  Navigator.pop(sheetContext);
+                                }
+                                if (!context.mounted) return;
+                                await _manageBiometrics(context, memberId);
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(userFacingError(e))),
+                                  );
+                                }
+                              }
+                            },
+                          ),
+                        if (link['status'] != 'revoked')
+                          IconButton(
+                            tooltip: 'Revoke',
+                            icon: const Icon(Icons.block_rounded),
+                            onPressed: () async {
+                              try {
+                                await repository.revokeBiometricEnrollment(
+                                  (link['id'] as num).toInt(),
+                                );
+                                if (sheetContext.mounted) {
+                                  Navigator.pop(sheetContext);
+                                }
+                                if (!context.mounted) return;
+                                await _manageBiometrics(context, memberId);
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(userFacingError(e))),
+                                  );
+                                }
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                const Divider(),
+                Text(
+                  'Prepare enrollment',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                if (devices.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      'Add a biometric device before preparing an enrollment.',
+                    ),
+                  ),
+                ...devices.map((device) {
+                  final id = (device['id'] as num).toInt();
+                  return CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(device['name']?.toString() ?? 'Device'),
+                    subtitle: Text(device['branch_name']?.toString() ?? ''),
+                    value: selectedDevices.contains(id),
+                    onChanged: (checked) => setSheetState(
+                      () => checked == true
+                          ? selectedDevices.add(id)
+                          : selectedDevices.remove(id),
+                    ),
+                  );
+                }),
+                Wrap(
+                  spacing: 6,
+                  children: ['face', 'fingerprint', 'palm', 'card']
+                      .map(
+                        (modality) => FilterChip(
+                          label: Text(modality),
+                          selected: modalities.contains(modality),
+                          onSelected: (selected) => setSheetState(
+                            () => selected
+                                ? modalities.add(modality)
+                                : modalities.remove(modality),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: selectedDevices.isEmpty || modalities.isEmpty
+                      ? null
+                      : () async {
+                          try {
+                            await repository.requestMemberBiometricEnrollment(
+                              memberId,
+                              deviceIds: selectedDevices.toList(),
+                              modalities: modalities.toList(),
+                            );
+                            if (sheetContext.mounted) {
+                              Navigator.pop(sheetContext);
+                            }
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Enrollment request prepared. Confirm it after setup on the device.',
+                                  ),
+                                ),
+                              );
+                            }
+                            if (!context.mounted) return;
+                            await _manageBiometrics(context, memberId);
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(userFacingError(e))),
+                              );
+                            }
+                          }
+                        },
+                  child: const Text('Prepare enrollment'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final member = Map<String, dynamic>.from(
@@ -19230,6 +20163,13 @@ class _MemberDetailSheet extends StatelessWidget {
         profile['membership_expires_on']?.toString() ?? '--';
     final currentMembershipId = (member['current_membership_id'] as num?)
         ?.toInt();
+    final appPresence = _recordMap(detail['member_app_presence']);
+    final bluetoothPermission = _recordMap(appPresence['bluetooth_permission']);
+    final consentItems =
+        (detail['consent_state']?['items'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList();
 
     return ListView(
       padding: const EdgeInsets.all(24),
@@ -19299,6 +20239,51 @@ class _MemberDetailSheet extends StatelessWidget {
                     profile['emergency_contact_phone']?.toString() ??
                     'Not provided',
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        PremiumCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Consent & App Access',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 10),
+              _InfoRow(
+                label: 'Gym Atlas app',
+                value: appPresence['label']?.toString() ?? 'Not reported',
+              ),
+              _InfoRow(
+                label: 'Last app open',
+                value: appPresence['last_seen_at']?.toString() ?? 'Never',
+              ),
+              _InfoRow(
+                label: 'Known devices',
+                value: appPresence['device_count']?.toString() ?? '0',
+              ),
+              _InfoRow(
+                label: 'Bluetooth permission',
+                value:
+                    bluetoothPermission['label']?.toString() ??
+                    'Awaiting app report',
+              ),
+              if (consentItems.isNotEmpty) ...[
+                const Divider(height: 22),
+                ...consentItems.map(
+                  (consent) => _InfoRow(
+                    label:
+                        consent['title']?.toString() ??
+                        consent['purpose']?.toString() ??
+                        'Consent',
+                    value: consent['granted'] == true
+                        ? 'Enabled'
+                        : 'Not enabled',
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -19455,6 +20440,32 @@ class _MemberDetailSheet extends StatelessWidget {
           spacing: 12,
           runSpacing: 12,
           children: [
+            if (_canAny(['member.manage', 'manage_members']))
+              QuickActionButton(
+                label: member['is_active'] == true
+                    ? 'Deactivate Member'
+                    : 'Activate Member',
+                icon: member['is_active'] == true
+                    ? Icons.person_off_rounded
+                    : Icons.person_add_alt_1_rounded,
+                onPressed: () => _setMemberActive(
+                  context,
+                  memberId,
+                  member['is_active'] != true,
+                ),
+              ),
+            if (_canAny(['member.manage', 'manage_members']))
+              QuickActionButton(
+                label: 'Remove from Gym',
+                icon: Icons.person_remove_rounded,
+                onPressed: () => _removeMember(context, memberId),
+              ),
+            if (_canAny(['attendance.manage', 'manage_attendance']))
+              QuickActionButton(
+                label: 'Manage Biometrics',
+                icon: Icons.fingerprint_rounded,
+                onPressed: () => _manageBiometrics(context, memberId),
+              ),
             if (_canAny(['member.manage', 'manage_members']))
               QuickActionButton(
                 label: 'Edit',
@@ -20160,9 +21171,7 @@ class _CollectionState {
 }
 
 class _PlatformPrivacyRequestsWorkspace extends StatefulWidget {
-  const _PlatformPrivacyRequestsWorkspace({
-    required this.repository,
-  });
+  const _PlatformPrivacyRequestsWorkspace({required this.repository});
 
   final AdminRepository repository;
 

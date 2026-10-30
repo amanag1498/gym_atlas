@@ -12,6 +12,7 @@ use App\Models\MemberMembership;
 use App\Models\MemberProfile;
 use App\Models\SmartAttendanceHub;
 use App\Models\User;
+use App\Services\Rewards\MemberRewardService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -240,7 +241,7 @@ class AttendanceService
                 }
             }
 
-            return AttendanceLog::query()->create([
+            $attendance = AttendanceLog::query()->create([
                 'gym_id' => $gym->id,
                 'branch_id' => $branch->id,
                 'member_id' => $member->id,
@@ -262,6 +263,9 @@ class AttendanceService
                 'occurred_at_device' => $biometricDeviceEvent?->occurred_at_device,
                 'received_at' => $biometricDeviceEvent?->received_at,
             ]);
+            app(MemberRewardService::class)->awardAttendance($attendance);
+
+            return $attendance;
         });
     }
 
