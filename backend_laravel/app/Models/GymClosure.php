@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class GymClosure extends Model
 {
@@ -11,5 +12,10 @@ class GymClosure extends Model
     protected function casts(): array
     {
         return ['closed_on' => 'date'];
+    }
+
+    public function branch(): BelongsTo
+    {
+        return $this->belongsTo(Branch::class);
     }
 }

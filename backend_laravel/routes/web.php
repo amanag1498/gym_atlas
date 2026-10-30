@@ -16,6 +16,7 @@ use App\Http\Controllers\Web\Admin\IndependentTrainerVerificationController as A
 use App\Http\Controllers\Web\Admin\ListingController as AdminListingController;
 use App\Http\Controllers\Web\Admin\PlatformSubscriptionPlanController as AdminPlatformSubscriptionPlanController;
 use App\Http\Controllers\Web\Admin\ReportController as AdminReportController;
+use App\Http\Controllers\Web\Admin\RewardController as AdminRewardController;
 use App\Http\Controllers\Web\Admin\SettingController as AdminSettingController;
 use App\Http\Controllers\Web\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Web\Admin\WorkoutBookController as AdminWorkoutBookController;
@@ -39,6 +40,7 @@ use App\Http\Controllers\Web\Gym\PaymentController as WebGymPaymentController;
 use App\Http\Controllers\Web\Gym\PublicListingController as WebGymPublicListingController;
 use App\Http\Controllers\Web\Gym\ReminderController as WebGymReminderController;
 use App\Http\Controllers\Web\Gym\ReportController as WebGymReportController;
+use App\Http\Controllers\Web\Gym\RewardController as WebGymRewardController;
 use App\Http\Controllers\Web\Gym\SelfEnrollmentController as WebGymSelfEnrollmentController;
 use App\Http\Controllers\Web\Gym\SettingController as WebGymSettingController;
 use App\Http\Controllers\Web\Gym\SmartAttendanceHubController as WebGymSmartAttendanceHubController;
@@ -519,6 +521,8 @@ Route::prefix('admin')
         Route::get('/settings', [AdminSettingController::class, 'index'])->name('settings.index');
         Route::put('/settings', [AdminSettingController::class, 'update'])->name('settings.update');
         Route::get('/audit-logs', [AdminAuditLogController::class, 'index'])->name('audit-logs.index');
+        Route::get('/rewards', [AdminRewardController::class, 'index'])->name('rewards.index');
+        Route::put('/rewards/gyms/{gym}', [AdminRewardController::class, 'updateGym'])->name('rewards.gyms.update');
     });
 
 Route::prefix('gym')
@@ -711,6 +715,16 @@ Route::prefix('gym')
         Route::get('/reports/leads', [WebGymReportController::class, 'leads'])->name('reports.leads');
         Route::get('/reports/export/{type}', [WebGymReportController::class, 'export'])->name('reports.export');
         Route::get('/settings', [WebGymSettingController::class, 'index'])->name('settings.index');
+        Route::get('/rewards', [WebGymRewardController::class, 'index'])->name('rewards.index');
+        Route::put('/rewards/settings', [WebGymRewardController::class, 'updateSettings'])->name('rewards.settings.update');
+        Route::put('/rewards/branches/{branch}/weekly-off', [WebGymRewardController::class, 'updateWeeklyOff'])->name('rewards.branches.weekly-off.update');
+        Route::post('/rewards/closures', [WebGymRewardController::class, 'storeClosure'])->name('rewards.closures.store');
+        Route::delete('/rewards/closures/{closure}', [WebGymRewardController::class, 'destroyClosure'])->name('rewards.closures.destroy');
+        Route::post('/rewards/awards', [WebGymRewardController::class, 'award'])->name('rewards.awards.store');
+        Route::post('/rewards/awards/{event}/reverse', [WebGymRewardController::class, 'reverseAward'])->name('rewards.awards.reverse');
+        Route::post('/rewards/perks', [WebGymRewardController::class, 'storePerk'])->name('rewards.perks.store');
+        Route::post('/rewards/perks/{perk}/disable', [WebGymRewardController::class, 'disablePerk'])->name('rewards.perks.disable');
+        Route::post('/rewards/claims/{claim}/fulfill', [WebGymRewardController::class, 'fulfillClaim'])->name('rewards.claims.fulfill');
         Route::put('/settings', [WebGymSettingController::class, 'update'])->name('settings.update');
         Route::get('/audit-logs', [WebGymAuditLogController::class, 'index'])->name('audit-logs.index');
         Route::get('/audit-logs/export', [WebGymAuditLogController::class, 'export'])->name('audit-logs.export');

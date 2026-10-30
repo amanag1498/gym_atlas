@@ -1,6 +1,6 @@
 # Gym Atlas Rewards implementation plan
 
-Status: Phases 1–4 implemented locally; Phase 5 local validation completed. Rewards remain behind the disabled launch gate. The first production migration attempt stopped on a MySQL index-name limit; its partially created tables need recovery before retry. No rewards app build has been deployed.
+Status: Phases 1–4 and the Laravel web admin panels are implemented locally; Phase 5 local validation completed. The first production migration attempt stopped on a MySQL index-name limit and the migration was corrected in code. Current server migration and launch state have not been verified from this workspace.
 
 ## Member experience
 
@@ -56,6 +56,8 @@ Delivered a private rewards summary API, lifetime global rank, rolling 30-day gy
 
 Delivered the Gym Admin Rewards section with a gym selector, per-gym enable switch, weekly closed-day controls, dated closure calendar, active-member achievement form, award history, monthly remaining limit, and reversal reason flow. Owner-only APIs record audit entries for setting changes, closures, awards, and reversals. Weekly schedule changes are versioned so older open days keep their historical meaning. Focused tests cover owner access, wrong-gym access, duplicate submission, award caps, reversals, and audit records.
 
+The Laravel web gym panel also has a Member Rewards page for the gym owner. It includes the gym switch, weekly and dated closures, active-member award limits, achievement awards with actor and reversal history, public top ten, a paginated gym point ledger, perk creation and disablement, paginated claim fulfillment and referral conversions, and audit history. The Laravel platform admin panel has a cross-gym rewards page with launch status, participation switches, active point and pending-claim totals, and recent activity. The global launch time and master switch remain server environment settings. Web mutations enforce owner or platform admin scope and write audit entries.
+
 ### Phase 4 — Referrals and engagement (implemented locally)
 
 Delivered referral codes with one inviter attribution per verified account. The 20-point app award requires a new account and post-attribution activity. Existing app members can apply a code for a future gym membership without generating an app award. Gym conversion requires a new membership, first valid visit, and an actively enrolled inviter; conversions are unique per referee and gym. A member's chosen inviter receives any later eligible gym conversion awards. Corrections reverse invalid referral points and badges. The member Rewards page shows a weekly visit goal, badge history, and referral code entry and copying. Gym owners can create non-monetary perks unlocked by rolling 30-day gym points, and fulfill member claims. Claims do not spend points or alter rankings. All awards, reversals, badges, and claims retain event or actor records.
@@ -68,13 +70,13 @@ Before release, verify exact workout-window boundaries, check-ins recorded after
 
 ## Current implementation state
 
-The backend has a reward ledger, launch gate, join and renewal awards, daily step tiers, attendance and in-gym workout awards, dated closures, versioned weekly schedules, correction replay and reversal entries. `GET /api/member/rewards` and `PUT /api/member/rewards/profile` serve private ranks, opted-in global and gym top tens, recent point history, badges, referrals, quests, and perks. Gym Admin has owner-only controls for per-gym opt-in, closures, achievement awards, reversals, and perks. Rewards remain disabled until a gym owner opts in and `MEMBER_REWARDS_ENABLED=true` plus an **IST local time** `MEMBER_REWARDS_LAUNCH_AT` are set. The daily future-membership reconciliation runs at 00:30 IST.
+The backend has a reward ledger, launch gate, join and renewal awards, daily step tiers, attendance and in-gym workout awards, dated closures, versioned weekly schedules, correction replay and reversal entries. `GET /api/member/rewards` and `PUT /api/member/rewards/profile` serve private ranks, opted-in global and gym top tens, recent point history, badges, referrals, quests, and perks. Gym Admin and the Laravel gym web panel have owner-only controls for per-gym opt-in, closures, achievement awards, reversals, and perks. Rewards activate for a gym when its owner opts in and the server has `MEMBER_REWARDS_ENABLED=true` plus an **IST local time** `MEMBER_REWARDS_LAUNCH_AT` that has passed. The daily future-membership reconciliation runs at 00:30 IST.
 
 #### Phase 4 and 5 validation, 29 October 2026
 
 | Gate | Local result |
 | --- | --- |
-| Data migration, ledger, scoring and API | In-memory SQLite migration and the full Laravel suite passed after the MySQL index-name fix: 584 tests, 5,279 assertions. Focused referral tests cover new and verified accounts, post-attribution activity, duplicate conversion, per-gym conversion, existing membership rejection, and deleted-visit reversal. |
+| Data migration, ledger, scoring and API | In-memory SQLite migration and the full Laravel suite passed after the MySQL index-name fix: 588 tests, 5,324 assertions on 30 October 2026. Focused referral tests cover new and verified accounts, post-attribution activity, duplicate conversion, per-gym conversion, existing membership rejection, and deleted-visit reversal. |
 | Request-level member journey | A single integration test passes through membership scoring, a real attendance service check-in, member step-sync API, owner perk and achievement APIs, member ranking and claim APIs, and owner reversal. It verifies the resulting global/gym totals and retained claim. |
 | Correction and retry review | Historical step reductions reverse unearned tiers and later increases reissue them once. Reissued milestone and badge events stay idempotent on retries. A replacement first visit can rebuild a reversed gym referral conversion. A future launch timestamp keeps the API and awards gated. |
 | Attendance and workout edge cases | Reward service tests cover the workout/check-in boundary, delayed check-in, late steps, Sunday/closure skipping, freeze/resume, exit/rejoin, same-day multiple gyms, idempotency, and correction replay. |
@@ -83,6 +85,7 @@ The backend has a reward ledger, launch gate, join and renewal awards, daily ste
 | Scheduled job | `started-membership-rewards` is registered for 00:30 Asia/Kolkata with overlap protection. |
 | Member UI | Rewards screens analyzed without issues and the full Member Flutter test suite passed (79 tests). Fresh signed Android AAB and App Store IPA were built locally. The merged Android release manifest and exported IPA Info.plist do not declare Bluetooth permission. Android location permissions remain for the separate gym discovery flow. |
 | Admin UI | Rewards screens analyzed without issues and the Admin Flutter test suite passed (2 tests). Android release APK and unsigned iOS release app compiled after Android desugaring and the iOS AppDelegate fix. The Admin Android project still signs release builds with a debug key, and no Admin distribution IPA was created. |
+| Laravel web panels | The platform and gym reward pages render, all 29 reward routes register, and web owner/platform controls pass 4 focused tests with 45 assertions, including access to later closure and claim pages. The production Vite build and Blade view cache complete. |
 
 Member artifacts: `flutter_member_app/build/app/outputs/bundle/release/app-release.aab` (SHA-256 `d0472f7a14d0973190b8546a230cd53e191dca12622c80f136129ed9844b0627`) and `flutter_member_app/build/ios/ipa/Gym Atlas.ipa` (SHA-256 `2f54ac4582a9af9f0ec83ad1d4ff9c23bf76575afcf2c661bf26530329b6d5cc`). Xcode's first IPA export failed because its copy step picked Homebrew rsync; re-exporting the same archive with the system rsync first in `PATH` succeeded. Local `codesign --verify` reports `CSSMERR_TP_NOT_TRUSTED`, so the signing chain should be checked on a trusted release machine before distribution.
 

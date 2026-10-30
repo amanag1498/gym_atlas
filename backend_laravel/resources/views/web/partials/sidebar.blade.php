@@ -60,6 +60,7 @@
                     ['label' => 'Trainer Specializations', 'icon' => 'ti-star', 'route' => 'web.admin.trainer-specializations.index', 'active' => ['web.admin.trainer-specializations.*']],
                     ['label' => 'Cities', 'icon' => 'ti-map-pin', 'route' => 'web.admin.cities.index', 'active' => ['web.admin.cities.*']],
                     ['label' => 'Reports', 'icon' => 'ti-report-analytics', 'route' => 'web.admin.reports.index', 'active' => ['web.admin.reports.*']],
+                    ['label' => 'Member Rewards', 'icon' => 'ti-trophy', 'route' => 'web.admin.rewards.index', 'active' => ['web.admin.rewards.*']],
                     ['label' => 'Settings', 'icon' => 'ti-settings', 'route' => 'web.admin.settings.index', 'active' => ['web.admin.settings.*']],
                     ['label' => 'Audit Logs', 'icon' => 'ti-history', 'route' => 'web.admin.audit-logs.index', 'active' => ['web.admin.audit-logs.*']],
                 ],
@@ -101,6 +102,7 @@
                     ['label' => 'Reminders', 'icon' => 'ti-clock', 'route' => 'web.gym.reminders.index', 'active' => ['web.gym.reminders.*']],
                     ['label' => 'Trial Requests', 'icon' => 'ti-target', 'route' => 'web.gym.trial-requests.index', 'active' => ['web.gym.trial-requests.*', 'web.gym.leads.*']],
                     ['label' => 'Reports', 'icon' => 'ti-report-analytics', 'route' => 'web.gym.reports.index', 'active' => ['web.gym.reports.*']],
+                    ['label' => 'Member Rewards', 'icon' => 'ti-trophy', 'route' => 'web.gym.rewards.index', 'active' => ['web.gym.rewards.*'], 'owner_only' => true],
                     ['label' => 'Settings', 'icon' => 'ti-settings', 'route' => 'web.gym.settings.index', 'active' => ['web.gym.settings.*']],
                     ['label' => 'Audit Logs', 'icon' => 'ti-history', 'route' => 'web.gym.audit-logs.index', 'active' => ['web.gym.audit-logs.*']],
                     ['label' => 'Public Listing', 'icon' => 'ti-world', 'route' => 'web.gym.public-listing.edit', 'active' => ['web.gym.public-listing.*']],
@@ -132,6 +134,9 @@
 
                         <ul class="flex flex-col gap-1">
                             @foreach ($group['items'] as $item)
+                                @if (($item['owner_only'] ?? false) && (int) $user?->id !== (int) $currentGym?->owner_user_id)
+                                    @continue
+                                @endif
                                 @php
                                     $isActive = request()->routeIs(...($item['active'] ?? [$item['route']]));
                                     $target = $panel === 'gym' ? route($item['route'], $gymQuery) : route($item['route']);
