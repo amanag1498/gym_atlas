@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Web\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Gym;
 use App\Models\GymSetting;
+use App\Models\MemberMembership;
 use App\Models\MemberRewardEvent;
 use App\Services\Audit\AuditLogService;
 use App\Services\Gym\GymSettingService;
@@ -77,5 +78,49 @@ class RewardController extends Controller
             null, ['gym_enabled' => $old], ['gym_enabled' => $enabled]);
 
         return back()->with('status', $gym->name.' rewards setting saved.');
+    }
+
+    public function showGym(Request $request, Gym $gym): View
+    {
+        $gym->load('owner:id,name');
+        $memberSearch = mb_substr(trim((string) $request->query('member', '')), 0, 100);
+        $type = mb_substr(trim((string) $request->query('type', '')), 0, 80);
+        $types = MemberRewardEvent::query()->where('gym_id', $gym->id)->where('gym_points', '!=', 0)
+            ->distinct()->orderBy('type')->pluck('type')->all();
+        $events = MemberRewardEvent::query()->with(['member:id,name,email', 'actor:id,name'])
+            ->where('gym_id', $gym->id)->where('gym_points', '!=', 0)
+            ->when($memberSearch !== '', fn ($query) => $query->whereHas('member', fn ($member) => $member
+                ->where('name', 'like', '%'.$memberSearch.'%')
+                ->orWhere('email', 'like', '%'.$memberSearch.'%')))
+            ->when(in_array($type, $types, true), fn ($query) => $query->where('type', $type))
+            ->latest('created_at')->latest('id')->paginate(25, ['*'], 'events_page')->withQueryString();
+        $reversedIds = MemberRewardEvent::query()
+            ->whereIn('reversal_of_event_id', $events->getCollection()->pluck('id'))
+            ->pluck('reversal_of_event_id')->all();
+        $activeAwards = MemberRewardEvent::query()->where('gym_id', $gym->id)->where('gym_points', '>', 0)
+            ->whereNotIn('id', MemberRewardEvent::query()->select('reversal_of_event_id')->whereNotNull('reversal_of_event_id'));
+        $claims = DB::table('member_reward_perk_claims as claims')
+            ->join('gym_reward_perks as perks', 'perks.id', '=', 'claims.perk_id')
+            ->join('users as members', 'members.id', '=', 'claims.member_id')
+            ->where('perks.gym_id', $gym->id)->where('claims.status', 'pending')
+            ->orderBy('claims.created_at')->paginate(20, ['claims.id', 'claims.created_at',
+                'perks.title as perk_title', 'members.name as member_name'], 'claims_page')->withQueryString();
+
+        return view('web.admin.rewards.show-gym', [
+            'pageTitle' => $gym->name.' Rewards', 'breadcrumbs' => ['Platform', 'Member Rewards', $gym->name],
+            'gym' => $gym, 'globalEnabled' => $this->rewards->enabled(),
+            'gymEnabled' => (bool) ($this->settings->all($gym)['member_rewards_enabled'] ?? false),
+            'memberSearch' => $memberSearch, 'type' => $type, 'types' => $types,
+            'events' => $events, 'reversedIds' => $reversedIds, 'claims' => $claims,
+            'summary' => [
+                'active_members' => MemberMembership::query()->where('gym_id', $gym->id)
+                    ->where('status', 'active')->whereDate('start_date', '<=', now(config('rewards.timezone'))->toDateString())
+                    ->whereDate('expiry_date', '>=', now(config('rewards.timezone'))->toDateString())
+                    ->distinct('member_id')->count('member_id'),
+                'lifetime_points' => (int) (clone $activeAwards)->sum('gym_points'),
+                'rolling_points' => (int) (clone $activeAwards)->where('earned_at', '>=', now(config('rewards.timezone'))->subDays(30))->sum('gym_points'),
+                'pending_claims' => $claims->total(),
+            ],
+        ]);
     }
 }

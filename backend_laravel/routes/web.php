@@ -522,6 +522,7 @@ Route::prefix('admin')
         Route::put('/settings', [AdminSettingController::class, 'update'])->name('settings.update');
         Route::get('/audit-logs', [AdminAuditLogController::class, 'index'])->name('audit-logs.index');
         Route::get('/rewards', [AdminRewardController::class, 'index'])->name('rewards.index');
+        Route::get('/rewards/gyms/{gym}', [AdminRewardController::class, 'showGym'])->name('rewards.gyms.show');
         Route::put('/rewards/gyms/{gym}', [AdminRewardController::class, 'updateGym'])->name('rewards.gyms.update');
     });
 

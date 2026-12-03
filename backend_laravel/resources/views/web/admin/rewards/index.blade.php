@@ -50,7 +50,7 @@
                     @foreach($gyms as $gym)
                         @php $enabled = in_array($gym->id, $enabledIds); @endphp
                         <tr>
-                            <td><a class="font-semibold text-teal-700 hover:underline dark:text-teal-300" href="{{ route('web.admin.gyms.show', $gym) }}">{{ $gym->name }}</a></td>
+                            <td><a class="font-semibold text-teal-700 hover:underline dark:text-teal-300" href="{{ route('web.admin.rewards.gyms.show', $gym) }}">{{ $gym->name }}</a></td>
                             <td>{{ $gym->owner?->name ?? 'Unassigned' }}</td>
                             <td>{{ number_format((int) ($points[$gym->id]->points ?? 0)) }}</td>
                             <td>{{ number_format((int) ($points[$gym->id]->awards ?? 0)) }}</td>
@@ -82,7 +82,7 @@
         @if($recent->isNotEmpty())
             <div class="overflow-x-auto"><table class="panel-table min-w-[600px]"><thead><tr><th>Gym</th><th>Event</th><th>Gym points</th><th>When</th></tr></thead><tbody>
                 @foreach($recent as $event)
-                    <tr><td>{{ $recentGymNames[$event->gym_id] ?? 'Gym #'.$event->gym_id }}</td><td>{{ str_replace('_', ' ', ucfirst($event->type)) }}</td><td>+{{ $event->gym_points }}</td><td>{{ $event->earned_at?->timezone('Asia/Kolkata')->format('d M Y, g:i A') }}</td></tr>
+                    <tr><td><a class="font-medium text-teal-700 hover:underline dark:text-teal-300" href="{{ route('web.admin.rewards.gyms.show', $event->gym_id) }}">{{ $recentGymNames[$event->gym_id] ?? 'Gym #'.$event->gym_id }}</a></td><td>{{ str_replace('_', ' ', ucfirst($event->type)) }}</td><td>+{{ $event->gym_points }}</td><td>{{ $event->earned_at?->timezone('Asia/Kolkata')->format('d M Y, g:i A') }}</td></tr>
                 @endforeach
             </tbody></table></div>
         @else

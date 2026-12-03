@@ -119,6 +119,52 @@ class RewardPanelTest extends TestCase
         $this->assertDatabaseHas('gym_reward_perks', ['id' => $perkId, 'is_active' => false]);
     }
 
+    public function test_platform_gym_detail_filters_scoped_point_history_and_shows_reversals(): void
+    {
+        [$owner, $gym, $branch, $plan] = $this->gym();
+        [$otherOwner, $otherGym, $otherBranch, $otherPlan] = $this->gym();
+        $member = $this->member($gym, $branch, $plan);
+        $otherMember = $this->member($otherGym, $otherBranch, $otherPlan);
+        $member->update(['name' => 'Reward Member Alpha']);
+        $otherMember->update(['name' => 'Reward Member Beta']);
+        $award = MemberRewardEvent::query()->create([
+            'event_key' => 'web-review-award', 'member_id' => $member->id,
+            'gym_id' => $gym->id, 'actor_user_id' => $owner->id,
+            'type' => 'owner_achievement', 'source_type' => 'owner_award',
+            'global_points' => 20, 'gym_points' => 20,
+            'local_date' => '2026-10-29', 'earned_at' => now(),
+            'description' => 'Completed a challenge',
+        ]);
+        MemberRewardEvent::query()->create([
+            'event_key' => 'web-review-reversal', 'member_id' => $member->id,
+            'gym_id' => $gym->id, 'actor_user_id' => $owner->id,
+            'type' => 'owner_achievement_reversal', 'source_type' => 'owner_award',
+            'reversal_of_event_id' => $award->id,
+            'global_points' => -20, 'gym_points' => -20,
+            'local_date' => '2026-10-29', 'earned_at' => now(),
+            'description' => 'Reversed: challenge corrected',
+        ]);
+        MemberRewardEvent::query()->create([
+            'event_key' => 'web-review-other-gym', 'member_id' => $otherMember->id,
+            'gym_id' => $otherGym->id, 'actor_user_id' => $otherOwner->id,
+            'type' => 'membership_joined', 'source_type' => 'membership',
+            'global_points' => 25, 'gym_points' => 25,
+            'local_date' => '2026-10-29', 'earned_at' => now(),
+            'description' => 'Other gym enrollment',
+        ]);
+        $admin = User::factory()->create(['active_role' => RoleName::PlatformAdmin->value]);
+        $admin->assignRole(RoleName::PlatformAdmin->value);
+
+        $this->actingAs($admin)->get(route('web.admin.rewards.gyms.show', $gym))
+            ->assertOk()->assertSee('Completed a challenge')->assertSee('Reversed: challenge corrected')
+            ->assertSee('Reward Member Alpha')->assertDontSee('Reward Member Beta')
+            ->assertSee('Lifetime gym points');
+        $this->actingAs($admin)->get(route('web.admin.rewards.gyms.show', [
+            'gym' => $gym, 'member' => 'Reward Member Alpha', 'type' => 'owner_achievement',
+        ]))->assertOk()->assertSee('Completed a challenge')->assertDontSee('Reversed: challenge corrected');
+        $this->actingAs($owner)->get(route('web.admin.rewards.gyms.show', $gym))->assertForbidden();
+    }
+
     public function test_non_owner_cannot_use_gym_reward_controls(): void
     {
         [, $gym] = $this->gym();
