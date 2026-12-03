@@ -35,7 +35,8 @@ class StepSyncService {
       );
     }
 
-    final snapshot = await _healthService.readTodaySummary();
+    final readAt = DateTime.now();
+    final snapshot = await _healthService.readTodaySummary(readAt);
     _lastSnapshot = snapshot;
     if (!snapshot.canSync) {
       return StepSyncResult(
@@ -47,7 +48,7 @@ class StepSyncService {
     }
 
     try {
-      await _repository.syncDailySteps(snapshot.toApiPayload(DateTime.now()));
+      await _repository.syncDailySteps(snapshot.toApiPayload(readAt));
       _lastSyncedAt = DateTime.now();
       return StepSyncResult(
         synced: true,
@@ -74,14 +75,19 @@ class StepSyncService {
     return snapshot;
   }
 
+  Future<bool> prepareBackgroundRead() => _healthService.prepareBackgroundRead();
+
   bool _isThrottled() {
     final lastSyncedAt = _lastSyncedAt;
     if (lastSyncedAt == null) {
       return false;
     }
 
-    return DateTime.now().difference(lastSyncedAt) <
-        const Duration(minutes: 15);
+    final now = DateTime.now();
+    return now.year == lastSyncedAt.year &&
+        now.month == lastSyncedAt.month &&
+        now.day == lastSyncedAt.day &&
+        now.difference(lastSyncedAt) < const Duration(minutes: 15);
   }
 
   String? _resolveErrorMessage(Object exception) {

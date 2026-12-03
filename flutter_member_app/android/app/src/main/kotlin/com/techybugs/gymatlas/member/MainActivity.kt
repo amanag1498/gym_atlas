@@ -48,6 +48,23 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
+        val backgroundSteps = BackgroundSteps(applicationContext)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.techybugs.gymatlas.member/background_steps",
+        ).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "start" -> backgroundSteps.start(call.arguments as? Map<*, *>)
+                    "stop" -> backgroundSteps.stop()
+                    else -> return@setMethodCallHandler result.notImplemented()
+                }
+                result.success(null)
+            } catch (_: Exception) {
+                result.error("step_background_setup_failed", "Could not configure background step sync.", null)
+            }
+        }
+
         if (smartAttendanceEnabled) {
             val scanner = SmartAttendanceBleScanner(this)
             smartAttendanceScanner = scanner

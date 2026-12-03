@@ -30,48 +30,44 @@ class MemberStepController extends Controller
         $stepDate = Carbon::parse($request->validated('date'), $timezone)->startOfDay();
         $validated = $request->validated();
         $todayDate = now($timezone)->toDateString();
+        $background = $request->boolean('background');
 
-        $record = DB::transaction(function () use ($user, $memberProfile, $stepDate, $validated, $todayDate) {
+        $record = DB::transaction(function () use ($user, $memberProfile, $stepDate, $validated, $todayDate, $background) {
+            // Serialize first writes and reward reconciliation with every other sync for this member.
+            $user->newQuery()->whereKey($user->id)->lockForUpdate()->firstOrFail();
             $existing = MemberDailyStep::query()
                 ->where('user_id', $user->id)
                 ->whereDate('step_date', $stepDate->toDateString())
-                ->lockForUpdate()
                 ->first();
 
             $steps = (int) $validated['steps'];
-            if ($existing !== null && $stepDate->toDateString() === $todayDate) {
+            if ($background && $existing && $steps <= $existing->steps && $existing->source !== 'manual') {
+                return $existing;
+            }
+            if ($existing !== null && $stepDate->toDateString() === $todayDate
+                && (! $background || $existing->source !== 'manual')) {
                 $steps = max((int) $existing->steps, $steps);
             }
 
-            if ($existing === null) {
-                return MemberDailyStep::query()->create([
-                    'user_id' => $user->id,
-                    'gym_id' => $memberProfile?->gym_id,
-                    'step_date' => $stepDate->toDateString(),
-                    'steps' => $steps,
-                    'goal_steps' => (int) $validated['goalSteps'],
-                    'distance_meters' => (int) ($validated['distanceMeters'] ?? 0),
-                    'calories_estimated' => (int) ($validated['caloriesEstimated'] ?? 0),
-                    'source' => $validated['source'],
-                    'synced_at' => now(),
-                ]);
-            }
-
-            $existing->fill([
+            $record = $existing ?? new MemberDailyStep([
+                'user_id' => $user->id,
+                'step_date' => $stepDate->toDateString(),
+            ]);
+            $record->fill([
                 'gym_id' => $memberProfile?->gym_id,
                 'steps' => $steps,
-                'goal_steps' => (int) $validated['goalSteps'],
-                'distance_meters' => (int) ($validated['distanceMeters'] ?? 0),
-                'calories_estimated' => (int) ($validated['caloriesEstimated'] ?? 0),
+                'goal_steps' => (int) ($validated['goalSteps'] ?? $existing?->goal_steps ?? 10000),
+                'distance_meters' => (int) ($validated['distanceMeters'] ?? ($background ? $existing?->distance_meters : null) ?? 0),
+                'calories_estimated' => (int) ($validated['caloriesEstimated'] ?? ($background ? $existing?->calories_estimated : null) ?? 0),
                 'source' => $validated['source'],
                 'synced_at' => now(),
             ]);
-            $existing->save();
+            $record->save();
+            app(MemberRewardService::class)->awardSteps($record);
 
-            return $existing->refresh();
-        });
+            return $record->refresh();
+        }, 3);
 
-        app(MemberRewardService::class)->awardSteps($record);
         $this->memberAppService->forgetStepSummaryCacheFor($user, $memberProfile);
 
         return $this->success(

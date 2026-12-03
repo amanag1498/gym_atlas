@@ -16,6 +16,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/common_widgets.dart';
 import '../../../core/widgets/premium_card.dart';
+import '../../core/background_step_sync.dart';
 import '../../core/models.dart';
 import '../auth/session_controller.dart';
 import 'member_logbook_screen.dart';
@@ -352,9 +353,9 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
 
   Future<void> _syncStepsIfNeeded({bool force = false}) async {
     _ensureRepository();
-    if (!context.read<MemberSessionController>().hasConsent(
-      'health_and_fitness_data',
-    )) {
+    final session = context.read<MemberSessionController>();
+    final token = session.token;
+    if (!session.hasConsent('health_and_fitness_data')) {
       return;
     }
     if (_stepSyncInFlight) {
@@ -372,6 +373,28 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
           _stepPermissionStatus = result.snapshot.permissionStatus.name;
           _latestStepSyncResult = result;
         });
+      }
+      if (mounted &&
+          token != null &&
+          !session.busy &&
+          session.token == token &&
+          session.allowsBackgroundSteps &&
+          result != null &&
+          !result.throttled &&
+          result.snapshot.canSync &&
+          result.snapshot.source != 'android_sensor') {
+        final backgroundAllowed =
+            await _stepSyncService?.prepareBackgroundRead() ?? false;
+        if (mounted &&
+            !session.busy &&
+            session.token == token &&
+            session.allowsBackgroundSteps) {
+          if (backgroundAllowed) {
+            await BackgroundStepSync.start(token);
+          } else {
+            await BackgroundStepSync.stop();
+          }
+        }
       }
     } catch (exception, stackTrace) {
       debugPrint('[member-home][steps] sync failed: $exception');

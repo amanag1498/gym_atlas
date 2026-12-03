@@ -7,6 +7,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../core/user_facing_error.dart';
 import '../../core/api_client.dart';
+import '../../core/background_step_sync.dart';
 import '../../core/fcm_token_service.dart';
 import '../../core/models.dart';
 import '../../core/secure_storage_service.dart';
@@ -42,8 +43,13 @@ class MemberSessionController extends ChangeNotifier {
   String? error;
   Map<String, dynamic> consentState = const <String, dynamic>{};
   bool _unauthorizedLogoutInFlight = false;
+  bool _loggingOut = false;
 
   bool get isAuthenticated => user != null && token != null;
+  bool get allowsBackgroundSteps =>
+      !_loggingOut &&
+      hasRequiredConsent &&
+      hasConsent('health_and_fitness_data');
   bool get hasRequiredConsent =>
       consentState['items'] is List &&
       (consentState['missing_required'] as List<dynamic>? ?? const []).isEmpty;
@@ -78,6 +84,9 @@ class MemberSessionController extends ChangeNotifier {
       _ensureEligibleMember(me);
       user = me;
       consentState = await _authService.fetchConsentState();
+      if (!hasRequiredConsent || !hasConsent('health_and_fitness_data')) {
+        await BackgroundStepSync.stop();
+      }
       await _storage.saveSession(token: storedToken, user: me);
       if (hasRequiredConsent) {
         _registerAppPresence();
@@ -259,19 +268,25 @@ class MemberSessionController extends ChangeNotifier {
 
   Future<void> logout({bool remote = true}) async {
     error = null;
+    _loggingOut = true;
 
-    final existingToken = token;
-    if (remote && existingToken != null && existingToken.isNotEmpty) {
-      try {
-        await _fcmTokenService?.unregisterCurrentToken();
-        await _authService.logout();
-      } catch (_) {
-        // Local logout should still complete even if the remote call fails.
+    try {
+      await BackgroundStepSync.stop();
+      final existingToken = token;
+      if (remote && existingToken != null && existingToken.isNotEmpty) {
+        try {
+          await _fcmTokenService?.unregisterCurrentToken();
+          await _authService.logout();
+        } catch (_) {
+          // Local logout should still complete even if the remote call fails.
+        }
       }
-    }
 
-    await _googleSafeSignOut();
-    await _clearLocalState(notify: false);
+      await _googleSafeSignOut();
+      await _clearLocalState(notify: false);
+    } finally {
+      _loggingOut = false;
+    }
     notifyListeners();
   }
 
@@ -303,6 +318,9 @@ class MemberSessionController extends ChangeNotifier {
 
   Future<void> withdrawConsent(String purpose) async {
     consentState = await _authService.withdrawConsent(purpose);
+    if (purpose == 'health_and_fitness_data' || purpose == 'core_account') {
+      await BackgroundStepSync.stop();
+    }
     notifyListeners();
     if (purpose == 'notifications' || purpose == 'core_account') {
       await _fcmTokenService?.stop(deleteNativeToken: true);
@@ -380,6 +398,7 @@ class MemberSessionController extends ChangeNotifier {
   }
 
   Future<void> _clearLocalState({required bool notify}) async {
+    await BackgroundStepSync.stop();
     await _fcmTokenService?.stop(deleteNativeToken: true);
     await _storage.clear();
     _apiClient.clearBearerToken();

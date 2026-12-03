@@ -8,6 +8,7 @@ import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
+  private let backgroundSteps = BackgroundSteps()
   #if SMART_ATTENDANCE_ENABLED
   private var smartAttendanceScanner: SmartAttendanceBleScanner?
   #endif
@@ -17,6 +18,15 @@ import UIKit
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     GeneratedPluginRegistrant.register(with: self)
+    backgroundSteps.restore()
+    if let registrar = registrar(forPlugin: "BackgroundSteps") {
+      FlutterMethodChannel(
+        name: "com.techybugs.gymatlas.member/background_steps",
+        binaryMessenger: registrar.messenger()
+      ).setMethodCallHandler { [backgroundSteps] call, result in
+        backgroundSteps.handle(call, result: result)
+      }
+    }
 
     #if SMART_ATTENDANCE_ENABLED
     guard let registrar = self.registrar(forPlugin: "SmartAttendanceBleScanner") else {

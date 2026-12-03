@@ -18,7 +18,9 @@ data class SmartAttendanceBackgroundConfig(
 )
 
 class SmartAttendanceBackgroundConfigStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val storage = EncryptedBackgroundConfigStore(
+        context, "smart_attendance_background_config", "gym_atlas_member_smart_attendance_v1",
+    )
 
     fun save(config: SmartAttendanceBackgroundConfig) {
         val plain = JSONObject()
@@ -27,15 +29,13 @@ class SmartAttendanceBackgroundConfigStore(context: Context) {
             .put("gymId", config.gymId)
             .toString()
             .toByteArray(Charsets.UTF_8)
-        val encrypted = encrypt(plain)
-        prefs.edit().putString(KEY_PAYLOAD, encrypted.first).putString(KEY_IV, encrypted.second).apply()
+        storage.save(plain)
     }
 
     fun load(): SmartAttendanceBackgroundConfig? {
-        val payload = prefs.getString(KEY_PAYLOAD, null) ?: return null
-        val iv = prefs.getString(KEY_IV, null) ?: return null
+        val payload = storage.load() ?: return null
         return runCatching {
-            val json = JSONObject(String(decrypt(payload, iv), Charsets.UTF_8))
+            val json = JSONObject(String(payload, Charsets.UTF_8))
             SmartAttendanceBackgroundConfig(
                 baseUrl = json.getString("baseUrl"),
                 accessToken = json.getString("accessToken"),
@@ -47,6 +47,27 @@ class SmartAttendanceBackgroundConfigStore(context: Context) {
         }
     }
 
+    fun clear() = storage.clear()
+}
+
+internal class EncryptedBackgroundConfigStore(context: Context, prefsName: String, private val keyAlias: String) {
+    private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun save(bytes: ByteArray) {
+        val encrypted = encrypt(bytes)
+        prefs.edit().putString(KEY_PAYLOAD, encrypted.first).putString(KEY_IV, encrypted.second).apply()
+    }
+
+    @Synchronized
+    fun load(): ByteArray? {
+        val stored = prefs.all
+        val payload = stored[KEY_PAYLOAD] as? String ?: return null
+        val iv = stored[KEY_IV] as? String ?: return null
+        return runCatching { decrypt(payload, iv) }.getOrNull()
+    }
+
+    @Synchronized
     fun clear() {
         prefs.edit().clear().apply()
     }
@@ -70,11 +91,11 @@ class SmartAttendanceBackgroundConfigStore(context: Context) {
 
     private fun key(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey?.let { return it }
+        (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.secretKey?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(
                 KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
+                    keyAlias,
                     KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
                 )
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -87,10 +108,8 @@ class SmartAttendanceBackgroundConfigStore(context: Context) {
     }
 
     companion object {
-        private const val PREFS = "smart_attendance_background_config"
         private const val KEY_PAYLOAD = "payload"
         private const val KEY_IV = "iv"
-        private const val KEY_ALIAS = "gym_atlas_member_smart_attendance_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
     }
 }

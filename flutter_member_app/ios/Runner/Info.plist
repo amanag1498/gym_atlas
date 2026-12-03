@@ -54,7 +54,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Gym Atlas uses the camera when you take profile and progress photos.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Gym Atlas reads your daily step count to keep your dashboard progress up to date.</string>
+	<string>Gym Atlas reads your daily step count to update your progress and rewards, including while the app is in the background.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Gym Atlas uses your health activity totals to sync step progress with your training dashboard.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

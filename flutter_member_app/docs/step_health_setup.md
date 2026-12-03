@@ -27,7 +27,7 @@ Required manifest permissions for this implementation:
 - `android.permission.health.READ_STEPS`
 - `android.permission.health.READ_DISTANCE`
 - `android.permission.health.READ_ACTIVE_CALORIES_BURNED`
-- `android.permission.health.READ_HEALTH_DATA_HISTORY`
+- `android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND`
 
 Health Connect package visibility was also added under `<queries>`.
 The Android app now also:
@@ -73,18 +73,25 @@ You still need to enable the `HealthKit` capability in Xcode:
 4. Add `HealthKit`
 
 `Runner.entitlements` is now included and wired into the Xcode target, but you should still open Xcode once and confirm the capability is visible under `Signing & Capabilities`.
+The target also requests HealthKit Background Delivery. Refresh the provisioning profile for signed builds if the profile predates that capability.
 
 ## Runtime sync rules
 
-- sync on app open
-- sync when the dashboard becomes focused
-- do not auto-sync more than once every 15 minutes
-- manual refresh bypasses the 15 minute throttle
-- sync failures are logged and do not crash the dashboard
+- The first eligible foreground read enrolls the signed-in member in background sync. Health and fitness consent is required. Android requests Health Connect's separate background-read permission once on supported devices. Members can change that permission in Health Connect settings.
+- iOS registers a HealthKit observer when the app launches and requests hourly background delivery. Android uses network-constrained WorkManager jobs with a 30-minute periodic interval. Both schedules are managed by the operating system.
+- Native sync reads today's and yesterday's totals, starting from the date background sync was enabled for the current session. Android retries temporary network errors. iOS reads the totals again on the next HealthKit delivery or foreground sync.
+- Foreground sync runs when Home opens or resumes. It is throttled to 15 minutes within the same day. Manual refresh bypasses the throttle.
+- Signing out or withdrawing health consent removes the saved background credential and stops background sync.
 
 ## Scope
 
-- reads today's totals from local start of day to current time
-- returns a normalized result for steps, distance, calories, source, and permission state
-- no aggressive background tracking
-- no continuous polling
+- The Android sensor fallback still runs in the foreground on devices without supported Health Connect background reads.
+- Background uploads update step totals and rewards. Foreground reads also sync distance and calories.
+
+## Device verification
+
+1. Deploy the updated step API to the test environment, then install the matching app build on physical Android and iOS phones.
+2. Sign in and grant health access. On Android, allow background access when Health Connect asks. Record the initial total and the latest sync time.
+3. Send the app to the background using the Home gesture. Walk with the phone and confirm counts reach HealthKit or Health Connect. Leave the app in the background until the OS delivers an update.
+4. From a separate authenticated session for the same test account, read `GET /api/member/steps/today` and `GET /api/member/rewards`. Verify steps and rewards increased before reopening the original app.
+5. Repeat across midnight and after temporarily losing connectivity. Verify duplicate reads do not increase points, and sign-out or consent withdrawal stops uploads. Force-stopping the app can suspend OS background delivery until the app opens again.

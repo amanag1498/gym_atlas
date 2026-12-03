@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:health/health.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -17,7 +18,7 @@ class StepHealthService {
   final Health _health;
   bool _configured = false;
 
-  Future<StepHealthSnapshot> readTodaySummary() async {
+  Future<StepHealthSnapshot> readTodaySummary(DateTime now) async {
     await _configureIfNeeded();
 
     if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) {
@@ -48,8 +49,7 @@ class StepHealthService {
       }
     }
 
-    final start = _startOfToday();
-    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day);
     final source = Platform.isIOS ? 'healthkit' : 'health_connect';
 
     final granted = await _requestReadAccess();
@@ -97,6 +97,24 @@ class StepHealthService {
         source: source,
         permissionStatus: StepPermissionStatus.unavailable,
       );
+    }
+  }
+
+  Future<bool> prepareBackgroundRead() async {
+    if (kIsWeb) return false;
+    if (Platform.isIOS) return true;
+    if (!Platform.isAndroid) return false;
+    const storage = FlutterSecureStorage();
+    const key = 'member_step_background_permission_requested';
+    try {
+      if (!await _health.isHealthDataInBackgroundAvailable()) return false;
+      if (await _health.isHealthDataInBackgroundAuthorized()) return true;
+      if ((await storage.read(key: key)) == 'true') return false;
+      await storage.write(key: key, value: 'true');
+      return await _health.requestHealthDataInBackgroundAuthorization();
+    } catch (_) {
+      debugPrint('[steps][background] Could not request Health Connect access.');
+      return false;
     }
   }
 
@@ -304,8 +322,4 @@ class StepHealthService {
     return sum.round();
   }
 
-  DateTime _startOfToday() {
-    final now = DateTime.now();
-    return DateTime(now.year, now.month, now.day);
-  }
 }

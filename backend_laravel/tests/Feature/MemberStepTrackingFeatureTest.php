@@ -7,6 +7,7 @@ use App\Models\Branch;
 use App\Models\Gym;
 use App\Models\MemberDailyStep;
 use App\Models\MemberProfile;
+use App\Models\MemberRewardEvent;
 use App\Models\User;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -59,6 +60,67 @@ class MemberStepTrackingFeatureTest extends TestCase
             'steps' => 8245,
             'goal_steps' => 12000,
         ]);
+    }
+
+    public function test_background_catch_up_preserves_saved_totals_and_awards_only_new_tiers(): void
+    {
+        $this->seed(PermissionSeeder::class);
+        [$member] = $this->makeGymMember();
+        $date = now()->subDay()->toDateString();
+        $member->forceFill(['created_at' => now()->subDays(2)])->save();
+        config(['rewards.enabled' => true, 'rewards.launch_at' => $date.' 00:00:00']);
+
+        $this->actingAs($member, 'sanctum')->postJson('/api/member/steps/sync', [
+            'date' => $date,
+            'steps' => 6000,
+            'goalSteps' => 12000,
+            'distanceMeters' => 4100,
+            'caloriesEstimated' => 230,
+            'source' => 'health_connect',
+        ])->assertOk();
+
+        $background = ['date' => $date, 'source' => 'health_connect', 'background' => true];
+        $this->postJson('/api/member/steps/sync', $background + ['steps' => 3000])
+            ->assertOk()->assertJsonPath('data.steps', 6000);
+        $this->postJson('/api/member/steps/sync', $background + ['steps' => 12000])
+            ->assertOk()
+            ->assertJsonPath('data.steps', 12000)
+            ->assertJsonPath('data.goalSteps', 12000)
+            ->assertJsonPath('data.distanceMeters', 4100)
+            ->assertJsonPath('data.caloriesEstimated', 230);
+        $this->postJson('/api/member/steps/sync', $background + ['steps' => 12000])
+            ->assertOk();
+
+        $rewards = MemberRewardEvent::query()
+            ->where('member_id', $member->id)
+            ->where('type', 'steps');
+        $this->assertSame(15, (int) $rewards->sum('global_points'));
+        $this->assertSame(4, $rewards->count());
+    }
+
+    public function test_background_health_read_does_not_convert_manual_steps_into_reward_points(): void
+    {
+        $this->seed(PermissionSeeder::class);
+        [$member] = $this->makeGymMember();
+        $date = now()->toDateString();
+        $member->forceFill(['created_at' => now()->subDay()])->save();
+        config(['rewards.enabled' => true, 'rewards.launch_at' => $date.' 00:00:00']);
+
+        $this->actingAs($member, 'sanctum')->postJson('/api/member/steps/sync', [
+            'date' => $date,
+            'steps' => 15000,
+            'goalSteps' => 10000,
+            'source' => 'manual',
+        ])->assertOk();
+        $this->postJson('/api/member/steps/sync', [
+            'date' => $date,
+            'steps' => 3000,
+            'source' => 'healthkit',
+            'background' => true,
+        ])->assertOk()->assertJsonPath('data.steps', 3000);
+
+        $this->assertSame(3, (int) MemberRewardEvent::query()
+            ->where('member_id', $member->id)->where('type', 'steps')->sum('global_points'));
     }
 
     public function test_member_can_update_same_day_with_higher_steps(): void
