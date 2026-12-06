@@ -604,7 +604,7 @@ class AdminProfilePhotoField extends StatelessWidget {
       source: source,
       maxDimension: 900,
     );
-    if (bytes != null) {
+    if (bytes != null && context.mounted) {
       onPicked(bytes);
     }
   }
@@ -612,17 +612,17 @@ class AdminProfilePhotoField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final url = existingUrl?.trim() ?? '';
+    final ImageProvider? photo = selectedBytes != null
+        ? MemoryImage(selectedBytes!)
+        : (url.isNotEmpty ? CachedNetworkImageProvider(url) : null);
     return Row(
       children: [
         CircleAvatar(
           radius: 28,
           backgroundColor: AppColors.surfaceMuted,
-          backgroundImage: selectedBytes != null
-              ? MemoryImage(selectedBytes!)
-              : (url.isNotEmpty ? CachedNetworkImageProvider(url) : null),
-          child: selectedBytes == null && url.isEmpty
-              ? const Icon(Icons.person_outline_rounded)
-              : null,
+          foregroundImage: photo,
+          onForegroundImageError: photo == null ? null : (_, _) {},
+          child: const Icon(Icons.person_outline_rounded),
         ),
         const SizedBox(width: 12),
         Expanded(

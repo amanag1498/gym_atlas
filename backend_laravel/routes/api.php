@@ -169,6 +169,7 @@ Route::prefix('public')->group(function (): void {
 Route::middleware(['auth:sanctum', 'active_account', 'core_consent'])->group(function (): void {
     Route::get('notifications', [PublicNotificationController::class, 'index']);
     Route::post('notifications/{notification}/read', [PublicNotificationController::class, 'markRead']);
+    Route::post('notifications/{notification}/unread', [PublicNotificationController::class, 'markUnread']);
     Route::post('notifications/read-all', [PublicNotificationController::class, 'markAllRead']);
     Route::get('notification-preferences', [PublicNotificationController::class, 'preferences']);
     Route::put('notification-preferences', [PublicNotificationController::class, 'updatePreferences']);

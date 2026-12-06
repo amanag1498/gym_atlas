@@ -154,7 +154,10 @@ class ApiClient {
     final response = await _dio.get<List<int>>(
       path,
       queryParameters: queryParameters,
-      options: Options(responseType: ResponseType.bytes),
+      options: Options(
+        responseType: ResponseType.bytes,
+        headers: const {'Accept': '*/*'},
+      ),
     );
     return Uint8List.fromList(response.data ?? const <int>[]);
   }

@@ -324,6 +324,28 @@ class AttendanceManagementFeatureTest extends TestCase
         $this->assertDatabaseMissing('attendance_logs', ['member_id' => $member->id]);
     }
 
+    public function test_manual_api_check_in_defaults_to_server_time_and_explains_duplicates(): void
+    {
+        [$owner, $member, $gym, $branch] = $this->makeGymScope(RoleName::GymOwner->value);
+        $payload = [
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'member_id' => $member->id,
+            'source_device' => 'flutter_admin_app',
+        ];
+
+        $this->actingAs($owner, 'sanctum')
+            ->postJson('/api/gym/attendance/manual', $payload)
+            ->assertCreated()
+            ->assertJsonPath('data.check_in_method', 'manual');
+
+        $this->postJson('/api/gym/attendance/manual', $payload)
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.member_id.0', 'This member has already checked in today.');
+
+        $this->assertDatabaseCount('attendance_logs', 1);
+    }
+
     public function test_duplicate_day_is_calculated_in_the_branch_timezone(): void
     {
         [$owner, $member, $gym, $branch] = $this->makeGymScope(RoleName::GymOwner->value);

@@ -167,7 +167,7 @@ class _GymAdminAppState extends State<GymAdminApp> {
         'Communications',
       final v when v.contains('trainer') => 'Trainers',
       final v when v.contains('member') => 'Members',
-      _ => 'Notifications',
+      _ => 'Dashboard',
     };
     unawaited(_openPendingDestinationIfReady());
   }

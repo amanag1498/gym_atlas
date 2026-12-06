@@ -128,25 +128,27 @@ class FitModalSurface extends StatelessWidget {
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        gradient: AppGradients.primaryButton,
-                        borderRadius: BorderRadius.circular(
-                          AppSpacing.radiusMd,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppColors.primary.withValues(alpha: 0.24),
-                            blurRadius: 18,
-                            offset: const Offset(0, 10),
+                    if (isDialog) ...[
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          gradient: AppGradients.primaryButton,
+                          borderRadius: BorderRadius.circular(
+                            AppSpacing.radiusMd,
                           ),
-                        ],
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppColors.primary.withValues(alpha: 0.24),
+                              blurRadius: 18,
+                              offset: const Offset(0, 10),
+                            ),
+                          ],
+                        ),
+                        child: Icon(icon, color: Colors.white, size: 24),
                       ),
-                      child: Icon(icon, color: Colors.white, size: 24),
-                    ),
-                    const SizedBox(width: 14),
+                      const SizedBox(width: 14),
+                    ],
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -166,11 +168,7 @@ class FitModalSurface extends StatelessWidget {
                         ],
                       ),
                     ),
-                    if (showClose)
-                      IconButton.filledTonal(
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
+                    if (showClose) const AdminSheetCloseButton(),
                   ],
                 ),
                 const SizedBox(height: 18),
@@ -184,24 +182,47 @@ class FitModalSurface extends StatelessWidget {
   }
 }
 
+class AdminSheetCloseButton extends StatelessWidget {
+  const AdminSheetCloseButton({super.key, this.tooltip});
+
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: tooltip ?? MaterialLocalizations.of(context).closeButtonTooltip,
+    onPressed: () => Navigator.of(context).maybePop(),
+    style: IconButton.styleFrom(
+      minimumSize: const Size.square(48),
+      foregroundColor: AppColors.textPrimary,
+    ),
+    icon: const Icon(Icons.close, size: 22),
+  );
+}
+
 class AppGradientScaffold extends StatelessWidget {
   const AppGradientScaffold({
     super.key,
     required this.child,
+    this.scaffoldKey,
     this.appBar,
+    this.drawer,
     this.floatingActionButton,
     this.bottomNavigationBar,
   });
 
   final Widget child;
+  final GlobalKey<ScaffoldState>? scaffoldKey;
   final PreferredSizeWidget? appBar;
+  final Widget? drawer;
   final Widget? floatingActionButton;
   final Widget? bottomNavigationBar;
 
   @override
   Widget build(BuildContext context) {
     return AnimatedPageWrapper(
+      scaffoldKey: scaffoldKey,
       appBar: appBar,
+      drawer: drawer,
       floatingActionButton: floatingActionButton,
       bottomNavigationBar: bottomNavigationBar,
       child: child,
@@ -283,21 +304,129 @@ class AsyncStateView extends StatelessWidget {
   }
 }
 
+String firstNameFromFullName(String? fullName) {
+  final trimmed = fullName?.trim() ?? '';
+  if (trimmed.isEmpty) {
+    return 'Admin';
+  }
+
+  return trimmed.split(RegExp(r'\s+')).first;
+}
+
+class AdminHeaderActionButton extends StatelessWidget {
+  const AdminHeaderActionButton({
+    super.key,
+    required this.icon,
+    required this.onTap,
+    this.count = 0,
+    this.tooltip,
+  });
+
+  final IconData icon;
+  final VoidCallback onTap;
+  final int count;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final semanticLabel = count > 0 && tooltip != null
+        ? '$tooltip, $count unread'
+        : tooltip;
+    final button = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Ink(
+          width: 46,
+          height: 46,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.92),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.stroke.withValues(alpha: 0.6)),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.shadow.withValues(alpha: 0.10),
+                blurRadius: 14,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Center(
+                child: Icon(icon, color: AppColors.textPrimary, size: 21),
+              ),
+              if (count > 0)
+                Positioned(
+                  right: -4,
+                  top: -4,
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 19,
+                      minHeight: 19,
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: Colors.white, width: 2),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      count > 9 ? '9+' : '$count',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                            height: 1,
+                          ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final message = semanticLabel?.trim();
+    if (message == null || message.isEmpty) return button;
+    return Tooltip(
+      message: message,
+      child: Semantics(
+        button: true,
+        label: message,
+        child: ExcludeSemantics(child: button),
+      ),
+    );
+  }
+}
+
 class DashboardStatCard extends StatelessWidget {
   const DashboardStatCard({
     super.key,
     required this.label,
     required this.value,
     required this.icon,
+    this.caption,
+    this.color,
   });
 
   final String label;
   final String value;
   final IconData icon;
+  final String? caption;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
-    return StatCard(label: label, value: value, icon: icon);
+    return StatCard(
+      label: label,
+      value: value,
+      icon: icon,
+      caption: caption,
+      color: color,
+    );
   }
 }
 

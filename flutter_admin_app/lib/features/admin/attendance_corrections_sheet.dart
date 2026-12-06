@@ -7,6 +7,8 @@ import '../../core/theme/app_spacing.dart';
 import '../../core/user_facing_error.dart';
 import '../../core/widgets/common_widgets.dart';
 import 'admin_repository.dart';
+import 'attendance_entry_card.dart';
+import 'attendance_member_picker.dart';
 
 class AttendanceCorrectionsView extends StatefulWidget {
   const AttendanceCorrectionsView({
@@ -17,6 +19,7 @@ class AttendanceCorrectionsView extends StatefulWidget {
     this.branchId,
     this.members = const [],
     this.onChanged,
+    this.showAsSheet = false,
   });
 
   final AppUser appUser;
@@ -25,6 +28,7 @@ class AttendanceCorrectionsView extends StatefulWidget {
   final int? branchId;
   final List<Map<String, dynamic>> members;
   final VoidCallback? onChanged;
+  final bool showAsSheet;
 
   @override
   State<AttendanceCorrectionsView> createState() =>
@@ -116,7 +120,7 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
     var loadingMembers = members.isEmpty;
 
     final formKey = GlobalKey<FormState>();
-    int? selectedMemberId = _asInt(members.firstOrNull?['id']);
+    AttendanceMember? selectedMember;
     final manualMemberIdController = TextEditingController();
     final checkInController = TextEditingController(
       text: DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now()),
@@ -153,7 +157,6 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                       if (!context.mounted) return;
                       setSheetState(() {
                         members = page.items;
-                        selectedMemberId ??= _asInt(members.firstOrNull?['id']);
                         loadingMembers = false;
                       });
                     })
@@ -184,41 +187,25 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                               child: LinearProgressIndicator(minHeight: 2),
                             ),
                           if (members.isNotEmpty)
-                            DropdownButtonFormField<int>(
-                              initialValue: members.any(
-                                    (m) => _asInt(m['id']) == selectedMemberId,
-                                  )
-                                  ? selectedMemberId
-                                  : null,
-                              isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Member *',
+                            FormField<AttendanceMember>(
+                              validator: (member) =>
+                                  member == null ? 'Select a member' : null,
+                              builder: (field) => AttendanceMemberField(
+                                member: selectedMember,
+                                errorText: field.errorText,
+                                onTap: saving ? null : () async {
+                                  final member = await showAttendanceMemberPicker(
+                                    context,
+                                    members: members,
+                                    selectedId: _asInt(selectedMember?['id']),
+                                  );
+                                  if (!context.mounted || !field.mounted || member == null) return;
+                                  field.didChange(member);
+                                  setSheetState(() => selectedMember = member);
+                                },
                               ),
-                              items: members
-                                  .map((member) {
-                                    final id = _asInt(member['id']);
-                                    if (id == null) return null;
-                                    final label = [
-                                      member['name']?.toString() ??
-                                          'Member #$id',
-                                      if ((member['phone']?.toString() ?? '')
-                                          .trim()
-                                          .isNotEmpty)
-                                        member['phone'].toString(),
-                                    ].join(' · ');
-                                    return DropdownMenuItem<int>(
-                                      value: id,
-                                      child: Text(label),
-                                    );
-                                  })
-                                  .whereType<DropdownMenuItem<int>>()
-                                  .toList(),
-                              validator: (value) =>
-                                  value == null ? 'Select a member' : null,
-                              onChanged: (value) =>
-                                  setSheetState(() => selectedMemberId = value),
                             )
-                          else
+                          else if (!loadingMembers)
                             TextFormField(
                               controller: manualMemberIdController,
                               keyboardType: TextInputType.number,
@@ -350,14 +337,14 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                             icon: Icons.send_rounded,
                             loading: saving,
                             expanded: true,
-                            onPressed: saving
+                            onPressed: saving || loadingMembers
                                 ? null
                                 : () async {
-                                    if (!formKey.currentState!.validate()) {
+                                    if (loadingMembers || !formKey.currentState!.validate()) {
                                       return;
                                     }
                                     final memberId =
-                                        selectedMemberId ??
+                                        _asInt(selectedMember?['id']) ??
                                         int.tryParse(
                                           manualMemberIdController.text.trim(),
                                         );
@@ -527,71 +514,88 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
 
   @override
   Widget build(BuildContext context) {
-    const filters = <(String?, String)>[
-      (null, 'All'),
-      ('pending', 'Pending'),
-      ('approved', 'Approved'),
-      ('rejected', 'Rejected'),
-    ];
+    if (!widget.showAsSheet) return _buildRequests();
 
+    return LayoutBuilder(
+      builder: (context, constraints) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: constraints.maxHeight * 0.92),
+        child: Material(
+          color: AppColors.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 52,
+                  height: 5,
+                  margin: const EdgeInsets.symmetric(vertical: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.strokeStrong,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Corrections',
+                          style: Theme.of(context).textTheme.headlineSmall,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Refresh corrections',
+                        onPressed: _loading || _busy ? null : _load,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                      const AdminSheetCloseButton(
+                        tooltip: 'Close corrections',
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Flexible(child: _buildRequests()),
+                if (_canManageAttendance)
+                  DecoratedBox(
+                    decoration: const BoxDecoration(
+                      border: Border(top: BorderSide(color: AppColors.stroke)),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                      child: GradientButton(
+                        label: 'New Correction Request',
+                        icon: Icons.add_rounded,
+                        expanded: true,
+                        onPressed: _busy ? null : _openCreateSheet,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRequests() {
     return LayoutBuilder(
       builder: (context, constraints) {
         final bounded = constraints.hasBoundedHeight;
         return ListView(
-          shrinkWrap: !bounded,
+          padding: widget.showAsSheet
+              ? const EdgeInsets.fromLTRB(20, 0, 20, 16)
+              : null,
+          shrinkWrap: widget.showAsSheet || !bounded,
           physics: bounded ? null : const NeverScrollableScrollPhysics(),
           children: [
-            PremiumCard(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              child: Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.sm,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Wrap(
-                    spacing: AppSpacing.xs,
-                    runSpacing: AppSpacing.xs,
-                    children: filters
-                        .map(
-                          (filter) => ChoiceChip(
-                            label: Text(filter.$2),
-                            selected: _status == filter.$1,
-                            onSelected: _loading
-                                ? null
-                                : (_) {
-                                    setState(() {
-                                      _status = filter.$1;
-                                      _page = 1;
-                                    });
-                                    _load();
-                                  },
-                          ),
-                        )
-                        .toList(),
-                  ),
-                  Wrap(
-                    spacing: AppSpacing.xs,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      IconButton(
-                        tooltip: 'Refresh',
-                        onPressed: _loading || _busy ? null : _load,
-                        icon: const Icon(Icons.refresh_rounded),
-                      ),
-                      if (_canManageAttendance)
-                        GradientButton(
-                          label: 'New Correction Request',
-                          icon: Icons.add_rounded,
-                          onPressed: _busy ? null : _openCreateSheet,
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
+            _buildFilters(),
+            const SizedBox(height: AppSpacing.sm),
             if (_loading)
               const SizedBox(
                 height: 360,
@@ -607,7 +611,7 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                 message:
                     'Missed check-in requests and backdated attendance reviews will appear here.',
                 icon: Icons.fact_check_outlined,
-                action: _canManageAttendance
+                action: _canManageAttendance && !widget.showAsSheet
                     ? GradientButton(
                         label: 'New Correction Request',
                         icon: Icons.add_rounded,
@@ -657,6 +661,59 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
     );
   }
 
+  Widget _buildFilters() {
+    const filters = <(String?, String)>[
+      (null, 'All'),
+      ('pending', 'Pending'),
+      ('approved', 'Approved'),
+      ('rejected', 'Rejected'),
+    ];
+    final chips = Wrap(
+      spacing: AppSpacing.xs,
+      children: [
+        for (final (status, label) in filters)
+          ChoiceChip(
+            label: Text(label),
+            selected: _status == status,
+            showCheckmark: !widget.showAsSheet,
+            onSelected: _loading
+                ? null
+                : (_) {
+                    setState(() {
+                      _status = status;
+                      _page = 1;
+                    });
+                    _load();
+                  },
+          ),
+      ],
+    );
+    if (widget.showAsSheet) return chips;
+
+    return PremiumCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      child: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.sm,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          chips,
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: _loading || _busy ? null : _load,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          if (_canManageAttendance)
+            GradientButton(
+              label: 'New Correction Request',
+              icon: Icons.add_rounded,
+              onPressed: _busy ? null : _openCreateSheet,
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCard(BuildContext context, Map<String, dynamic> item) {
     final memberMap = item['member'] as Map?;
     final reviewerMap =
@@ -668,7 +725,7 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
     final requestedTime = prettyDateTime(
       item['requested_check_in_at'] ?? item['check_in_at'],
     );
-    final reason = item['reason']?.toString() ?? '';
+    final reason = item['reason']?.toString().trim() ?? '';
     final status = (item['status']?.toString() ?? 'pending').toLowerCase();
     final reviewNotes =
         (item['review_notes'] ?? item['reviewer_notes'] ?? item['notes'] ?? '')
@@ -677,88 +734,66 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
     final reviewerName =
         item['reviewer_name']?.toString() ?? reviewerMap?['name']?.toString();
 
+    final theme = Theme.of(context).textTheme;
+    final statusLabel = switch (status) {
+      'pending' => 'Pending',
+      'approved' => 'Approved',
+      'rejected' => 'Rejected',
+      _ => status,
+    };
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: PremiumCard(
-        child: Column(
+      child: AttendanceEntryCard(
+        title: memberName,
+        icon: Icons.edit_calendar_outlined,
+        badge: StatusBadge(label: statusLabel),
+        details: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        memberName,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Requested check-in: $requestedTime',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                StatusBadge(label: status),
-              ],
-            ),
-            if (reason.trim().isNotEmpty) ...[
-              const SizedBox(height: AppSpacing.xs),
-              Text(reason, style: Theme.of(context).textTheme.bodyMedium),
+            Text('Requested check-in', style: theme.bodySmall),
+            const SizedBox(height: 4),
+            Text(requestedTime, style: theme.titleSmall),
+            if (reason.isNotEmpty) ...[
+              const Divider(height: 16, color: AppColors.stroke),
+              Text('Reason', style: theme.bodySmall),
+              const SizedBox(height: 4),
+              Text(reason, style: theme.bodyMedium),
             ],
             if (reviewNotes.isNotEmpty || reviewerName != null) ...[
-              const SizedBox(height: AppSpacing.xs),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(AppSpacing.xs),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceMuted,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.stroke),
-                ),
-                child: Text(
-                  [
-                    if (reviewerName != null) 'Reviewed by $reviewerName',
-                    if (reviewNotes.isNotEmpty) reviewNotes,
-                  ].join(' · '),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
-            ],
-            if (status == 'pending' && _canReview) ...[
-              const SizedBox(height: AppSpacing.sm),
-              Wrap(
-                spacing: AppSpacing.xs,
-                runSpacing: AppSpacing.xs,
-                children: [
-                  FilledButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => _reviewItem(item, approve: true),
-                    icon: const Icon(Icons.check_rounded, size: 18),
-                    label: const Text('Approve'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => _reviewItem(item, approve: false),
-                    icon: const Icon(
-                      Icons.close_rounded,
-                      size: 18,
-                      color: AppColors.error,
-                    ),
-                    label: const Text(
-                      'Reject',
-                      style: TextStyle(color: AppColors.error),
-                    ),
-                  ),
-                ],
+              const Divider(height: 16, color: AppColors.stroke),
+              Text(
+                [
+                  if (reviewerName != null) 'Reviewed by $reviewerName',
+                  if (reviewNotes.isNotEmpty) reviewNotes,
+                ].join(' · '),
+                style: theme.bodySmall,
               ),
             ],
           ],
         ),
+        actions: status == 'pending' && _canReview
+            ? Wrap(
+                spacing: AppSpacing.xs,
+                runSpacing: AppSpacing.xs,
+                children: [
+                  GradientButton(
+                    label: 'Approve',
+                    icon: Icons.check_rounded,
+                    onPressed: _busy
+                        ? null
+                        : () => _reviewItem(item, approve: true),
+                  ),
+                  GradientButton(
+                    label: 'Reject',
+                    icon: Icons.close_rounded,
+                    variant: GradientButtonVariant.secondary,
+                    onPressed: _busy
+                        ? null
+                        : () => _reviewItem(item, approve: false),
+                  ),
+                ],
+              )
+            : null,
       ),
     );
   }

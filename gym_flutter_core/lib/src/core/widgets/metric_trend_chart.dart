@@ -22,9 +22,11 @@ class MetricTrendChart extends StatefulWidget {
     required this.accentColor,
     this.subtitle,
     this.unit = '',
+    this.unitPrefix = '',
     this.emptyMessage = 'Add at least two entries to see a trend.',
     this.goalValue,
     this.goalLabel = 'Goal',
+    this.embedded = false,
   });
 
   final String title;
@@ -32,9 +34,11 @@ class MetricTrendChart extends StatefulWidget {
   final List<MetricChartPoint> points;
   final Color accentColor;
   final String unit;
+  final String unitPrefix;
   final String emptyMessage;
   final double? goalValue;
   final String goalLabel;
+  final bool embedded;
 
   @override
   State<MetricTrendChart> createState() => _MetricTrendChartState();
@@ -73,203 +77,211 @@ class _MetricTrendChartState extends State<MetricTrendChart> {
       3,
     );
 
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final largeText =
+                MediaQuery.textScalerOf(context).scale(1) > 1.3;
+            final stackHeader = constraints.maxWidth < 340 || largeText;
+            final copy = _MetricHeaderCopy(
+              title: widget.title,
+              subtitle: widget.subtitle,
+            );
+            if (latest == null) return copy;
+            final delta = _MetricDelta(
+              value: _format(latest),
+              change: change,
+              unit: widget.unit,
+              unitPrefix: widget.unitPrefix,
+              color: chartColor,
+              alignEnd: !stackHeader,
+            );
+            if (stackHeader) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [copy, const SizedBox(height: 12), delta],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: copy),
+                const SizedBox(width: 12),
+                delta,
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 18),
+        if (widget.points.isEmpty)
+          _MetricEmptyState(message: widget.emptyMessage)
+        else if (widget.points.length < _minimumChartPoints)
+          _MetricSparseState(
+            points: widget.points,
+            unit: widget.unit,
+            unitPrefix: widget.unitPrefix,
+            accentColor: chartColor,
+            remaining: _minimumChartPoints - widget.points.length,
+          )
+        else ...[
+          _SelectedMetricPoint(
+            point:
+                widget.points[_selectedIndex ?? widget.points.length - 1],
+            unit: widget.unit,
+            unitPrefix: widget.unitPrefix,
+            color: chartColor,
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 172,
+            width: double.infinity,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 48,
+                  child: _MetricAxis(
+                    upper: scale!.upper,
+                    middle: scale.middle,
+                    lower: scale.lower,
+                    unit: widget.unit,
+                    unitPrefix: widget.unitPrefix,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final positions = _xPositions(widget.points);
+                      return GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (details) {
+                          final normalized = constraints.maxWidth <= 0
+                              ? 0.0
+                              : (details.localPosition.dx /
+                                        constraints.maxWidth)
+                                    .clamp(0.0, 1.0);
+                          var closestIndex = 0;
+                          var closestDistance = double.infinity;
+                          for (
+                            var index = 0;
+                            index < positions.length;
+                            index++
+                          ) {
+                            final distance = (positions[index] - normalized)
+                                .abs();
+                            if (distance < closestDistance) {
+                              closestDistance = distance;
+                              closestIndex = index;
+                            }
+                          }
+                          setState(() => _selectedIndex = closestIndex);
+                        },
+                        child: ExcludeSemantics(
+                          child: CustomPaint(
+                            painter: _MetricTrendPainter(
+                              values: values,
+                              xPositions: positions,
+                              lower: scale.lower,
+                              upper: scale.upper,
+                              goalValue: widget.goalValue,
+                              color: chartColor,
+                              gridColor: Theme.of(
+                                context,
+                              ).dividerColor.withValues(alpha: 0.35),
+                              selectedIndex: _selectedIndex,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (widget.goalValue != null) ...[
+            Row(
+              children: [
+                SizedBox(
+                  width: 18,
+                  child: CustomPaint(
+                    painter: _DashedLegendPainter(color: chartColor),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${widget.goalLabel}: ${widget.unitPrefix}${_format(widget.goalValue!)}${widget.unit}',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children:
+                [
+                  Flexible(
+                    child: Text(
+                      widget.points.first.label,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text('${widget.points.length} entries'),
+                  ),
+                  Flexible(
+                    child: Text(
+                      widget.points.last.label,
+                      textAlign: TextAlign.end,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ].map((text) {
+                  return DefaultTextStyle.merge(
+                    style: Theme.of(context).textTheme.labelSmall,
+                    child: text,
+                  );
+                }).toList(),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Tap the chart to inspect a check-in.',
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
+
     return Semantics(
       container: true,
       label: _semanticLabel(),
-      child: Container(
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: Theme.of(context).dividerColor.withValues(alpha: 0.55),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final largeText =
-                    MediaQuery.textScalerOf(context).scale(1) > 1.3;
-                final stackHeader = constraints.maxWidth < 340 || largeText;
-                final copy = _MetricHeaderCopy(
-                  title: widget.title,
-                  subtitle: widget.subtitle,
-                );
-                if (latest == null) return copy;
-                final delta = _MetricDelta(
-                  value: _format(latest),
-                  change: change,
-                  unit: widget.unit,
-                  color: chartColor,
-                  alignEnd: !stackHeader,
-                );
-                if (stackHeader) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [copy, const SizedBox(height: 12), delta],
-                  );
-                }
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: copy),
-                    const SizedBox(width: 12),
-                    delta,
-                  ],
-                );
-              },
+      child: widget.embedded
+          ? content
+          : Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: Theme.of(context).dividerColor.withValues(alpha: 0.55),
+                ),
+              ),
+              child: content,
             ),
-            const SizedBox(height: 18),
-            if (widget.points.isEmpty)
-              _MetricEmptyState(message: widget.emptyMessage)
-            else if (widget.points.length < _minimumChartPoints)
-              _MetricSparseState(
-                points: widget.points,
-                unit: widget.unit,
-                accentColor: chartColor,
-                remaining: _minimumChartPoints - widget.points.length,
-              )
-            else ...[
-              _SelectedMetricPoint(
-                point:
-                    widget.points[_selectedIndex ?? widget.points.length - 1],
-                unit: widget.unit,
-                color: chartColor,
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: 172,
-                width: double.infinity,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(
-                      width: 48,
-                      child: _MetricAxis(
-                        upper: scale!.upper,
-                        middle: scale.middle,
-                        lower: scale.lower,
-                        unit: widget.unit,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final positions = _xPositions(widget.points);
-                          return GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTapDown: (details) {
-                              final normalized = constraints.maxWidth <= 0
-                                  ? 0.0
-                                  : (details.localPosition.dx /
-                                            constraints.maxWidth)
-                                        .clamp(0.0, 1.0);
-                              var closestIndex = 0;
-                              var closestDistance = double.infinity;
-                              for (
-                                var index = 0;
-                                index < positions.length;
-                                index++
-                              ) {
-                                final distance = (positions[index] - normalized)
-                                    .abs();
-                                if (distance < closestDistance) {
-                                  closestDistance = distance;
-                                  closestIndex = index;
-                                }
-                              }
-                              setState(() => _selectedIndex = closestIndex);
-                            },
-                            child: ExcludeSemantics(
-                              child: CustomPaint(
-                                painter: _MetricTrendPainter(
-                                  values: values,
-                                  xPositions: positions,
-                                  lower: scale.lower,
-                                  upper: scale.upper,
-                                  goalValue: widget.goalValue,
-                                  color: chartColor,
-                                  gridColor: Theme.of(
-                                    context,
-                                  ).dividerColor.withValues(alpha: 0.35),
-                                  selectedIndex: _selectedIndex,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (widget.goalValue != null) ...[
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 18,
-                      child: CustomPaint(
-                        painter: _DashedLegendPainter(color: chartColor),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${widget.goalLabel}: ${_format(widget.goalValue!)}${widget.unit}',
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-              ],
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children:
-                    [
-                      Flexible(
-                        child: Text(
-                          widget.points.first.label,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Text('${widget.points.length} entries'),
-                      ),
-                      Flexible(
-                        child: Text(
-                          widget.points.last.label,
-                          textAlign: TextAlign.end,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ].map((text) {
-                      return DefaultTextStyle.merge(
-                        style: Theme.of(context).textTheme.labelSmall,
-                        child: text,
-                      );
-                    }).toList(),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Tap the chart to inspect a check-in.',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 
   String _semanticLabel() {
     if (widget.points.isEmpty) return '${widget.title}. No trend data.';
-    return '${widget.title}. ${widget.points.map((point) => '${point.label}: ${_format(point.value)}${widget.unit}').join(', ')}.${widget.goalValue == null ? '' : ' ${widget.goalLabel}: ${_format(widget.goalValue!)}${widget.unit}.'}';
+    return '${widget.title}. ${widget.points.map((point) => '${point.label}: ${widget.unitPrefix}${_format(point.value)}${widget.unit}').join(', ')}.${widget.goalValue == null ? '' : ' ${widget.goalLabel}: ${widget.unitPrefix}${_format(widget.goalValue!)}${widget.unit}.'}';
   }
 }
 
@@ -279,25 +291,34 @@ class _MetricDelta extends StatelessWidget {
     required this.change,
     required this.unit,
     required this.color,
+    this.unitPrefix = '',
     this.alignEnd = true,
   });
 
   final String value;
   final double? change;
   final String unit;
+  final String unitPrefix;
   final Color color;
   final bool alignEnd;
 
   @override
   Widget build(BuildContext context) {
     final delta = change;
+    final deltaSign = delta == null
+        ? ''
+        : delta > 0
+        ? '+'
+        : delta < 0
+        ? '-'
+        : '';
     return Column(
       crossAxisAlignment: alignEnd
           ? CrossAxisAlignment.end
           : CrossAxisAlignment.start,
       children: [
         Text(
-          '$value$unit',
+          '$unitPrefix$value$unit',
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
             color: color,
             fontWeight: FontWeight.w900,
@@ -305,7 +326,7 @@ class _MetricDelta extends StatelessWidget {
         ),
         if (delta != null)
           Text(
-            '${delta > 0 ? '+' : ''}${_format(delta)}$unit overall',
+            '$deltaSign$unitPrefix${_format(delta.abs())}$unit overall',
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
               fontWeight: FontWeight.w800,
@@ -368,10 +389,12 @@ class _MetricSparseState extends StatelessWidget {
     required this.unit,
     required this.accentColor,
     required this.remaining,
+    this.unitPrefix = '',
   });
 
   final List<MetricChartPoint> points;
   final String unit;
+  final String unitPrefix;
   final Color accentColor;
   final int remaining;
 
@@ -402,7 +425,7 @@ class _MetricSparseState extends StatelessWidget {
               Expanded(
                 child: _SparseValue(
                   label: first.label,
-                  value: '${_format(first.value)}$unit',
+                  value: '$unitPrefix${_format(first.value)}$unit',
                 ),
               ),
               if (points.length > 1) ...[
@@ -415,7 +438,7 @@ class _MetricSparseState extends StatelessWidget {
                 Expanded(
                   child: _SparseValue(
                     label: latest.label,
-                    value: '${_format(latest.value)}$unit',
+                    value: '$unitPrefix${_format(latest.value)}$unit',
                     alignEnd: true,
                   ),
                 ),
@@ -471,17 +494,19 @@ class _SelectedMetricPoint extends StatelessWidget {
     required this.point,
     required this.unit,
     required this.color,
+    this.unitPrefix = '',
   });
 
   final MetricChartPoint point;
   final String unit;
+  final String unitPrefix;
   final Color color;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       liveRegion: true,
-      label: '${point.label}, ${_format(point.value)}$unit',
+      label: '${point.label}, $unitPrefix${_format(point.value)}$unit',
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
@@ -490,7 +515,7 @@ class _SelectedMetricPoint extends StatelessWidget {
           border: Border.all(color: color.withValues(alpha: 0.24)),
         ),
         child: Text(
-          '${point.label}  •  ${_format(point.value)}$unit',
+          '${point.label}  •  $unitPrefix${_format(point.value)}$unit',
           style: Theme.of(context).textTheme.labelMedium?.copyWith(
             color: Theme.of(context).colorScheme.onSurface,
             fontWeight: FontWeight.w800,
@@ -507,12 +532,14 @@ class _MetricAxis extends StatelessWidget {
     required this.middle,
     required this.lower,
     required this.unit,
+    this.unitPrefix = '',
   });
 
   final double upper;
   final double middle;
   final double lower;
   final String unit;
+  final String unitPrefix;
 
   @override
   Widget build(BuildContext context) {
@@ -524,9 +551,9 @@ class _MetricAxis extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        _AxisLabel(text: _axisFormat(upper, unit), style: style),
-        _AxisLabel(text: _axisFormat(middle, unit), style: style),
-        _AxisLabel(text: _axisFormat(lower, unit), style: style),
+        _AxisLabel(text: _axisFormat(upper, unit, unitPrefix), style: style),
+        _AxisLabel(text: _axisFormat(middle, unit, unitPrefix), style: style),
+        _AxisLabel(text: _axisFormat(lower, unit, unitPrefix), style: style),
       ],
     );
   }
@@ -555,11 +582,17 @@ class _MetricScale {
     final allValues = [...values, if (goalValue != null) goalValue];
     final minimum = allValues.reduce(math.min);
     final maximum = allValues.reduce(math.max);
+    if (minimum >= 0 && maximum == 0) {
+      return const _MetricScale(lower: 0, upper: 4);
+    }
     final spread = maximum - minimum;
     final padding = spread == 0
         ? math.max(1.0, maximum.abs() * 0.05)
         : spread * 0.14;
-    return _MetricScale(lower: minimum - padding, upper: maximum + padding);
+    final lower = minimum >= 0
+        ? math.max(0.0, minimum - padding)
+        : minimum - padding;
+    return _MetricScale(lower: lower, upper: maximum + padding);
   }
 
   final double lower;
@@ -758,13 +791,13 @@ String _format(double value) => value == value.roundToDouble()
     ? value.toStringAsFixed(0)
     : value.toStringAsFixed(1);
 
-String _axisFormat(double value, String unit) {
+String _axisFormat(double value, String unit, [String unitPrefix = '']) {
   final compactUnit = unit.trim();
   final suffix =
       compactUnit == 'kg' || compactUnit == 'cm' || compactUnit == '%'
       ? compactUnit
       : '';
-  return '${_format(value)}$suffix';
+  return '$unitPrefix${_format(value)}$suffix';
 }
 
 Color _ensureContrast(Color foreground, Color background, double minimum) {

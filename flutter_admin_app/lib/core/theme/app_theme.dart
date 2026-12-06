@@ -10,7 +10,7 @@ class AppTheme {
   static ThemeData build() {
     const colorScheme = ColorScheme.light(
       primary: AppColors.primary,
-      secondary: AppColors.accentPurple,
+      secondary: AppColors.primaryBright,
       surface: AppColors.surface,
       error: AppColors.error,
       onPrimary: Colors.white,
@@ -69,7 +69,7 @@ class AppTheme {
         backgroundColor: AppColors.surfaceStrong,
         selectedColor: AppColors.primary.withValues(alpha: 0.14),
         disabledColor: AppColors.surfaceSoft,
-        secondarySelectedColor: AppColors.accentPurple.withValues(alpha: 0.14),
+        secondarySelectedColor: AppColors.primaryBright.withValues(alpha: 0.14),
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.sm,
           vertical: AppSpacing.xxs,

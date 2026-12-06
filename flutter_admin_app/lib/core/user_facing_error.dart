@@ -3,6 +3,11 @@ import 'package:dio/dio.dart';
 /// Keeps server and framework details out of messages shown in the admin app.
 String userFacingError(Object error) {
   if (error is DioException) {
+    final data = error.response?.data;
+    final details = data is Map ? data['errors'] : null;
+    if (details is Map && details['code'] == 'demo_login_unavailable') {
+      return 'Reviewer sign-in failed. Check the Admin demo email and access code.';
+    }
     switch (error.response?.statusCode) {
       case 401:
         return 'Please sign in again to continue.';

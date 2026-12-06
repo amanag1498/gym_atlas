@@ -87,12 +87,10 @@ class MemberTimelineService
         $customFeeAudits = CustomFeeAuditLog::query()
             ->with('changer')
             ->where('gym_id', $gymId)
-            ->whereIn('branch_id', $branchIds)
-            ->when(
-                $membershipIds !== [],
-                fn ($query) => $query->whereIn('member_membership_id', $membershipIds),
-                fn ($query) => $query->whereRaw('1 = 0'),
-            )
+            ->whereHas('membership', fn ($query) => $query
+                ->where('gym_id', $gymId)
+                ->where('member_id', $member->id)
+                ->whereIn('branch_id', $branchIds))
             ->latest('changed_at')
             ->take(18)
             ->get();

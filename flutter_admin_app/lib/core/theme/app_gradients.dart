@@ -24,12 +24,12 @@ class AppGradients {
   static const secondaryButton = LinearGradient(
     begin: Alignment.centerLeft,
     end: Alignment.centerRight,
-    colors: <Color>[AppColors.accentPurple, AppColors.primary],
+    colors: <Color>[AppColors.primary, AppColors.primaryBright],
   );
 
   static const statAccent = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: <Color>[Color(0xFFF1F5FF), Color(0xFFFDF2F8)],
+    colors: <Color>[Color(0xFFF1F5FF), Color(0xFFEFF6FF)],
   );
 }

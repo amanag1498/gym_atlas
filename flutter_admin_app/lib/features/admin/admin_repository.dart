@@ -1137,6 +1137,9 @@ class AdminRepository {
   Future<void> markNotificationRead(int notificationId) =>
       _apiClient.post('/notifications/$notificationId/read');
 
+  Future<void> markNotificationUnread(int notificationId) =>
+      _apiClient.post('/notifications/$notificationId/unread');
+
   Future<void> markAllNotificationsRead({int? gymId, int? branchId}) =>
       _apiClient.post(
         '/notifications/read-all',

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
 import '../theme/app_radii.dart';
+import '../theme/app_spacing.dart';
 
 class StatusBadge extends StatelessWidget {
   const StatusBadge({
@@ -17,13 +18,16 @@ class StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = color ?? _statusColorForLabel(label);
+    final accent = color ?? AppColors.statusColor(label);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.sm,
+        vertical: AppSpacing.xs,
+      ),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(AppRadii.pill),
-        color: accent.withValues(alpha: 0.14),
-        border: Border.all(color: accent.withValues(alpha: 0.35)),
+        color: accent.withValues(alpha: 0.12),
+        border: Border.all(color: accent.withValues(alpha: 0.30)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -32,76 +36,18 @@ class StatusBadge extends StatelessWidget {
             Icon(icon, size: 14, color: accent),
             const SizedBox(width: 6),
           ],
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: AppColors.textPrimary,
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: accent,
+                    fontWeight: FontWeight.w800,
+                  ),
             ),
           ),
         ],
       ),
     );
   }
-}
-
-Color _statusColorForLabel(String label) {
-  final normalized = label.trim().toLowerCase().replaceAll('_', ' ');
-
-  if ({
-    'active',
-    'paid',
-    'accepted',
-    'completed',
-    'converted',
-    'open',
-  }.contains(normalized)) {
-    return AppColors.success;
-  }
-
-  if ({
-    'inactive',
-    'expired',
-    'cancelled',
-    'overdue',
-    'rejected',
-    'closed',
-    'private',
-  }.contains(normalized)) {
-    return AppColors.error;
-  }
-
-  if ({
-    'expiring soon',
-    'due',
-    'partial',
-    'unpaid',
-    'frozen',
-    'trial',
-  }.contains(normalized)) {
-    return AppColors.warning;
-  }
-
-  if ({
-    'pending',
-    'unverified',
-  }.contains(normalized)) {
-    return AppColors.primary;
-  }
-
-  if ({
-    'verified',
-    'public',
-  }.contains(normalized)) {
-    return AppColors.primaryBright;
-  }
-
-  if (normalized == 'featured') {
-    return const Color(0xFFA78BFA);
-  }
-
-  if (normalized == 'promoted') {
-    return const Color(0xFFF5C451);
-  }
-
-  return AppColors.primary;
 }

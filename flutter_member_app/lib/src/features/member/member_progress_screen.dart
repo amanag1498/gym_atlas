@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:gym_flutter_core/atlas_pill_tabs.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:gym_flutter_core/metric_trend_chart.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1389,89 +1390,22 @@ class _StrengthTabSliderState extends State<_StrengthTabSlider> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceOverlay,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: AppColors.stroke),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            for (var index = 0; index < _items.length; index++)
-              _StrengthTabPill(
-                key: _tabKeys[index],
-                label: _items[index].label,
-                icon: _items[index].icon,
-                active: widget.controller.index == index,
-                onTap: () => widget.controller.animateTo(index),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _StrengthTabPill extends StatelessWidget {
-  const _StrengthTabPill({
-    super.key,
-    required this.label,
-    required this.icon,
-    required this.active,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: active,
-      label: '$label tab',
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          constraints: const BoxConstraints(minHeight: 48),
-          margin: const EdgeInsets.symmetric(horizontal: 2),
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            color: active ? AppColors.primary : Colors.transparent,
-            border: active
-                ? Border.all(color: AppColors.primaryBright, width: 1.5)
-                : null,
+    return AtlasPillTabBar(
+      surface: AppColors.surfaceOverlay,
+      borderColor: AppColors.stroke,
+      children: [
+        for (var index = 0; index < _items.length; index++)
+          AtlasPillTab(
+            key: _tabKeys[index],
+            label: _items[index].label,
+            icon: _items[index].icon,
+            active: widget.controller.index == index,
+            activeColor: AppColors.primary,
+            activeBorderColor: AppColors.primaryBright,
+            inactiveColor: AppColors.textSecondary,
+            onTap: () => widget.controller.animateTo(index),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: active ? Colors.white : AppColors.textSecondary,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                maxLines: 1,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: active ? Colors.white : AppColors.textSecondary,
-                  fontWeight: active ? FontWeight.w900 : FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+      ],
     );
   }
 }

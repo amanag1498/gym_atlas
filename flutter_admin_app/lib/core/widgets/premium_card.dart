@@ -1,8 +1,7 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../theme/app_colors.dart';
+import '../theme/app_radii.dart';
 import '../theme/app_spacing.dart';
 
 class PremiumCard extends StatefulWidget {
@@ -32,66 +31,74 @@ class _PremiumCardState extends State<PremiumCard> {
   @override
   Widget build(BuildContext context) {
     final interactive = widget.onTap != null;
-    final radius = widget.borderRadius ?? AppSpacing.radiusLg;
-    final glow = widget.glowColor ?? AppColors.primaryBright;
-    final card = Container(
+    final radius = widget.borderRadius ?? AppRadii.lg;
+    final glow = widget.glowColor ?? AppColors.primary;
+
+    final card = AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
       transform: Matrix4.translationValues(
         0,
-        interactive && _hovered ? -2.0 : 0.0,
+        interactive && _hovered ? -3.0 : 0.0,
         0,
       ),
       decoration: BoxDecoration(
-        color: AppColors.surface.withValues(alpha: 0.96),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Colors.white.withValues(alpha: 0.96),
+            AppColors.surfaceSoft,
+          ],
+        ),
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: AppColors.strokeStrong),
+        border: Border.all(
+          color: interactive && _hovered
+              ? AppColors.strokeStrong
+              : AppColors.stroke.withValues(alpha: 0.78),
+        ),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: AppColors.shadow,
-            blurRadius: interactive && _hovered ? 28 : 22,
-            offset: Offset(0, interactive && _hovered ? 16 : 12),
+            color: AppColors.shadow.withValues(
+              alpha: interactive && _hovered ? 0.12 : 0.08,
+            ),
+            blurRadius: interactive && _hovered ? 24 : 16,
+            offset: Offset(0, interactive && _hovered ? 14 : 10),
           ),
           BoxShadow(
-            color: glow.withValues(
-              alpha: interactive && _hovered ? 0.16 : 0.06,
-            ),
-            blurRadius: interactive && _hovered ? 24 : 12,
-            offset: const Offset(0, 6),
+            color: glow.withValues(alpha: interactive && _hovered ? 0.08 : 0.03),
+            blurRadius: interactive && _hovered ? 20 : 10,
           ),
         ],
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-          child: Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  glow.withValues(alpha: interactive && _hovered ? 0.08 : 0.03),
-                  Colors.transparent,
-                ],
-              ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                AppColors.cardHighlight.withValues(
+                  alpha: interactive && _hovered ? 0.22 : 0.10,
+                ),
+                Colors.transparent,
+              ],
             ),
-            child: Material(
-              type: MaterialType.transparency,
-              child: Padding(padding: widget.padding, child: widget.child),
-            ),
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Padding(padding: widget.padding, child: widget.child),
           ),
         ),
       ),
     );
 
     final animatedCard = AnimatedScale(
-      duration: const Duration(milliseconds: 160),
+      duration: const Duration(milliseconds: 140),
       curve: Curves.easeOutCubic,
       scale: _pressed ? 0.988 : 1,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        child: card,
-      ),
+      child: card,
     );
 
     if (!interactive) {

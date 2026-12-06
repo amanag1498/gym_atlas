@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:go_router/go_router.dart';
+import 'package:gym_flutter_core/atlas_pill_tabs.dart';
 import 'package:gym_flutter_core/gym_flutter_core.dart'
     show PrivacyConsentDialog, PrivacyRequestsDialog;
 import 'package:gym_flutter_core/metric_trend_chart.dart';
@@ -11,7 +14,6 @@ import 'package:provider/provider.dart';
 
 import '../../core/user_facing_error.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_spacing.dart';
 import '../../core/models/session_models.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../auth/session_controller.dart';
@@ -25,7 +27,17 @@ import 'gym_rewards_workspace.dart';
 import 'compensation_workspace.dart';
 import 'self_enrollment_workspace.dart';
 import 'member_import_sheet.dart';
+import 'member_task_sheet.dart';
+import 'member_trainer_sheet.dart';
 import 'attendance_corrections_sheet.dart';
+import 'attendance_entry_card.dart';
+import 'attendance_member_picker.dart';
+import 'manual_check_in_sheet.dart';
+import 'membership_plans_workspace.dart';
+import 'staff_workspace.dart';
+import 'trainer_form_sheet.dart';
+import 'trainer_workspace.dart';
+import 'trial_requests_workspace.dart';
 import 'admin_file_export.dart';
 
 Map<String, dynamic> _recordMap(Object? value) {
@@ -71,6 +83,7 @@ class AdminShellScreen extends StatefulWidget {
 
 class _AdminShellScreenState extends State<AdminShellScreen> {
   late AdminRepository _repository;
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _initialized = false;
   String _selectedTitle = 'Dashboard';
   bool _initialDestinationApplied = false;
@@ -88,6 +101,76 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
   String? _contextError;
   Map<String, dynamic>? _scopePermissions;
   Set<String> _directPermissions = {};
+  final Set<int> _dismissedOnboardingGymIds = <int>{};
+  bool _dismissedUnscopedOnboarding = false;
+  static const _onboardingDismissStorage = FlutterSecureStorage();
+
+  bool get _isOnboardingBannerDismissed => _selectedGymId == null
+      ? _dismissedUnscopedOnboarding
+      : _dismissedOnboardingGymIds.contains(_selectedGymId);
+
+  Future<void> _restoreDismissedOnboardingState(int? gymId) async {
+    if (gymId == null) return;
+    try {
+      final raw = await _onboardingDismissStorage.read(
+        key: 'dismissed_gym_onboarding_$gymId',
+      );
+      if (raw == '1' && mounted) {
+        setState(() => _dismissedOnboardingGymIds.add(gymId));
+      }
+    } catch (_) {
+      // Ignore storage errors in headless/test environments.
+    }
+  }
+
+  void _dismissOnboardingBanner() {
+    final gymId = _selectedGymId;
+    setState(() {
+      if (gymId == null) {
+        _dismissedUnscopedOnboarding = true;
+      } else {
+        _dismissedOnboardingGymIds.add(gymId);
+      }
+    });
+    if (gymId != null) {
+      _onboardingDismissStorage
+          .write(key: 'dismissed_gym_onboarding_$gymId', value: '1')
+          .catchError((_) {});
+    }
+  }
+
+  Future<void> _openOnboardingChecklistSheet() async {
+    final user = context.read<SessionController>().user;
+    if (user == null) return;
+    final onboarding = Map<String, dynamic>.from(
+      _dashboard['onboarding'] as Map? ?? const {},
+    );
+    final visibleTitles = _visibleDestinations(
+      user,
+    ).map((destination) => destination.title).toSet();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => FitModalSurface(
+        title: 'Gym Setup Checklist',
+        subtitle: 'Complete core setup steps for your gym workspace.',
+        icon: Icons.checklist_rounded,
+        child: SingleChildScrollView(
+          child: _GymOnboardingCard(
+            onboarding: onboarding,
+            visibleDestinationTitles: visibleTitles,
+            embeddedInSheet: true,
+            onOpenStep: (stepKey) {
+              Navigator.of(sheetContext).pop();
+              _openOnboardingStep(stepKey);
+            },
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   void didChangeDependencies() {
@@ -186,6 +269,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
         _contextError = null;
         _contextReady = true;
       });
+      unawaited(_restoreDismissedOnboardingState(gymId));
       return gymId != null;
     } catch (error) {
       if (mounted && request == _contextRequest) {
@@ -201,26 +285,71 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     }
   }
 
-  void _selectGymScope(int? gymId) {
-    if (gymId == _selectedGymId ||
-        !_contextGyms.any((gym) => gym['id'] == gymId)) {
-      return;
+  String _activeGymLabel() {
+    for (final gym in _contextGyms) {
+      if ((gym['id'] as num?)?.toInt() == _selectedGymId) {
+        return gym['name']?.toString() ?? 'Gym';
+      }
     }
-    final user = context.read<SessionController>().user;
-    final branches = _branchesForGym(gymId, _contextGyms);
-    final branchId = user?.activeRole != 'gym_owner' && branches.length == 1
-        ? (branches.single['id'] as num?)?.toInt()
-        : null;
-    _selectScope(gymId, branchId, branches);
+    return _contextGyms.isNotEmpty
+        ? (_contextGyms.first['name']?.toString() ?? 'Gym')
+        : 'Workspace';
   }
 
-  void _selectBranchScope(int? branchId) {
-    if (branchId == _selectedBranchId ||
-        (branchId != null &&
-            !_contextBranches.any((branch) => branch['id'] == branchId))) {
+  String _activeBranchLabel() {
+    if (_selectedBranchId == null) {
+      return 'All branches';
+    }
+    for (final branch in _contextBranches) {
+      if ((branch['id'] as num?)?.toInt() == _selectedBranchId) {
+        return branch['name']?.toString() ?? 'Branch';
+      }
+    }
+    return 'All branches';
+  }
+
+  void _applyWorkspaceScope(int? gymId, int? branchId) {
+    final targetGymId = _contextGyms.any((gym) => gym['id'] == gymId)
+        ? gymId
+        : _selectedGymId;
+    final branches = _branchesForGym(targetGymId, _contextGyms);
+    final user = context.read<SessionController>().user;
+    final canAllBranches =
+        user?.activeRole == 'gym_owner' || branches.length > 1;
+    var resolvedBranchId =
+        branchId != null && branches.any((branch) => branch['id'] == branchId)
+        ? branchId
+        : null;
+    if (!canAllBranches && branches.length == 1) {
+      resolvedBranchId = (branches.single['id'] as num?)?.toInt();
+    }
+    if (targetGymId == _selectedGymId &&
+        resolvedBranchId == _selectedBranchId) {
       return;
     }
-    _selectScope(_selectedGymId, branchId, _contextBranches);
+    _selectScope(targetGymId, resolvedBranchId, branches);
+  }
+
+  Future<void> _openWorkspaceScopeSheet() async {
+    final user = context.read<SessionController>().user;
+    if (user == null || !user.isGymSideAdmin || _contextGyms.isEmpty) {
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => _AdminWorkspaceScopeSheet(
+        gyms: _contextGyms,
+        initialGymId: _selectedGymId,
+        initialBranchId: _selectedBranchId,
+        isGymOwner: user.activeRole == 'gym_owner',
+        onSave: (gymId, branchId) {
+          Navigator.of(sheetContext).pop();
+          _applyWorkspaceScope(gymId, branchId);
+        },
+      ),
+    );
   }
 
   void _selectScope(
@@ -241,6 +370,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     });
     final user = session.user;
     if (user != null) session.saveWorkspaceScope(user, gymId, branchId);
+    unawaited(_restoreDismissedOnboardingState(gymId));
     _loadDashboard();
   }
 
@@ -443,11 +573,6 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       ),
       _AdminDestination('Communications', Icons.forum_rounded),
       _AdminDestination(
-        'Notifications',
-        Icons.notifications_active_rounded,
-        endpoint: '/notifications',
-      ),
-      _AdminDestination(
         'Scheduled Reminders',
         Icons.alarm_rounded,
         endpoint: '/gym/scheduled-reminders',
@@ -468,8 +593,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       return true;
     }
 
-    if (destination.title == 'Notifications' ||
-        destination.title == 'Dashboard') {
+    if (destination.title == 'Dashboard') {
       return user.activeRole == 'branch_manager' ||
           user.activeRole == 'gym_staff';
     }
@@ -591,6 +715,17 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     return user.hasAnyPermission(['attendance.manage', 'manage_attendance']);
   }
 
+  bool _canManageTrainersInScope(AppUser user) {
+    if (user.activeRole == 'gym_owner' || user.activeRole == 'platform_admin') {
+      return true;
+    }
+    if (user.activeRole == 'gym_staff' && _scopePermissions != null) {
+      return _hasScopePermission(user, 'manage_trainers') ||
+          _directPermissions.contains('trainer.manage');
+    }
+    return user.hasAnyPermission(['trainer.manage', 'manage_trainers']);
+  }
+
   List<_AdminDestination> _visibleDestinations(AppUser user) {
     return _destinations(
       user.activeRole,
@@ -621,73 +756,125 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
             .where((destination) => destination.title == _selectedTitle)
             .firstOrNull ??
         destinations.firstOrNull ??
-        const _AdminDestination('Dashboard', Icons.space_dashboard_rounded);
+        const _AdminDestination(
+          'Dashboard',
+          Icons.space_dashboard_rounded,
+        );
     final scopeKey = ValueKey(
       '${selected.title}-$_selectedGymId-$_selectedBranchId-$_scopeRevision',
     );
-
-    return AppGradientScaffold(
-      bottomNavigationBar:
-          _contextReady &&
-              _contextError == null &&
-              (!user.isGymSideAdmin || _selectedGymId != null) &&
-              destinations.isNotEmpty
-          ? _AdminWorkspaceNavigation(
-              destinations: destinations,
-              selected: selected,
-              onSelected: _openDashboardSection,
-            )
-          : null,
-      child: Column(
-        children: [
-          _AdminFitPageHeader(
-            title: selected.title,
-            subtitle: _dashboardTitleCase(user.activeRole),
-            icon: selected.icon,
-            onRefresh: _refreshActiveWorkspace,
+    final isOverview = selected.title == 'Dashboard';
+    final isAttendance = selected.title == 'Attendance';
+    final isStaff = selected.title == 'Staff';
+    final isSelfEnrollment = selected.title == 'Self-Enrollment QR';
+    final isTrainers = selected.title == 'Trainers';
+    final isTrialRequests = selected.title == 'Trial Requests';
+    final isMembershipPlans = selected.title == 'Membership Plans';
+    final isCompactWorkspace =
+        isAttendance ||
+        isStaff ||
+        isTrainers ||
+        isSelfEnrollment ||
+        isTrialRequests ||
+        isMembershipPlans;
+    final selectedGym = _contextGyms
+        .where((gym) => (gym['id'] as num?)?.toInt() == _selectedGymId)
+        .firstOrNull;
+    final hasAnnouncementsWorkspace =
+        user.isGymSideAdmin &&
+        destinations.any((destination) => destination.title == 'Announcements');
+    final canShowNavigation = _contextReady && _contextError == null;
+    final isDockedSidebar =
+        canShowNavigation && MediaQuery.sizeOf(context).width >= 1040;
+    final sideNavigation = canShowNavigation
+        ? _AdminSideNavigationDrawer(
+            key: const ValueKey('admin-side-nav'),
+            appUser: user,
+            destinations: destinations,
+            selected: selected,
+            isModalDrawer: !isDockedSidebar,
+            scopeSummary: user.isGymSideAdmin && _contextGyms.isNotEmpty
+                ? '${_activeGymLabel()} · ${_activeBranchLabel()}'
+                : null,
+            onOpenScopeSettings: user.isGymSideAdmin && _contextGyms.isNotEmpty
+                ? _openWorkspaceScopeSheet
+                : null,
+            onOpenSection: _openDashboardSection,
             onPreferences: _openNotificationPreferences,
             onPrivacyConsents: _openPrivacyConsents,
             onPrivacyRequests: _openPrivacyRequests,
             onRoles: session.hasMultipleRoles
                 ? () => context.go('/roles')
                 : null,
-            onLogout: () => context.read<SessionController>().logout(),
-            gyms: user.isGymSideAdmin ? _contextGyms : const [],
-            branches: user.isGymSideAdmin ? _contextBranches : const [],
-            selectedGymId: _selectedGymId,
-            selectedBranchId: _selectedBranchId,
-            canSelectAllBranches:
-                user.activeRole == 'gym_owner' || _contextBranches.length > 1,
-            onGymChanged: _selectGymScope,
-            onBranchChanged: _selectBranchScope,
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-              child: KeyedSubtree(
-                key: scopeKey,
-                child: _contextError != null
-                    ? ErrorState(
+            onLogout: _confirmAndLogout,
+          )
+        : null;
+
+    final mainContent = Column(
+      children: [
+        _AdminFitPageHeader(
+          title: isOverview
+              ? 'Hi, ${firstNameFromFullName(user.name)}'
+              : selected.title,
+          subtitle: isOverview
+              ? '${_dashboardTitleCase(user.activeRole)} · Ready to run today?'
+              : user.isGymSideAdmin && _contextGyms.isNotEmpty
+              ? '${_activeGymLabel()} · ${_activeBranchLabel()}'
+              : _dashboardTitleCase(user.activeRole),
+          icon: selected.icon,
+          compact: isCompactWorkspace,
+          isOverview: isOverview,
+          onOpenDrawer: canShowNavigation && !isDockedSidebar
+              ? () => _scaffoldKey.currentState?.openDrawer()
+              : null,
+          onOpenAnnouncements:
+              hasAnnouncementsWorkspace && selected.title != 'Announcements'
+              ? () => _openDashboardSection('Announcements')
+              : null,
+        ),
+        Expanded(
+          child: Padding(
+            padding: isOverview
+                ? EdgeInsets.zero
+                : isCompactWorkspace
+                ? const EdgeInsets.fromLTRB(16, 6, 16, 0)
+                : const EdgeInsets.fromLTRB(18, 8, 18, 16),
+            child: KeyedSubtree(
+              key: scopeKey,
+              child: _contextError != null
+                  ? Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: ErrorState(
                         message: _contextError!,
                         onRetry: _refreshActiveWorkspace,
-                      )
-                    : !_contextReady
-                    ? const _AdminDashboardSkeleton()
-                    : user.isGymSideAdmin && _selectedGymId == null
-                    ? const EmptyState(
+                      ),
+                    )
+                  : !_contextReady
+                  ? const Padding(
+                      padding: EdgeInsets.fromLTRB(18, 8, 18, 24),
+                      child: _AdminDashboardSkeleton(),
+                    )
+                  : user.isGymSideAdmin && _selectedGymId == null
+                  ? const Padding(
+                      padding: EdgeInsets.all(18),
+                      child: EmptyState(
                         title: 'No gym access',
                         message:
                             'Ask your gym owner or the platform team to confirm your access, then refresh.',
                         icon: Icons.lock_outline_rounded,
-                      )
-                    : destinations.isEmpty
-                    ? const EmptyState(
+                      ),
+                    )
+                  : destinations.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.all(18),
+                      child: EmptyState(
                         title: 'No admin workspace available',
                         message:
                             'This account does not have access to any admin sections for the current role.',
                         icon: Icons.lock_outline_rounded,
-                      )
-                    : selected.title == 'Payments' || selected.title == 'Dues'
+                      ),
+                    )
+                  : selected.title == 'Payments' || selected.title == 'Dues'
                     ? _PaymentsAndDuesSection(
                         key: scopeKey,
                         appUser: user,
@@ -706,21 +893,51 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         appUser: user,
                         repository: _repository,
                       )
-                    : selected.title == 'Self-Enrollment QR'
-                    ? SelfEnrollmentWorkspace(
-                        key: scopeKey,
-                        appUser: user,
-                        repository: _repository,
+                    : isSelfEnrollment
+                    ? SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: SelfEnrollmentWorkspace(
+                          key: scopeKey,
+                          appUser: user,
+                          repository: _repository,
+                        ),
                       )
-                    : selected.title == 'Attendance'
-                    ? _AttendanceWorkspaceSection(
-                        key: scopeKey,
-                        appUser: user,
-                        repository: _repository,
-                        canManageAttendance: _canManageAttendanceInScope(user),
-                        onOpenForm: (type, {prefill}) =>
-                            _showFormSheet(type, prefill: prefill),
-                        onOpenMemberDetail: _openMemberDetail,
+                    : isAttendance
+                    ? SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: _AttendanceWorkspaceSection(
+                          key: scopeKey,
+                          appUser: user,
+                          repository: _repository,
+                          canManageAttendance: _canManageAttendanceInScope(user),
+                        ),
+                      )
+                    : selected.title == 'Staff'
+                    ? SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: GymStaffWorkspace(
+                          key: scopeKey,
+                          appUser: user,
+                          repository: _repository,
+                        ),
+                      )
+                    : isTrainers
+                    ? SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: GymTrainerWorkspace(
+                          key: scopeKey,
+                          repository: _repository,
+                          canManage: _canManageTrainersInScope(user),
+                          onOpenForm: (prefill) => _openTrainerForm(user, prefill),
+                        ),
                       )
                     : selected.title == 'Rewards'
                     ? GymRewardsWorkspace(
@@ -739,12 +956,28 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         appUser: user,
                         repository: _repository,
                       )
-                    : selected.title == 'Trial Requests'
-                    ? _TrialRequestsWorkspaceSection(
-                        key: scopeKey,
-                        appUser: user,
-                        repository: _repository,
-                        onOpenMemberDetail: _openMemberDetail,
+                    : isTrialRequests
+                    ? SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: GymTrialRequestsWorkspace(
+                          key: scopeKey,
+                          appUser: user,
+                          repository: _repository,
+                          onOpenMemberDetail: _openMemberDetail,
+                        ),
+                      )
+                    : isMembershipPlans
+                    ? SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: GymMembershipPlansWorkspace(
+                          key: scopeKey,
+                          appUser: user,
+                          repository: _repository,
+                        ),
                       )
                     : selected.title == 'Announcements'
                     ? _AnnouncementsWorkspaceSection(
@@ -760,12 +993,6 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                       )
                     : selected.title == 'Diet Plans'
                     ? DietPlansWorkspace(
-                        key: scopeKey,
-                        appUser: user,
-                        repository: _repository,
-                      )
-                    : selected.title == 'Notifications'
-                    ? _NotificationsWorkspaceSection(
                         key: scopeKey,
                         appUser: user,
                         repository: _repository,
@@ -801,6 +1028,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         selected,
                         user.activeRole,
                         destinations.map((d) => d.title).toSet(),
+                        selectedGym: selectedGym,
                       )
                     : _CollectionSection(
                         key: scopeKey,
@@ -810,42 +1038,73 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         onOpenForm: (type, {prefill}) => _showFormSheet(
                           type ?? selected.formType,
                           prefill: prefill,
+                          memberWorkflow: selected.title == 'Members',
                         ),
                         onOpenMemberDetail: _openMemberDetail,
                         onContextChanged: _refreshGymContext,
                       ),
-              ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+
+    return AppGradientScaffold(
+      scaffoldKey: _scaffoldKey,
+      drawer: isDockedSidebar ? null : sideNavigation,
+      child: isDockedSidebar && sideNavigation != null
+          ? Row(
+              children: [
+                SizedBox(width: 296, child: sideNavigation),
+                Expanded(child: mainContent),
+              ],
+            )
+          : mainContent,
     );
   }
 
   Widget _buildDashboardOrForm(
     _AdminDestination destination,
     String role,
-    Set<String> visibleDestinationTitles,
-  ) {
+    Set<String> visibleDestinationTitles, {
+    Map<String, dynamic>? selectedGym,
+  }) {
     if (destination.title == 'Dashboard') {
       if (_isPermissionError(_error)) {
-        return const EmptyState(
-          title: 'Permission denied',
-          message:
-              'You do not have access to this dashboard workspace for the current admin role.',
-          icon: Icons.lock_outline_rounded,
+        return const Padding(
+          padding: EdgeInsets.all(18),
+          child: EmptyState(
+            title: 'Permission denied',
+            message:
+                'You do not have access to this dashboard workspace for the current admin role.',
+            icon: Icons.lock_outline_rounded,
+          ),
         );
       }
       return AsyncStateView(
         isLoading: _loading,
         error: _error,
         onRetry: _loadDashboard,
-        loadingChild: const _AdminDashboardSkeleton(),
+        loadingChild: const Padding(
+          padding: EdgeInsets.fromLTRB(18, 8, 18, 86),
+          child: _AdminDashboardSkeleton(),
+        ),
         child: _DashboardWorkspace(
           appUser: context.read<SessionController>().user!,
           role: role,
           dashboard: _dashboard,
+          selectedGym: selectedGym,
+          activeBranchLabel: _contextGyms.isNotEmpty
+              ? _activeBranchLabel()
+              : null,
+          onOpenScopeSettings:
+              role != 'platform_admin' && _contextGyms.isNotEmpty
+              ? _openWorkspaceScopeSheet
+              : null,
           visibleDestinationTitles: visibleDestinationTitles,
+          onboardingDismissed: _isOnboardingBannerDismissed,
+          onDismissOnboarding: _dismissOnboardingBanner,
+          onOpenOnboardingSheet: _openOnboardingChecklistSheet,
           onRefresh: _loadDashboard,
           onOpenOnboardingStep: _openOnboardingStep,
           onOpenSection: _openDashboardSection,
@@ -901,6 +1160,31 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     _openDashboardSection(_onboardingStepTargetTitle(stepKey));
   }
 
+  Future<void> _confirmAndLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Log out?'),
+        content: const Text(
+          'You will be signed out of your admin workspace on this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Logout'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await context.read<SessionController>().logout();
+    }
+  }
+
   void _openDashboardSection(String title) {
     final user = context.read<SessionController>().user;
     if (user == null) {
@@ -922,72 +1206,78 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
   }
 
   Future<void> _openMemberDetail(Map<String, dynamic> item) async {
-    final memberId =
-        (item['id'] as num?)?.toInt() ?? (item['member_id'] as num?)?.toInt();
-    if (memberId == null) {
-      return;
-    }
-    Map<String, dynamic> detail;
-    try {
-      detail = await _repository.fetchMemberDetail(memberId);
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      showModalBottomSheet<void>(
-        context: context,
-        builder: (_) => SizedBox(
-          height: 280,
-          child: _isPermissionError(exception)
-              ? const EmptyState(
-                  title: 'Permission denied',
-                  message:
-                      'You do not have access to this member detail for the current role.',
-                  icon: Icons.lock_outline_rounded,
-                )
-              : ErrorState(
-                  message: userFacingError(exception),
-                  onRetry: () {
-                    Navigator.of(context).pop();
-                    _openMemberDetail(item);
-                  },
-                ),
-        ),
-      );
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
+    final memberId = attendanceRecordId(item['member_id'] ?? item['id']);
+    final user = context.read<SessionController>().user;
+    if (memberId == null || user == null) return;
+
     var sheetMutated = false;
-    final poppedMutated = await showModalBottomSheet<bool>(
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => DraggableScrollableSheet(
-        expand: false,
-        builder: (context, controller) => _MemberDetailSheet(
-          appUser: context.read<SessionController>().user!,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      clipBehavior: Clip.antiAlias,
+      builder: (_) => _MemberProfileRoute(
+        memberId: memberId,
+        repository: _repository,
+        builder: (detail, reload) => _MemberDetailSheet(
+          appUser: user,
           detail: detail,
           repository: _repository,
-          scrollController: controller,
           onMutated: () => sheetMutated = true,
+          onRefresh: reload,
           onOpenForm: (type, {prefill}) async {
-            sheetMutated = true;
-            await _showFormSheet(type, prefill: prefill);
+            await _showFormSheet(
+              type,
+              prefill: prefill,
+              memberWorkflow: true,
+              onSaved: () {
+                sheetMutated = true;
+                reload();
+              },
+            );
           },
           onNavigateSection: _openDashboardSection,
         ),
       ),
     );
-    if ((sheetMutated || poppedMutated == true) && mounted) {
+    if (sheetMutated && mounted) {
       setState(() => _scopeRevision++);
       _loadDashboard();
     }
   }
 
+  Future<bool?> _openTrainerForm(
+    AppUser user,
+    Map<String, dynamic> prefill,
+  ) async {
+    if (!_canManageTrainersInScope(user)) return false;
+    final saved = await showTrainerFormSheet(
+      context,
+      appUser: user,
+      repository: _repository,
+      prefill: prefill,
+    );
+    if (saved == true && mounted) {
+      final editing = prefill['id'] != null;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              editing ? 'Trainer updated' : 'Trainer invitation sent',
+            ),
+          ),
+        );
+    }
+    return saved;
+  }
+
   Future<void> _showFormSheet(
     _AdminFormType? type, {
     Map<String, dynamic>? prefill,
+    bool memberWorkflow = false,
+    VoidCallback? onSaved,
   }) async {
     final user = context.read<SessionController>().user;
     if (type == null || user == null) {
@@ -1005,19 +1295,65 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       );
       return;
     }
-    final saved = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => _AdminFormSheet(
-        type: type,
-        repository: _repository,
-        appUser: user,
-        userRole: user.activeRole,
-        prefill: prefill ?? const {},
-        parentContext: this.context,
-      ),
-    );
+    final saved = type == _AdminFormType.manualAttendance
+        ? await showManualCheckInSheet(
+            context,
+            repository: _repository,
+            fallbackGymId: user.gyms.length == 1
+                ? attendanceRecordId(user.gyms.first['id'])
+                : null,
+            prefill: prefill ?? const {},
+          )
+        : type == _AdminFormType.staff
+        ? await showStaffFormSheet(
+            context,
+            appUser: user,
+            repository: _repository,
+            prefill: prefill ?? const {},
+          )
+        : type == _AdminFormType.trainer
+        ? await _openTrainerForm(user, prefill ?? const {})
+        : type == _AdminFormType.plan
+        ? await showMembershipPlanFormSheet(
+            context,
+            appUser: user,
+            repository: _repository,
+            prefill: prefill ?? const {},
+          )
+        : await showModalBottomSheet<bool>(
+            context: context,
+            isScrollControlled: true,
+            useSafeArea: memberWorkflow,
+            isDismissible: !memberWorkflow,
+            enableDrag: !memberWorkflow,
+            backgroundColor: memberWorkflow
+                ? Theme.of(context).colorScheme.surface
+                : null,
+            clipBehavior: memberWorkflow ? Clip.antiAlias : null,
+            builder: (context) => _AdminFormSheet(
+              type: type,
+              repository: _repository,
+              appUser: user,
+              userRole: user.activeRole,
+              prefill: prefill ?? const {},
+              parentContext: this.context,
+              memberWorkflow: memberWorkflow,
+            ),
+          );
     if (saved == true && mounted) {
+      if (type == _AdminFormType.manualAttendance) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Manual check-in recorded.')),
+        );
+      } else if (type == _AdminFormType.plan) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Membership plan saved.')),
+        );
+      }
+      if (onSaved != null) {
+        onSaved();
+        return;
+      }
       if (type == _AdminFormType.branch) {
         await _refreshGymContext();
       }
@@ -1049,185 +1385,120 @@ class _AdminFitPageHeader extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.icon,
-    required this.onRefresh,
-    required this.onPreferences,
-    required this.onLogout,
-    this.onPrivacyConsents,
-    this.onPrivacyRequests,
-    this.onRoles,
-    this.gyms = const [],
-    this.branches = const [],
-    this.selectedGymId,
-    this.selectedBranchId,
-    required this.canSelectAllBranches,
-    this.onGymChanged,
-    this.onBranchChanged,
+    this.isOverview = false,
+    this.compact = false,
+    this.onOpenDrawer,
+    this.onOpenAnnouncements,
   });
 
   final String title;
   final String subtitle;
   final IconData icon;
-  final VoidCallback onRefresh;
-  final VoidCallback onPreferences;
-  final VoidCallback onLogout;
-  final VoidCallback? onPrivacyConsents;
-  final VoidCallback? onPrivacyRequests;
-  final VoidCallback? onRoles;
-  final List<Map<String, dynamic>> gyms;
-  final List<Map<String, dynamic>> branches;
-  final int? selectedGymId;
-  final int? selectedBranchId;
-  final bool canSelectAllBranches;
-  final ValueChanged<int?>? onGymChanged;
-  final ValueChanged<int?>? onBranchChanged;
-
-  String _selectedGymLabel() {
-    for (final gym in gyms) {
-      if ((gym['id'] as num?)?.toInt() == selectedGymId) {
-        return gym['name']?.toString() ?? 'Gym';
-      }
-    }
-    return gyms.isNotEmpty
-        ? (gyms.first['name']?.toString() ?? 'Gym')
-        : 'All gyms';
-  }
-
-  String _selectedBranchLabel() {
-    if (selectedBranchId == null) {
-      return 'All branches';
-    }
-    for (final branch in branches) {
-      if ((branch['id'] as num?)?.toInt() == selectedBranchId) {
-        return branch['name']?.toString() ?? 'Branch';
-      }
-    }
-    return 'All branches';
-  }
+  final bool isOverview;
+  final bool compact;
+  final VoidCallback? onOpenDrawer;
+  final VoidCallback? onOpenAnnouncements;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Row(
         children: [
-          Row(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: .10),
+          if (onOpenDrawer != null) ...[
+            Tooltip(
+              message: 'Open navigation menu',
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: const ValueKey('admin-side-nav-trigger'),
+                  onTap: onOpenDrawer,
                   borderRadius: BorderRadius.circular(14),
+                  child: Ink(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppColors.primary.withValues(alpha: 0.14),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: AppColors.primary.withValues(alpha: 0.08),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: const Icon(
+                      Icons.menu_rounded,
+                      color: AppColors.textPrimary,
+                      size: 21,
+                    ),
+                  ),
                 ),
-                child: Icon(icon, color: AppColors.primary, size: 23),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    Text(
-                      subtitle,
-                      style: theme.bodySmall?.copyWith(
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
+            ),
+            const SizedBox(width: 12),
+          ] else if (!isOverview) ...[
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    AppColors.primary.withValues(alpha: 0.12),
+                    AppColors.primaryBright.withValues(alpha: 0.06),
                   ],
                 ),
-              ),
-              PopupMenuButton<String>(
-                tooltip: 'Admin actions',
-                icon: const Icon(
-                  Icons.more_vert_rounded,
-                  color: AppColors.textPrimary,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppColors.primary.withValues(alpha: 0.14),
                 ),
-                onSelected: (action) {
-                  switch (action) {
-                    case 'preferences':
-                      onPreferences();
-                      break;
-                    case 'privacy_consents':
-                      onPrivacyConsents?.call();
-                      break;
-                    case 'privacy_requests':
-                      onPrivacyRequests?.call();
-                      break;
-                    case 'refresh':
-                      onRefresh();
-                      break;
-                    case 'roles':
-                      onRoles?.call();
-                      break;
-                    case 'logout':
-                      onLogout();
-                      break;
-                  }
-                },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(
-                    value: 'preferences',
-                    child: Text('Alert preferences'),
-                  ),
-                  if (onPrivacyConsents != null)
-                    const PopupMenuItem(
-                      value: 'privacy_consents',
-                      child: Text('Privacy & consent'),
-                    ),
-                  if (onPrivacyRequests != null)
-                    const PopupMenuItem(
-                      value: 'privacy_requests',
-                      child: Text('Data & account deletion'),
-                    ),
-                  const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
-                  if (onRoles != null)
-                    const PopupMenuItem(
-                      value: 'roles',
-                      child: Text('Switch role'),
-                    ),
-                  const PopupMenuItem(value: 'logout', child: Text('Log out')),
-                ],
               ),
-            ],
-          ),
-          if (gyms.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Row(
+              child: Icon(icon, color: AppColors.primary, size: 21),
+            ),
+            const SizedBox(width: 12),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: _AdminScopeSelector(
-                    label: _selectedGymLabel(),
-                    tooltip: 'Switch gym',
-                    icon: Icons.storefront_rounded,
-                    items: gyms,
-                    selectedId: selectedGymId,
-                    onChanged: gyms.length > 1 ? onGymChanged : null,
-                  ),
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: (compact ? theme.headlineMedium : theme.headlineSmall)
+                      ?.copyWith(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.7,
+                        height: 1.04,
+                      ),
                 ),
-                if (branches.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _AdminScopeSelector(
-                      label: _selectedBranchLabel(),
-                      tooltip: 'Switch branch',
-                      icon: Icons.account_tree_rounded,
-                      items: branches,
-                      selectedId: selectedBranchId,
-                      includeAll: canSelectAllBranches,
-                      onChanged: canSelectAllBranches ? onBranchChanged : null,
+                if (!compact) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.bodyMedium?.copyWith(
+                      color: AppColors.textSecondary,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ],
               ],
+            ),
+          ),
+          if (onOpenAnnouncements != null) ...[
+            const SizedBox(width: 8),
+            AdminHeaderActionButton(
+              icon: Icons.campaign_outlined,
+              tooltip: 'Announcements',
+              onTap: onOpenAnnouncements!,
             ),
           ],
         ],
@@ -1236,223 +1507,1430 @@ class _AdminFitPageHeader extends StatelessWidget {
   }
 }
 
-class _AdminScopeSelector extends StatelessWidget {
-  const _AdminScopeSelector({
-    required this.label,
-    required this.tooltip,
-    required this.icon,
-    required this.items,
-    required this.selectedId,
-    required this.onChanged,
-    this.includeAll = false,
+class _AdminWorkspaceScopeSheet extends StatefulWidget {
+  const _AdminWorkspaceScopeSheet({
+    required this.gyms,
+    required this.initialGymId,
+    required this.initialBranchId,
+    required this.isGymOwner,
+    required this.onSave,
   });
 
-  final String label;
-  final String tooltip;
-  final IconData icon;
-  final List<Map<String, dynamic>> items;
-  final int? selectedId;
-  final ValueChanged<int?>? onChanged;
-  final bool includeAll;
+  final List<Map<String, dynamic>> gyms;
+  final int? initialGymId;
+  final int? initialBranchId;
+  final bool isGymOwner;
+  final void Function(int? gymId, int? branchId) onSave;
+
+  @override
+  State<_AdminWorkspaceScopeSheet> createState() =>
+      _AdminWorkspaceScopeSheetState();
+}
+
+class _AdminWorkspaceScopeSheetState extends State<_AdminWorkspaceScopeSheet> {
+  late int? _gymId;
+  late int? _branchId;
+
+  List<Map<String, dynamic>> _branchesFor(int? gymId) {
+    for (final gym in widget.gyms) {
+      if ((gym['id'] as num?)?.toInt() == gymId) {
+        return (gym['branches'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map(Map<String, dynamic>.from)
+            .toList();
+      }
+    }
+    return const [];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _gymId =
+        widget.initialGymId ??
+        (widget.gyms.isNotEmpty
+            ? (widget.gyms.first['id'] as num?)?.toInt()
+            : null);
+    final branches = _branchesFor(_gymId);
+    final canAll = widget.isGymOwner || branches.length > 1;
+    _branchId =
+        widget.initialBranchId != null &&
+            branches.any((b) => (b['id'] as num?)?.toInt() == widget.initialBranchId)
+        ? widget.initialBranchId
+        : (!canAll && branches.length == 1
+              ? (branches.single['id'] as num?)?.toInt()
+              : null);
+  }
+
+  void _selectGym(int gymId) {
+    if (_gymId == gymId) return;
+    final branches = _branchesFor(gymId);
+    final canAll = widget.isGymOwner || branches.length > 1;
+    setState(() {
+      _gymId = gymId;
+      _branchId = !canAll && branches.length == 1
+          ? (branches.single['id'] as num?)?.toInt()
+          : null;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    final content = Container(
-      constraints: const BoxConstraints(minHeight: 48),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
+    final branches = _branchesFor(_gymId);
+    final canSelectAllBranches = widget.isGymOwner || branches.length > 1;
+    final theme = Theme.of(context);
+    final gymEntries = widget.gyms.where((gym) => gym['id'] is num).toList();
+    final branchEntries = branches
+        .where((branch) => branch['id'] is num)
+        .toList();
+    final totalBranchOptions =
+        branchEntries.length + (canSelectAllBranches ? 1 : 0);
+
+    return FractionallySizedBox(
+      heightFactor: 0.92,
+      child: Material(
         color: AppColors.surface,
-        border: Border.all(color: AppColors.stroke),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 17, color: AppColors.primary),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
-          ),
-          if (onChanged != null)
-            const Icon(Icons.expand_more_rounded, size: 18),
-        ],
-      ),
-    );
-    if (onChanged == null) return content;
-    return PopupMenuButton<int>(
-      tooltip: tooltip,
-      initialValue: selectedId ?? (includeAll ? -1 : null),
-      onSelected: (id) => onChanged?.call(id < 0 ? null : id),
-      itemBuilder: (_) => [
-        if (includeAll)
-          const PopupMenuItem(value: -1, child: Text('All branches')),
-        for (final item in items)
-          if (item['id'] is num)
-            PopupMenuItem(
-              value: (item['id'] as num).toInt(),
-              child: Text(item['name']?.toString() ?? label),
-            ),
-      ],
-      child: content,
-    );
-  }
-}
-
-class _AdminWorkspaceNavigation extends StatelessWidget {
-  const _AdminWorkspaceNavigation({
-    required this.destinations,
-    required this.selected,
-    required this.onSelected,
-  });
-
-  final List<_AdminDestination> destinations;
-  final _AdminDestination selected;
-  final ValueChanged<String> onSelected;
-
-  static const _groups = {
-    'People': [
-      'Members',
-      'Trainers',
-      'Staff',
-      'Trial Requests',
-      'Self-Enrollment QR',
-    ],
-    'Membership and billing': [
-      'Membership Plans',
-      'Memberships',
-      'Custom Fees',
-      'Payments',
-      'Dues',
-      'Salary & Commission',
-    ],
-    'Gym operations': [
-      'Attendance',
-      'Events',
-      'Diet Plans',
-      'Rewards',
-      'Biometric Devices',
-      'Smart Attendance',
-      'Branches',
-    ],
-    'Communication': [
-      'Announcements',
-      'Communications',
-      'Notifications',
-      'Scheduled Reminders',
-    ],
-    'Administration': [
-      'Gym Profile',
-      'Public Listing',
-      'Reports',
-      'Settings',
-      'Audit Logs',
-    ],
-  };
-
-  Future<void> _openMenu(BuildContext context) async {
-    final selectedTitle = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      backgroundColor: AppColors.surface,
-      builder: (context) => FractionallySizedBox(
-        heightFactor: .82,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+        clipBehavior: Clip.antiAlias,
         child: SafeArea(
           top: false,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+          child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                child: Text(
-                  'Workspaces',
-                  style: Theme.of(context).textTheme.headlineSmall,
+              Container(
+                width: 52,
+                height: 5,
+                margin: const EdgeInsets.only(top: 10, bottom: 10),
+                decoration: BoxDecoration(
+                  color: AppColors.strokeStrong,
+                  borderRadius: BorderRadius.circular(999),
                 ),
               ),
-              for (final group in _groups.entries)
-                if (destinations.any(
-                  (destination) => group.value.contains(destination.title),
-                )) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-                    child: Text(
-                      group.key,
-                      style: Theme.of(context).textTheme.titleSmall,
+              Expanded(
+                child: SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Workspace Scope',
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              color: AppColors.textPrimary,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        const AdminSheetCloseButton(
+                          tooltip: 'Close workspace scope',
+                        ),
+                      ],
                     ),
-                  ),
-                  for (final destination in destinations)
-                    if (group.value.contains(destination.title))
-                      ListTile(
-                        leading: Icon(destination.icon),
-                        title: Text(destination.title),
-                        selected: destination.title == selected.title,
-                        trailing: destination.title == selected.title
-                            ? const Icon(Icons.check_rounded)
-                            : null,
-                        onTap: () => Navigator.pop(context, destination.title),
+                    const SizedBox(height: 12),
+                    PremiumCard(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 42,
+                                height: 42,
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceSoft,
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(color: AppColors.stroke),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  '1',
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    color: AppColors.primaryBright,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Active gym',
+                                      style: theme.textTheme.titleMedium
+                                          ?.copyWith(
+                                            color: AppColors.textPrimary,
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Primary club workspace in focus',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: AppColors.textSecondary,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              StatusBadge(
+                                label: '${gymEntries.length} items',
+                                color: AppColors.primaryBright,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          for (var i = 0; i < gymEntries.length; i++) ...[
+                            _AdminScopeOptionTile(
+                              indexLabel: '${i + 1}',
+                              title:
+                                  gymEntries[i]['name']?.toString() ?? 'Gym',
+                              subtitle:
+                                  gymEntries[i]['city']
+                                          ?.toString()
+                                          .trim()
+                                          .isNotEmpty ==
+                                      true
+                                  ? gymEntries[i]['city'].toString().trim()
+                                  : 'Gym workspace',
+                              selected:
+                                  (gymEntries[i]['id'] as num).toInt() ==
+                                  _gymId,
+                              onTap: () => _selectGym(
+                                (gymEntries[i]['id'] as num).toInt(),
+                              ),
+                            ),
+                            if (i < gymEntries.length - 1)
+                              const SizedBox(height: 8),
+                          ],
+                        ],
                       ),
-                ],
+                    ),
+                    if (branchEntries.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      PremiumCard(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 42,
+                                  height: 42,
+                                  decoration: BoxDecoration(
+                                    color: AppColors.surfaceSoft,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: AppColors.stroke),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    '2',
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      color: AppColors.primaryBright,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Branch scope',
+                                        style: theme.textTheme.titleMedium
+                                            ?.copyWith(
+                                              color: AppColors.textPrimary,
+                                              fontWeight: FontWeight.w900,
+                                            ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'View combined rollup or a single branch',
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: AppColors.textSecondary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                StatusBadge(
+                                  label: '$totalBranchOptions items',
+                                  color: AppColors.primaryBright,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+                            if (canSelectAllBranches) ...[
+                              _AdminScopeOptionTile(
+                                indexLabel: 'ALL',
+                                title: 'All branches',
+                                subtitle:
+                                    'Combined view across ${branchEntries.length} branches',
+                                selected: _branchId == null,
+                                onTap: () => setState(() => _branchId = null),
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            for (var j = 0; j < branchEntries.length; j++) ...[
+                              _AdminScopeOptionTile(
+                                indexLabel: '${j + 1}',
+                                title:
+                                    branchEntries[j]['name']?.toString() ??
+                                    'Branch',
+                                subtitle:
+                                    branchEntries[j]['city']
+                                            ?.toString()
+                                            .trim()
+                                            .isNotEmpty ==
+                                        true
+                                    ? branchEntries[j]['city'].toString().trim()
+                                    : 'Branch location',
+                                selected:
+                                    (branchEntries[j]['id'] as num).toInt() ==
+                                    _branchId,
+                                onTap: () => setState(
+                                  () => _branchId =
+                                      (branchEntries[j]['id'] as num).toInt(),
+                                ),
+                              ),
+                              if (j < branchEntries.length - 1)
+                                const SizedBox(height: 8),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                    ],
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                decoration: BoxDecoration(
+                  color: AppColors.surface.withValues(alpha: 0.97),
+                  border: const Border(top: BorderSide(color: AppColors.stroke)),
+                ),
+                child: GradientButton(
+                  label: 'Save scope',
+                  icon: Icons.check_rounded,
+                  expanded: true,
+                  onPressed: () => widget.onSave(_gymId, _branchId),
+                ),
+              ),
             ],
           ),
         ),
       ),
     );
-    if (selectedTitle != null && context.mounted) onSelected(selectedTitle);
+  }
+}
+
+class _AdminScopeOptionTile extends StatelessWidget {
+  const _AdminScopeOptionTile({
+    required this.indexLabel,
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String indexLabel;
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: selected
+              ? AppColors.primary.withValues(alpha: 0.07)
+              : AppColors.surfaceSoft,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selected ? AppColors.primary : AppColors.stroke,
+            width: selected ? 1.4 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: selected ? AppColors.primary : AppColors.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: selected ? AppColors.primary : AppColors.stroke,
+                ),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                indexLabel,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: selected ? Colors.white : AppColors.primaryBright,
+                  fontWeight: FontWeight.w900,
+                  fontSize: indexLabel.length > 2 ? 9.5 : 11,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: AppColors.textSecondary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              selected
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              size: 20,
+              color: selected ? AppColors.primary : AppColors.strokeStrong,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminNavGroupSpec {
+  const _AdminNavGroupSpec({
+    required this.title,
+    required this.titles,
+  });
+
+  final String title;
+  final List<String> titles;
+}
+
+class _AdminSideNavigationDrawer extends StatelessWidget {
+  const _AdminSideNavigationDrawer({
+    super.key,
+    required this.appUser,
+    required this.destinations,
+    required this.selected,
+    required this.onOpenSection,
+    required this.onPreferences,
+    required this.onLogout,
+    this.isModalDrawer = true,
+    this.scopeSummary,
+    this.onOpenScopeSettings,
+    this.onPrivacyConsents,
+    this.onPrivacyRequests,
+    this.onRoles,
+  });
+
+  final AppUser appUser;
+  final List<_AdminDestination> destinations;
+  final _AdminDestination selected;
+  final bool isModalDrawer;
+  final String? scopeSummary;
+  final Future<void> Function()? onOpenScopeSettings;
+  final ValueChanged<String> onOpenSection;
+  final Future<void> Function() onPreferences;
+  final Future<void> Function()? onPrivacyConsents;
+  final Future<void> Function()? onPrivacyRequests;
+  final VoidCallback? onRoles;
+  final Future<void> Function() onLogout;
+
+  static const _groups = <_AdminNavGroupSpec>[
+    _AdminNavGroupSpec(
+      title: 'People',
+      titles: [
+        'Members',
+        'Trainers',
+        'Staff',
+        'Trial Requests',
+        'Self-Enrollment QR',
+      ],
+    ),
+    _AdminNavGroupSpec(
+      title: 'Membership and billing',
+      titles: [
+        'Membership Plans',
+        'Memberships',
+        'Custom Fees',
+        'Payments',
+        'Dues',
+        'Salary & Commission',
+      ],
+    ),
+    _AdminNavGroupSpec(
+      title: 'Gym operations',
+      titles: [
+        'Attendance',
+        'Events',
+        'Diet Plans',
+        'Rewards',
+        'Biometric Devices',
+        'Smart Attendance',
+        'Branches',
+      ],
+    ),
+    _AdminNavGroupSpec(
+      title: 'Communication',
+      titles: [
+        'Announcements',
+        'Communications',
+        'Scheduled Reminders',
+      ],
+    ),
+    _AdminNavGroupSpec(
+      title: 'Administration',
+      titles: [
+        'Gym Profile',
+        'Public Listing',
+        'Reports',
+        'Settings',
+        'Audit Logs',
+      ],
+    ),
+    _AdminNavGroupSpec(
+      title: 'Platform',
+      titles: [
+        'Gyms',
+        'Users',
+        'Facilities',
+        'Listings',
+      ],
+    ),
+  ];
+
+  void _closeDrawerIfNeeded(BuildContext context) {
+    if (isModalDrawer && (Scaffold.maybeOf(context)?.isDrawerOpen ?? false)) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  void _selectSection(BuildContext context, String title) {
+    _closeDrawerIfNeeded(context);
+    onOpenSection(title);
+  }
+
+  void _runDrawerAction(BuildContext context, VoidCallback action) {
+    _closeDrawerIfNeeded(context);
+    action();
   }
 
   @override
   Widget build(BuildContext context) {
-    final pinned = [
-      for (final title in ['Dashboard', 'Members', 'Attendance'])
-        ...destinations.where((destination) => destination.title == title),
-    ];
-    final index = pinned.indexWhere(
-      (destination) => destination.title == selected.title,
-    );
-    return NavigationBarTheme(
-      data: NavigationBarThemeData(
-        iconTheme: WidgetStateProperty.resolveWith(
-          (states) => IconThemeData(
-            color: states.contains(WidgetState.selected)
-                ? AppColors.primaryBright
-                : AppColors.textSecondary,
+    final theme = Theme.of(context).textTheme;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final drawerWidth = (screenWidth * 0.84).clamp(288.0, 332.0);
+    final name = appUser.name.trim().isNotEmpty
+        ? appUser.name.trim()
+        : 'Admin';
+    final email = appUser.email.trim().isNotEmpty
+        ? appUser.email.trim()
+        : 'admin account';
+    final roleLabel = _dashboardTitleCase(appUser.activeRole);
+    final initials = name
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .take(2)
+        .map((part) => part[0].toUpperCase())
+        .join();
+
+    final overviewDestination = destinations
+        .where((d) => d.title == 'Dashboard')
+        .firstOrNull;
+    final isOverviewSelected = selected.title == 'Dashboard';
+
+    final visibleGroups = <({String title, List<_AdminDestination> items})>[
+      for (final group in _groups)
+        (
+          title: group.title,
+          items: destinations
+              .where((d) => group.titles.contains(d.title))
+              .toList(),
+        ),
+    ].where((group) => group.items.isNotEmpty).toList();
+
+    final accountEntries = <({
+      IconData icon,
+      String title,
+      VoidCallback onTap,
+    })>[
+      (
+        icon: Icons.notifications_active_outlined,
+        title: 'Alert preferences',
+        onTap: () => _runDrawerAction(context, () => unawaited(onPreferences())),
+      ),
+      if (onPrivacyConsents != null)
+        (
+          icon: Icons.tune_rounded,
+          title: 'Privacy & consent',
+          onTap: () => _runDrawerAction(
+            context,
+            () => unawaited(onPrivacyConsents!()),
           ),
         ),
+      if (onPrivacyRequests != null)
+        (
+          icon: Icons.manage_accounts_outlined,
+          title: 'Data & account deletion',
+          onTap: () => _runDrawerAction(
+            context,
+            () => unawaited(onPrivacyRequests!()),
+          ),
+        ),
+      if (onRoles != null)
+        (
+          icon: Icons.swap_horiz_rounded,
+          title: 'Switch role',
+          onTap: () => _runDrawerAction(context, onRoles!),
+        ),
+    ];
+
+    final panelContent = DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF6F8FC),
+        borderRadius: isModalDrawer
+            ? const BorderRadius.horizontal(right: Radius.circular(28))
+            : BorderRadius.zero,
+        border: Border(
+          right: BorderSide(
+            color: AppColors.primary.withValues(alpha: 0.10),
+          ),
+        ),
+        boxShadow: isModalDrawer
+            ? [
+                BoxShadow(
+                  color: AppColors.primary.withValues(alpha: 0.16),
+                  blurRadius: 36,
+                  offset: const Offset(14, 0),
+                ),
+              ]
+            : null,
       ),
-      child: NavigationBar(
-        height: 68,
-        backgroundColor: AppColors.surface,
-        indicatorColor: AppColors.primary.withValues(alpha: .13),
-        selectedIndex: index < 0 ? pinned.length : index,
-        onDestinationSelected: (index) {
-          if (index == pinned.length) {
-            _openMenu(context);
-          } else {
-            onSelected(pinned[index].title);
-          }
-        },
-        destinations: [
-          for (final destination in pinned)
-            NavigationDestination(
-              icon: Icon(destination.icon),
-              label: destination.title == 'Dashboard'
-                  ? 'Overview'
-                  : destination.title,
+      child: ClipRRect(
+        borderRadius: isModalDrawer
+            ? const BorderRadius.horizontal(right: Radius.circular(28))
+            : BorderRadius.zero,
+        child: Stack(
+          children: [
+            Positioned(
+              top: -64,
+              left: -48,
+              child: IgnorePointer(
+                child: Container(
+                  width: 200,
+                  height: 200,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      colors: [
+                        AppColors.primaryBright.withValues(alpha: 0.14),
+                        AppColors.primary.withValues(alpha: 0.04),
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
-          const NavigationDestination(
-            icon: Icon(Icons.grid_view_rounded),
-            label: 'More',
+            SafeArea(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  colors: [
+                                    AppColors.primaryBright,
+                                    AppColors.primary,
+                                  ],
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                ),
+                                borderRadius: BorderRadius.circular(8),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: AppColors.primary.withValues(
+                                      alpha: 0.24,
+                                    ),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ],
+                              ),
+                              child: const Icon(
+                                Icons.bolt_rounded,
+                                size: 16,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'GYM ATLAS ADMIN',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.labelSmall?.copyWith(
+                                  color: AppColors.primary,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                            ),
+                            if (isModalDrawer)
+                              Tooltip(
+                                message: 'Close navigation menu',
+                                child: Material(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: InkWell(
+                                    onTap: () => _closeDrawerIfNeeded(context),
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: Container(
+                                      width: 40,
+                                      height: 40,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: AppColors.stroke,
+                                        ),
+                                      ),
+                                      child: const Icon(
+                                        Icons.close_rounded,
+                                        size: 18,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: AppColors.primary.withValues(alpha: 0.12),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: AppColors.primary.withValues(
+                                  alpha: 0.06,
+                                ),
+                                blurRadius: 16,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 46,
+                                      height: 46,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        gradient: const LinearGradient(
+                                          colors: [
+                                            AppColors.primaryBright,
+                                            AppColors.primary,
+                                          ],
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                        ),
+                                        borderRadius: BorderRadius.circular(15),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: AppColors.primary.withValues(
+                                              alpha: 0.22,
+                                            ),
+                                            blurRadius: 10,
+                                            offset: const Offset(0, 4),
+                                          ),
+                                        ],
+                                      ),
+                                      child: Text(
+                                        initials.isEmpty ? 'A' : initials,
+                                        style: theme.titleSmall?.copyWith(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Flexible(
+                                                child: Text(
+                                                  name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: theme.titleSmall
+                                                      ?.copyWith(
+                                                        color: AppColors
+                                                            .textPrimary,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                      ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 3,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: AppColors.primary
+                                                      .withValues(alpha: 0.08),
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                        999,
+                                                      ),
+                                                ),
+                                                child: Text(
+                                                  roleLabel,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: theme.labelSmall
+                                                      ?.copyWith(
+                                                        color:
+                                                            AppColors.primary,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                        fontSize: 10,
+                                                      ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            email,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.bodySmall?.copyWith(
+                                              color: AppColors.textSecondary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (onOpenScopeSettings != null &&
+                                  scopeSummary != null) ...[
+                                Divider(
+                                  height: 1,
+                                  thickness: 1,
+                                  color: AppColors.stroke.withValues(
+                                    alpha: 0.75,
+                                  ),
+                                ),
+                                Material(
+                                  color: AppColors.primary.withValues(
+                                    alpha: 0.03,
+                                  ),
+                                  borderRadius: const BorderRadius.vertical(
+                                    bottom: Radius.circular(20),
+                                  ),
+                                  child: InkWell(
+                                    onTap: () => _runDrawerAction(
+                                      context,
+                                      () => unawaited(onOpenScopeSettings!()),
+                                    ),
+                                    borderRadius: const BorderRadius.vertical(
+                                      bottom: Radius.circular(20),
+                                    ),
+                                    child: Container(
+                                      constraints: const BoxConstraints(
+                                        minHeight: 46,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 9,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 28,
+                                            height: 28,
+                                            decoration: BoxDecoration(
+                                              color: AppColors.primary
+                                                  .withValues(alpha: 0.10),
+                                              borderRadius:
+                                                  BorderRadius.circular(9),
+                                            ),
+                                            child: const Icon(
+                                              Icons.storefront_rounded,
+                                              size: 15,
+                                              color: AppColors.primary,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.center,
+                                              children: [
+                                                Text(
+                                                  'Active gym & branch',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: theme.labelSmall
+                                                      ?.copyWith(
+                                                        color: AppColors
+                                                            .textSecondary,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        fontSize: 10.5,
+                                                      ),
+                                                ),
+                                                Text(
+                                                  scopeSummary!,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: theme.bodySmall
+                                                      ?.copyWith(
+                                                        color: AppColors
+                                                            .textPrimary,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                      ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 4,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: Colors.white,
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                              border: Border.all(
+                                                color: AppColors.primary
+                                                    .withValues(alpha: 0.18),
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  'Switch',
+                                                  style: theme.labelSmall
+                                                      ?.copyWith(
+                                                        color:
+                                                            AppColors.primary,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                        fontSize: 10.5,
+                                                      ),
+                                                ),
+                                                const SizedBox(width: 2),
+                                                const Icon(
+                                                  Icons.unfold_more_rounded,
+                                                  size: 14,
+                                                  color: AppColors.primary,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView(
+                      key: const ValueKey('admin-side-nav-scroll'),
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                      children: [
+                        if (overviewDestination != null) ...[
+                          Semantics(
+                            button: true,
+                            selected: isOverviewSelected,
+                            label: 'Overview',
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: () =>
+                                    _selectSection(context, 'Dashboard'),
+                                borderRadius: BorderRadius.circular(18),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 200),
+                                  curve: Curves.easeOutCubic,
+                                  constraints: const BoxConstraints(
+                                    minHeight: 52,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: isOverviewSelected
+                                        ? const LinearGradient(
+                                            colors: [
+                                              AppColors.primaryBright,
+                                              AppColors.primary,
+                                            ],
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
+                                          )
+                                        : null,
+                                    color: isOverviewSelected
+                                        ? null
+                                        : Colors.white,
+                                    borderRadius: BorderRadius.circular(18),
+                                    border: Border.all(
+                                      color: isOverviewSelected
+                                          ? AppColors.primary
+                                          : AppColors.stroke.withValues(
+                                              alpha: 0.85,
+                                            ),
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: AppColors.primary.withValues(
+                                          alpha: isOverviewSelected
+                                              ? 0.24
+                                              : 0.04,
+                                        ),
+                                        blurRadius: isOverviewSelected
+                                            ? 16
+                                            : 10,
+                                        offset: const Offset(0, 5),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 34,
+                                        height: 34,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: isOverviewSelected
+                                              ? Colors.white.withValues(
+                                                  alpha: 0.18,
+                                                )
+                                              : AppColors.primary.withValues(
+                                                  alpha: 0.08,
+                                                ),
+                                          borderRadius: BorderRadius.circular(
+                                            11,
+                                          ),
+                                        ),
+                                        child: Icon(
+                                          overviewDestination.icon,
+                                          size: 18,
+                                          color: isOverviewSelected
+                                              ? Colors.white
+                                              : AppColors.primary,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          'Overview',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.bodyMedium?.copyWith(
+                                            color: isOverviewSelected
+                                                ? Colors.white
+                                                : AppColors.textPrimary,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                      Icon(
+                                        isOverviewSelected
+                                            ? Icons.circle
+                                            : Icons.chevron_right_rounded,
+                                        size: isOverviewSelected ? 8 : 18,
+                                        color: isOverviewSelected
+                                            ? Colors.white
+                                            : AppColors.textMuted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                        for (var i = 0; i < visibleGroups.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 16),
+                          _AdminSideNavSectionLabel(
+                            title: visibleGroups[i].title,
+                          ),
+                          const SizedBox(height: 6),
+                          _AdminSideNavCardGroup(
+                            children: [
+                              for (
+                                var j = 0;
+                                j < visibleGroups[i].items.length;
+                                j++
+                              )
+                                _AdminSideNavTile(
+                                  icon: visibleGroups[i].items[j].icon,
+                                  title: visibleGroups[i].items[j].title,
+                                  active:
+                                      visibleGroups[i].items[j].title ==
+                                      selected.title,
+                                  showDivider:
+                                      j < visibleGroups[i].items.length - 1,
+                                  onTap: () => _selectSection(
+                                    context,
+                                    visibleGroups[i].items[j].title,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        const _AdminSideNavSectionLabel(
+                          title: 'Account & Privacy',
+                        ),
+                        const SizedBox(height: 6),
+                        _AdminSideNavCardGroup(
+                          children: [
+                            for (var k = 0; k < accountEntries.length; k++)
+                              _AdminSideNavTile(
+                                icon: accountEntries[k].icon,
+                                title: accountEntries[k].title,
+                                active: false,
+                                showDivider: k < accountEntries.length - 1,
+                                onTap: accountEntries[k].onTap,
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      border: Border(
+                        top: BorderSide(
+                          color: AppColors.stroke.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ),
+                    child: Material(
+                      color: const Color(0xFFF6F8FC),
+                      borderRadius: BorderRadius.circular(16),
+                      child: InkWell(
+                        onTap: () => _runDrawerAction(
+                          context,
+                          () => unawaited(onLogout()),
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          height: 48,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: AppColors.stroke),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.logout_rounded,
+                                size: 18,
+                                color: AppColors.textPrimary,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Logout',
+                                style: theme.bodyMedium?.copyWith(
+                                  color: AppColors.textPrimary,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (!isModalDrawer) {
+      return Material(color: Colors.transparent, child: panelContent);
+    }
+
+    return Drawer(
+      width: drawerWidth,
+      elevation: 0,
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(right: Radius.circular(28)),
+      ),
+      child: panelContent,
+    );
+  }
+}
+
+class _AdminSideNavCardGroup extends StatelessWidget {
+  const _AdminSideNavCardGroup({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.stroke.withValues(alpha: 0.8)),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primary.withValues(alpha: 0.04),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+  }
+}
+
+class _AdminSideNavSectionLabel extends StatelessWidget {
+  const _AdminSideNavSectionLabel({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: AppColors.textSecondary,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.25,
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminSideNavTile extends StatelessWidget {
+  const _AdminSideNavTile({
+    required this.icon,
+    required this.title,
+    required this.active,
+    required this.onTap,
+    this.showDivider = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final bool active;
+  final VoidCallback onTap;
+  final bool showDivider;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          button: true,
+          selected: active,
+          label: title,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(14),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                constraints: const BoxConstraints(minHeight: 46),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: active
+                      ? AppColors.primary.withValues(alpha: 0.09)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        gradient: active
+                            ? const LinearGradient(
+                                colors: [
+                                  AppColors.primaryBright,
+                                  AppColors.primary,
+                                ],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              )
+                            : null,
+                        color: active
+                            ? null
+                            : AppColors.primary.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 17,
+                        color: active ? Colors.white : AppColors.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.bodyMedium?.copyWith(
+                          color: active
+                              ? AppColors.primary
+                              : AppColors.textPrimary,
+                          fontWeight: active
+                              ? FontWeight.w800
+                              : FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (active)
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: AppColors.primary,
+                          shape: BoxShape.circle,
+                        ),
+                      )
+                    else
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: AppColors.textMuted.withValues(alpha: 0.65),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (showDivider)
+          Padding(
+            padding: const EdgeInsets.only(left: 56, right: 10),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: AppColors.stroke.withValues(alpha: 0.55),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1487,6 +2965,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
   late _CollectionState _state;
   final TextEditingController _searchController = TextEditingController();
   String? _quickFilter;
+  Timer? _memberSearchDebounce;
+  int _memberRequest = 0;
+  int? _memberTotal;
+  bool _memberOptionsError = false;
   bool _memberFilterLoading = false;
   List<Map<String, dynamic>> _memberBranches = const [];
   List<Map<String, dynamic>> _memberPlans = const [];
@@ -1508,11 +2990,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
     const ['member.manage', 'manage_members'],
   );
 
-  bool get _canManageTrainers => _hasAnyAdminPermission(
-    widget.appUser,
-    const ['trainer.manage', 'manage_trainers'],
-  );
-
   bool get _canManageStaff => _hasAnyAdminPermission(
     widget.appUser,
     const ['staff.manage', 'manage_staff'],
@@ -1524,8 +3001,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
         return _canManageBranches;
       case 'Membership Plans':
         return _canManagePlans;
-      case 'Trainers':
-        return _canManageTrainers;
       case 'Members':
         return _canManageMembers;
       case 'Memberships':
@@ -1593,41 +3068,46 @@ class __CollectionSectionState extends State<_CollectionSection> {
 
   @override
   void dispose() {
+    _memberSearchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   Future<void> _loadMemberFilterOptions() async {
-    setState(() => _memberFilterLoading = true);
-    try {
-      final results = await Future.wait([
-        widget.repository.fetchCollection('/gym/branches', perPage: 100),
-        widget.repository.fetchCollection(
-          '/gym/membership-plans',
+    setState(() {
+      _memberFilterLoading = true;
+      _memberOptionsError = false;
+    });
+    Future<List<Map<String, dynamic>>> load(String path) async {
+      try {
+        return (await widget.repository.fetchCollection(
+          path,
           perPage: 100,
-        ),
-        widget.repository.fetchCollection('/gym/trainers', perPage: 100),
-      ]);
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _memberBranches = results[0].items;
-        _memberPlans = results[1].items;
-        _memberTrainers = results[2].items;
-      });
-    } catch (_) {
-      if (!mounted) {
-        return;
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _memberFilterLoading = false);
+        )).items;
+      } catch (_) {
+        _memberOptionsError = true;
+        return [];
       }
     }
+
+    final results = await Future.wait([
+      load('/gym/branches'),
+      load('/gym/membership-plans'),
+      load('/gym/trainers'),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _memberBranches = results[0];
+      _memberPlans = results[1];
+      _memberTrainers = results[2];
+      _memberFilterLoading = false;
+    });
   }
 
   Future<void> _load({bool reset = false}) async {
+    if (widget.destination.title == 'Members') {
+      return _loadMembers(reset: reset || _memberTotal == null);
+    }
     setState(() {
       _state.loading = true;
       _state.error = null;
@@ -1687,604 +3167,453 @@ class __CollectionSectionState extends State<_CollectionSection> {
   }
 
   Future<void> _showAssignTrainerSheet(Map<String, dynamic> item) async {
-    final memberId = (item['id'] as num?)?.toInt();
-    if (memberId == null) {
-      return;
-    }
+    final id = attendanceRecordId(item['id']);
+    if (id == null) return;
+    final saved = await showMemberTrainerSheet(
+      context,
+      repository: widget.repository,
+      memberId: id,
+      member: item,
+      profile: _recordMap(item['member_profile']),
+    );
+    if (saved && mounted) await _load(reset: true);
+  }
 
-    final memberProfile = _recordMap(item['member_profile']);
-    final branchId = (memberProfile['branch_id'] as num?)?.toInt();
-    final currentTrainerId = (memberProfile['assigned_trainer_user_id'] as num?)
-        ?.toInt();
-    List<Map<String, dynamic>> trainers = const [];
-    String? loadError;
-    int? selectedTrainerId = currentTrainerId;
-    var busy = false;
+  Future<void> _loadMembers({required bool reset}) async {
+    _memberSearchDebounce?.cancel();
+    if (!reset && (_state.loading || !_state.hasMore)) return;
+    final request = ++_memberRequest;
+    final page = reset ? 1 : _state.page + 1;
+    setState(() {
+      _state.loading = true;
+      _state.error = null;
+      if (reset) {
+        _state.page = 1;
+        _state.lastPage = 1;
+        _state.items = [];
+        _memberTotal = null;
+      }
+    });
 
     try {
       final response = await widget.repository.fetchCollection(
-        '/gym/trainers',
-        perPage: 100,
-        queryParameters: {
-          if (branchId != null) 'branch_id': branchId,
-          'status': 'active',
-        },
+        widget.destination.endpoint!,
+        page: page,
+        queryParameters: _queryParameters(),
       );
-      trainers = response.items;
-    } catch (exception) {
-      loadError = userFacingError(exception);
+      if (!mounted || request != _memberRequest) return;
+      setState(() {
+        _state.items = reset
+            ? response.items
+            : [..._state.items, ...response.items];
+        _state.page = response.currentPage;
+        _state.lastPage = response.lastPage;
+        _memberTotal = response.total;
+      });
+    } catch (error) {
+      if (mounted && request == _memberRequest) {
+        setState(() => _state.error = userFacingError(error));
+      }
+    } finally {
+      if (mounted && request == _memberRequest) {
+        setState(() => _state.loading = false);
+      }
     }
+  }
 
-    if (!mounted) {
-      return;
-    }
+  bool get _hasFollowUpFilter =>
+      !{null, 'members_active', 'members_expired'}.contains(_quickFilter);
 
-    await showModalBottomSheet<void>(
+  bool get _hasMemberFilters =>
+      _selectedMemberBranchId != null ||
+      _selectedMemberTrainerId != null ||
+      _selectedMemberPlanId != null ||
+      _hasFollowUpFilter;
+
+  Future<void> _openMemberFilters() async {
+    var branch = _selectedMemberBranchId;
+    var trainer = _selectedMemberTrainerId;
+    var plan = _selectedMemberPlanId;
+    var status = _quickFilter;
+    final scopedBranch = widget.repository.activeBranchId;
+    final applied = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => Padding(
-          padding: EdgeInsets.only(
-            left: 24,
-            right: 24,
-            top: 24,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-          ),
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => FitModalSurface(
+        title: 'Member filters',
+        icon: Icons.tune_rounded,
+        child: SingleChildScrollView(
           child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'Assign trainer',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 12),
-              if (loadError != null)
-                ErrorState(
-                  message: loadError,
-                  onRetry: () {
-                    Navigator.of(context).pop();
-                    _showAssignTrainerSheet(item);
-                  },
-                )
-              else if (trainers.isEmpty)
-                const EmptyState(
-                  title: 'No trainers available',
-                  message:
-                      'No active trainers are available in this member scope.',
-                  icon: Icons.fitness_center_outlined,
-                )
-              else
-                DropdownButtonFormField<int?>(
-                  initialValue: trainers.any(
-                        (trainer) =>
-                            (trainer['id'] as num?)?.toInt() ==
-                            selectedTrainerId,
-                      )
-                      ? selectedTrainerId
-                      : null,
-                  decoration: const InputDecoration(
-                    labelText: 'Assigned trainer',
-                  ),
-                  items: [
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('Unassigned'),
+              DropdownButtonFormField<String>(
+                initialValue: status ?? '',
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Status or follow-up',
+                ),
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('All members')),
+                  for (final option in _filterOptions())
+                    DropdownMenuItem(
+                      value: option.key,
+                      child: Text(option.label),
                     ),
-                    ...trainers.map(
-                      (trainer) => DropdownMenuItem<int?>(
-                        value: (trainer['id'] as num?)?.toInt(),
-                        child: Text(trainer['name']?.toString() ?? 'Trainer'),
+                ],
+                onChanged: (value) => status = value == '' ? null : value,
+              ),
+              const SizedBox(height: 16),
+              _memberFilterField(
+                'Branch',
+                'All branches',
+                _memberBranches,
+                scopedBranch ?? branch,
+                scopedBranch == null ? (value) => branch = value : null,
+              ),
+              const SizedBox(height: 16),
+              _memberFilterField(
+                'Trainer',
+                'All trainers',
+                _memberTrainers,
+                trainer,
+                (value) => trainer = value,
+              ),
+              const SizedBox(height: 16),
+              _memberFilterField(
+                'Plan',
+                'All plans',
+                _memberPlans,
+                plan,
+                (value) => plan = value,
+              ),
+              if (_memberOptionsError) ...[
+                const SizedBox(height: 12),
+                const Text('Some filter options could not be loaded.'),
+                TextButton(
+                  onPressed: () async {
+                    Navigator.pop(context);
+                    await _loadMemberFilterOptions();
+                    if (mounted) await _openMemberFilters();
+                  },
+                  child: const Text('Retry loading options'),
+                ),
+              ],
+              const SizedBox(height: 20),
+              const Divider(height: 1, color: AppColors.stroke),
+              const SizedBox(height: 12),
+              OverflowBar(
+                alignment: MainAxisAlignment.end,
+                spacing: 12,
+                overflowSpacing: 8,
+                children: [
+                  OutlinedButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Clear filters'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Apply filters'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || applied == null) return;
+    setState(() {
+      _selectedMemberBranchId = applied ? branch : null;
+      _selectedMemberTrainerId = applied ? trainer : null;
+      _selectedMemberPlanId = applied ? plan : null;
+      _quickFilter = applied ? status : null;
+    });
+    await _load(reset: true);
+  }
+
+  Widget _memberFilterField(
+    String label,
+    String all,
+    List<Map<String, dynamic>> records,
+    int? selected,
+    ValueChanged<int?>? onChanged,
+  ) {
+    final options = <int, String>{
+      for (final record in records)
+        if (attendanceRecordId(record['id']) case final id?)
+          id: record['name']?.toString() ?? '$label #$id',
+    };
+    if (selected != null) {
+      options.putIfAbsent(selected, () => '$label #$selected');
+    }
+    return DropdownButtonFormField<int>(
+      initialValue: selected ?? 0,
+      decoration: InputDecoration(labelText: label),
+      isExpanded: true,
+      items: [
+        DropdownMenuItem(value: 0, child: Text(all)),
+        for (final option in options.entries)
+          DropdownMenuItem(
+            value: option.key,
+            child: Text(option.value, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: onChanged == null
+          ? null
+          : (value) => onChanged(value == 0 ? null : value),
+    );
+  }
+
+  AtlasPillTab _memberTab(String title, IconData icon, String? filter) =>
+      AtlasPillTab(
+        label: title,
+        icon: icon,
+        active: _quickFilter == filter,
+        onTap: () {
+          if (_quickFilter == filter) return;
+          setState(() => _quickFilter = filter);
+          _load(reset: true);
+        },
+        activeColor: AppColors.primary,
+        activeBorderColor: AppColors.primaryBright,
+        inactiveColor: AppColors.textSecondary,
+        compact: true,
+      );
+
+  Widget _buildMemberWorkspace(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final count = _memberTotal;
+    final filtered =
+        _quickFilter != null ||
+        _hasMemberFilters ||
+        _searchController.text.trim().isNotEmpty;
+    final selectedFollowUp = _hasFollowUpFilter
+        ? _filterOptions()
+              .where((option) => option.key == _quickFilter)
+              .firstOrNull
+        : null;
+    return RefreshIndicator(
+      onRefresh: () => _load(reset: true),
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _searchController,
+                        textInputAction: TextInputAction.search,
+                        decoration: InputDecoration(
+                          labelText: 'Search members',
+                          hintText: 'Name, email, or phone',
+                          prefixIcon: const Icon(Icons.search_rounded),
+                          suffixIcon: _searchController.text.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: 'Clear member search',
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    _load(reset: true);
+                                  },
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                        ),
+                        onChanged: (_) {
+                          _memberSearchDebounce?.cancel();
+                          setState(() {
+                            ++_memberRequest;
+                            _state.loading = true;
+                            _state.error = null;
+                            _state.items = [];
+                            _state.page = 1;
+                            _state.lastPage = 1;
+                            _memberTotal = null;
+                          });
+                          _memberSearchDebounce = Timer(
+                            const Duration(milliseconds: 300),
+                            () => _load(reset: true),
+                          );
+                        },
+                        onSubmitted: (_) => _load(reset: true),
                       ),
                     ),
-                  ],
-                  onChanged: (value) =>
-                      setModalState(() => selectedTrainerId = value),
-                ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: busy
-                          ? null
-                          : () => Navigator.of(context).pop(),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: GradientButton(
-                      label: 'Assign trainer',
-                      loading: busy,
-                      onPressed: () async {
-                        final navigator = Navigator.of(context);
-                        final messenger = ScaffoldMessenger.of(context);
-                        setModalState(() => busy = true);
-                        try {
-                          await widget.repository.assignMemberTrainer(
-                            memberId,
-                            assignedTrainerUserId: selectedTrainerId,
-                          );
-                          if (!mounted) {
-                            return;
-                          }
-                          navigator.pop();
-                          await _load(reset: true);
-                          messenger.showSnackBar(
-                            const SnackBar(
-                              content: Text('Trainer assignment updated.'),
+                    const SizedBox(width: 8),
+                    if (_memberFilterLoading)
+                      const SizedBox.square(
+                        dimension: 46,
+                        child: Center(
+                          child: SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              semanticsLabel: 'Loading member filters',
                             ),
-                          );
-                        } catch (exception) {
-                          if (mounted) {
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(userFacingError(exception)),
-                              ),
-                            );
-                            setModalState(() => busy = false);
-                          }
-                        }
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMemberFilters(BuildContext context) {
-    final disabled = _memberFilterLoading;
-    final resolvedBranchId = _memberBranches.any(
-      (b) => (b['id'] as num?)?.toInt() == _selectedMemberBranchId,
-    )
-        ? _selectedMemberBranchId
-        : null;
-    final resolvedTrainerId = _memberTrainers.any(
-      (t) => (t['id'] as num?)?.toInt() == _selectedMemberTrainerId,
-    )
-        ? _selectedMemberTrainerId
-        : null;
-    final resolvedPlanId = _memberPlans.any(
-      (p) => (p['id'] as num?)?.toInt() == _selectedMemberPlanId,
-    )
-        ? _selectedMemberPlanId
-        : null;
-
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      children: [
-        SizedBox(
-          width: 220,
-          child: DropdownButtonFormField<int?>(
-            initialValue: resolvedBranchId,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Branch'),
-            items: [
-              const DropdownMenuItem<int?>(
-                value: null,
-                child: Text('All branches'),
-              ),
-              ..._memberBranches.map(
-                (branch) => DropdownMenuItem<int?>(
-                  value: (branch['id'] as num?)?.toInt(),
-                  child: Text(
-                    branch['name']?.toString() ?? 'Branch',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ],
-            onChanged: disabled
-                ? null
-                : (value) {
-                    setState(() => _selectedMemberBranchId = value);
-                    _load(reset: true);
-                  },
-          ),
-        ),
-        SizedBox(
-          width: 220,
-          child: DropdownButtonFormField<int?>(
-            initialValue: resolvedTrainerId,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Trainer'),
-            items: [
-              const DropdownMenuItem<int?>(
-                value: null,
-                child: Text('All trainers'),
-              ),
-              ..._memberTrainers.map(
-                (trainer) => DropdownMenuItem<int?>(
-                  value: (trainer['id'] as num?)?.toInt(),
-                  child: Text(
-                    trainer['name']?.toString() ?? 'Trainer',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ],
-            onChanged: disabled
-                ? null
-                : (value) {
-                    setState(() => _selectedMemberTrainerId = value);
-                    _load(reset: true);
-                  },
-          ),
-        ),
-        SizedBox(
-          width: 220,
-          child: DropdownButtonFormField<int?>(
-            initialValue: resolvedPlanId,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Plan'),
-            items: [
-              const DropdownMenuItem<int?>(
-                value: null,
-                child: Text('All plans'),
-              ),
-              ..._memberPlans.map(
-                (plan) => DropdownMenuItem<int?>(
-                  value: (plan['id'] as num?)?.toInt(),
-                  child: Text(
-                    plan['name']?.toString() ?? 'Plan',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ],
-            onChanged: disabled
-                ? null
-                : (value) {
-                    setState(() => _selectedMemberPlanId = value);
-                    _load(reset: true);
-                  },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Future<void> _showAssignMemberToTrainerSheet(
-    Map<String, dynamic> item,
-  ) async {
-    final trainerId = (item['id'] as num?)?.toInt();
-    if (trainerId == null) {
-      return;
-    }
-
-    List<Map<String, dynamic>> members = const [];
-    final selectedMemberIds = <int>{};
-    var busy = false;
-    String? loadError;
-
-    try {
-      final trainer = await widget.repository.fetchTrainerDetail(trainerId);
-      final assignedMembers =
-          (trainer['assignedMembers'] as List<dynamic>? ??
-                  trainer['assigned_members'] as List<dynamic>? ??
-                  const [])
-              .map((entry) => _recordMap(entry))
-              .toList();
-      selectedMemberIds.addAll(
-        assignedMembers
-            .map((member) => (member['id'] as num?)?.toInt())
-            .whereType<int>(),
-      );
-      final response = await widget.repository.fetchCollection(
-        '/gym/members',
-        perPage: 100,
-      );
-      members = response.items;
-    } catch (exception) {
-      loadError = userFacingError(exception);
-    }
-
-    if (!mounted) {
-      return;
-    }
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => Padding(
-          padding: EdgeInsets.only(
-            left: 24,
-            right: 24,
-            top: 24,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Assign members',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 12),
-              if (loadError != null)
-                ErrorState(
-                  message: loadError,
-                  onRetry: () {
-                    Navigator.of(context).pop();
-                    _showAssignMemberToTrainerSheet(item);
-                  },
-                )
-              else if (members.isEmpty)
-                const EmptyState(
-                  title: 'No members available',
-                  message:
-                      'There are no visible members in the current scope to assign.',
-                  icon: Icons.groups_outlined,
-                )
-              else
-                SizedBox(
-                  height: 280,
-                  child: SingleChildScrollView(
-                    child: Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: members.map((member) {
-                        final memberId = (member['id'] as num?)?.toInt();
-                        if (memberId == null) {
-                          return const SizedBox.shrink();
-                        }
-                        final selected = selectedMemberIds.contains(memberId);
-                        final memberProfile = _recordMap(
-                          member['member_profile'],
-                        );
-                        return FilterChip(
-                          selected: selected,
-                          label: Text(
-                            '${member['name'] ?? 'Member'}'
-                            '${memberProfile['fitness_goal'] != null ? ' • ${memberProfile['fitness_goal']}' : ''}',
                           ),
-                          onSelected: (_) {
-                            setModalState(() {
-                              selected
-                                  ? selectedMemberIds.remove(memberId)
-                                  : selectedMemberIds.add(memberId);
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                  ),
+                        ),
+                      )
+                    else
+                      AdminHeaderActionButton(
+                        icon: _hasMemberFilters
+                            ? Icons.filter_alt_rounded
+                            : Icons.tune_rounded,
+                        tooltip: _hasMemberFilters
+                            ? 'Member filters applied'
+                            : 'Member filters',
+                        onTap: () {
+                          FocusScope.of(context).unfocus();
+                          _openMemberFilters();
+                        },
+                      ),
+                  ],
                 ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: busy
-                          ? null
-                          : () => Navigator.of(context).pop(),
-                      child: const Text('Cancel'),
+                const SizedBox(height: 12),
+                AtlasPillTabBar(
+                  surface: AppColors.surfaceOverlay,
+                  borderColor: AppColors.stroke,
+                  expand: true,
+                  children: [
+                    _memberTab('All', Icons.groups_outlined, null),
+                    _memberTab(
+                      'Active',
+                      Icons.check_circle_outline_rounded,
+                      'members_active',
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: GradientButton(
-                      label: 'Assign members',
-                      loading: busy,
-                      onPressed: () async {
-                        final navigator = Navigator.of(context);
-                        final messenger = ScaffoldMessenger.of(context);
-                        if (selectedMemberIds.isEmpty) {
-                          messenger.showSnackBar(
-                            const SnackBar(
-                              content: Text('Select at least one member.'),
-                            ),
-                          );
-                          return;
-                        }
-
-                        setModalState(() => busy = true);
-                        try {
-                          await widget.repository.assignTrainerMembers(
-                            trainerId,
-                            selectedMemberIds.toList(),
-                          );
-                          if (!mounted) {
-                            return;
-                          }
-                          navigator.pop();
-                          await _load(reset: true);
-                          messenger.showSnackBar(
-                            const SnackBar(
-                              content: Text('Members assigned to trainer.'),
-                            ),
-                          );
-                        } catch (exception) {
-                          if (mounted) {
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(userFacingError(exception)),
-                              ),
-                            );
-                            setModalState(() => busy = false);
-                          }
+                    _memberTab(
+                      'Expired',
+                      Icons.event_busy_outlined,
+                      'members_expired',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    if (_canManageMembers)
+                      Expanded(
+                        child: GradientButton(
+                          label: 'Add member',
+                          expanded: true,
+                          icon: Icons.person_add_alt_1_rounded,
+                          onPressed: () =>
+                              widget.onOpenForm(widget.destination.formType),
+                        ),
+                      ),
+                    if (_canManageMembers) const SizedBox(width: 8),
+                    PopupMenuButton<bool>(
+                      tooltip: 'Member CSV actions',
+                      icon: const Icon(Icons.more_horiz_rounded),
+                      enabled: !_exportMembersBusy,
+                      onSelected: (import) {
+                        if (import) {
+                          _importMembersCsv();
+                        } else {
+                          _exportMembersCsv();
                         }
                       },
+                      itemBuilder: (_) => [
+                        if (_canManageMembers)
+                          const PopupMenuItem(
+                            value: true,
+                            child: Text('Import CSV'),
+                          ),
+                        const PopupMenuItem(
+                          value: false,
+                          child: Text('Export CSV'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Text('Member roster', style: theme.titleLarge),
+                    ),
+                    if (count != null) ...[
+                      const SizedBox(width: 12),
+                      Flexible(
+                        child: Text(
+                          '$count ${count == 1 ? 'member' : 'members'}',
+                          textAlign: TextAlign.end,
+                          style: theme.bodySmall,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (selectedFollowUp != null) ...[
+                  const SizedBox(height: 4),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: StatusBadge(
+                      label: selectedFollowUp.label,
+                      color: AppColors.textSecondary,
                     ),
                   ),
                 ],
-              ),
-            ],
+                const SizedBox(height: 8),
+              ],
+            ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showTrainerPerformanceSheet(Map<String, dynamic> item) async {
-    final trainerId = (item['id'] as num?)?.toInt();
-    if (trainerId == null) {
-      return;
-    }
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => FutureBuilder<Map<String, dynamic>>(
-        future: widget.repository.fetchTrainerDetailWithMeta(trainerId),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return const SizedBox(
-              height: 360,
-              child: LoadingState(label: 'Loading trainer detail...'),
-            );
-          }
-          if (snapshot.hasError) {
-            return SizedBox(
-              height: 360,
-              child: ErrorState(
-                message: userFacingError(snapshot.error!),
-                onRetry: () {
-                  Navigator.of(context).pop();
-                  _showTrainerPerformanceSheet(item);
-                },
+          if (_state.loading && _state.items.isEmpty)
+            const SliverToBoxAdapter(
+              child: LoadingState(label: 'Loading members…'),
+            )
+          else if (_state.loading)
+            const SliverToBoxAdapter(child: LinearProgressIndicator()),
+          if (_state.error case final error?)
+            SliverToBoxAdapter(
+              child: _isPermissionError(error)
+                  ? const EmptyState(
+                      title: 'Permission denied',
+                      message:
+                          'Your role does not have access to this member roster.',
+                      icon: Icons.lock_outline_rounded,
+                    )
+                  : ErrorState(
+                      message: error,
+                      onRetry: () => _load(reset: _state.items.isEmpty),
+                    ),
+            )
+          else if (_state.items.isEmpty && !_state.loading)
+            SliverToBoxAdapter(
+              child: EmptyState(
+                title: filtered ? 'No matching members' : 'No members yet',
+                message: filtered
+                    ? 'Try another search or adjust the filters.'
+                    : 'New members will appear here.',
+                icon: Icons.groups_outlined,
               ),
-            );
-          }
-
-          return _GymTrainerDetailSheet(
-            trainer: snapshot.data ?? item,
-            onEdit: _canManageTrainers
-                ? () async {
-                    Navigator.of(context).pop();
-                    await widget.onOpenForm(
-                      _AdminFormType.trainer,
-                      prefill: snapshot.data ?? item,
-                    );
-                  }
-                : null,
-            onAssignMembers: _canManageTrainers
-                ? () {
-                    Navigator.of(context).pop();
-                    _showAssignMemberToTrainerSheet(item);
-                  }
-                : null,
-            onActivateOrDeactivate: _canManageTrainers
-                ? () {
-                    Navigator.of(context).pop();
-                    _deactivateTrainer(snapshot.data ?? item);
-                  }
-                : null,
-            onDelete: _canManageTrainers
-                ? () {
-                    Navigator.of(context).pop();
-                    _deleteTrainer(snapshot.data ?? item);
-                  }
-                : null,
-          );
-        },
-      ),
-    );
-  }
-
-  Future<void> _deleteTrainer(Map<String, dynamic> item) async {
-    final trainerId = (item['id'] as num?)?.toInt();
-    if (trainerId == null) {
-      return;
-    }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => ConfirmationDialog(
-        title: 'Delete Trainer',
-        message:
-            'Remove ${item['name'] ?? 'this trainer'} from the gym coaching roster? Active assignments will be cleared.',
-        confirmLabel: 'Delete',
-      ),
-    );
-    if (confirmed != true || !mounted) {
-      return;
-    }
-    try {
-      await widget.repository.deleteTrainer(trainerId);
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('${item['name'] ?? 'Trainer'} removed successfully.'),
-        ),
-      );
-      await _load(reset: true);
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
-    }
-  }
-
-  Future<void> _deactivateTrainer(Map<String, dynamic> item) async {
-    final trainerId = (item['id'] as num?)?.toInt();
-    if (trainerId == null) {
-      return;
-    }
-
-    final profile = _recordMap(
-      item['trainer_profile'] ?? item['managed_trainer_profile'],
-    );
-    final isActive = item['is_active'] == true || profile['is_active'] == true;
-    final actionLabel = isActive ? 'Release' : 'Activate';
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => ConfirmationDialog(
-        title: '$actionLabel Trainer',
-        message: isActive
-            ? 'Release ${item['name'] ?? 'this trainer'} from this gym? This clears their active member assignments and moves their account to independent access.'
-            : 'Activate ${item['name'] ?? 'this trainer'}?',
-        confirmLabel: actionLabel,
-      ),
-    );
-
-    if (confirmed != true) {
-      return;
-    }
-
-    if (!mounted) {
-      return;
-    }
-
-    try {
-      final messenger = ScaffoldMessenger.of(context);
-      if (isActive) {
-        await widget.repository.deactivateTrainer(trainerId);
-      } else {
-        await widget.repository.activateTrainer(trainerId);
-      }
-      if (!mounted) {
-        return;
-      }
-      await _load(reset: true);
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            '${item['name'] ?? 'Trainer'} ${isActive ? 'released' : 'activated'} successfully.',
+            ),
+          SliverList.builder(
+            itemCount: _state.items.length,
+            itemBuilder: (context, index) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _buildCollectionRecord(_state.items[index], index),
+            ),
           ),
-        ),
-      );
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
-    }
+          if (_state.hasMore && !_state.loading && _state.error == null)
+            SliverToBoxAdapter(
+              child: Center(
+                child: OutlinedButton(
+                  onPressed: _load,
+                  child: const Text('Load more members'),
+                ),
+              ),
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 20)),
+        ],
+      ),
+    );
   }
 
   Future<void> _toggleMembershipPlanStatus(Map<String, dynamic> item) async {
@@ -3704,6 +5033,9 @@ class __CollectionSectionState extends State<_CollectionSection> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.destination.title == 'Members') {
+      return SafeArea(top: false, child: _buildMemberWorkspace(context));
+    }
     return Column(
       children: [
         PremiumCard(
@@ -3781,25 +5113,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
                         label: 'New',
                       ),
                     ),
-                  if (widget.destination.title == 'Members') ...[
-                    if (_canManageMembers)
-                      OutlinedButton.icon(
-                        onPressed: _state.loading ? null : _importMembersCsv,
-                        icon: const Icon(Icons.upload_file_rounded),
-                        label: const Text('Import CSV'),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: _exportMembersBusy ? null : _exportMembersCsv,
-                      icon: _exportMembersBusy
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.download_rounded),
-                      label: const Text('Export CSV'),
-                    ),
-                  ],
                   if (widget.destination.title == 'Scheduled Reminders')
                     SizedBox(
                       width: 190,
@@ -3835,10 +5148,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
                     }).toList(),
                   ),
                 ),
-              ],
-              if (widget.destination.title == 'Members') ...[
-                const SizedBox(height: 12),
-                _buildMemberFilters(context),
               ],
             ],
           ),
@@ -3882,253 +5191,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
                           );
                         }
 
-                        final item = _state.items[index];
-                        final title =
-                            item['name']?.toString() ??
-                            item['title']?.toString() ??
-                            item['id']?.toString() ??
-                            'Untitled';
-                        final subtitle =
-                            item['email']?.toString() ??
-                            item['status']?.toString() ??
-                            item['description']?.toString() ??
-                            item['approval_status']?.toString() ??
-                            '';
-
-                        final isMembershipItem =
-                            widget.destination.title == 'Memberships' ||
-                            widget.destination.title == 'Dues' ||
-                            widget.destination.title == 'Custom Fees';
-
-                        return RevealOnBuild(
-                          delay: Duration(milliseconds: 40 * (index % 8)),
-                          child: _CollectionRecordCard(
-                            appUser: widget.appUser,
-                            activeGymId: widget.repository.activeGymId,
-                            destinationTitle: widget.destination.title,
-                            item: item,
-                            title: title,
-                            subtitle: subtitle,
-                            onOpenMemberDetail: () =>
-                                widget.onOpenMemberDetail(item),
-                            onCollectPayment: () => widget.onOpenForm(
-                              _AdminFormType.payment,
-                              prefill: isMembershipItem
-                                  ? {
-                                      'member_id':
-                                          (item['member_id'] as num?)
-                                              ?.toInt() ??
-                                          (_recordMap(item['member'])['id']
-                                                  as num?)
-                                              ?.toInt(),
-                                      'member_membership_id':
-                                          (item['id'] as num?)?.toInt(),
-                                    }
-                                  : {
-                                      'member_id':
-                                          (item['id'] as num?)?.toInt(),
-                                      'member_membership_id':
-                                          (item['current_membership_id']
-                                                  as num?)
-                                              ?.toInt() ??
-                                          (_recordMap(
-                                                    item['member_profile'],
-                                                  )['current_membership_id']
-                                                  as num?)
-                                              ?.toInt(),
-                                    },
-                            ),
-                            onSetCustomFee: () => widget.onOpenForm(
-                              _AdminFormType.customFee,
-                              prefill: isMembershipItem
-                                  ? {
-                                      'member_id':
-                                          (item['member_id'] as num?)
-                                              ?.toInt() ??
-                                          (_recordMap(item['member'])['id']
-                                                  as num?)
-                                              ?.toInt(),
-                                      'member_membership_id':
-                                          (item['id'] as num?)?.toInt(),
-                                    }
-                                  : {
-                                      'member_id':
-                                          (item['id'] as num?)?.toInt(),
-                                      'member_membership_id':
-                                          (item['current_membership_id']
-                                                  as num?)
-                                              ?.toInt() ??
-                                          (_recordMap(
-                                                    item['member_profile'],
-                                                  )['current_membership_id']
-                                                  as num?)
-                                              ?.toInt(),
-                                    },
-                            ),
-                            onMarkAttendance: () {
-                              final memberProfile = _recordMap(
-                                item['member_profile'],
-                              );
-                              widget.onOpenForm(
-                                _AdminFormType.manualAttendance,
-                                prefill: {
-                                  'gym_id':
-                                      (memberProfile['gym_id'] as num?)
-                                          ?.toInt() ??
-                                      (item['gym_id'] as num?)?.toInt() ??
-                                      widget.repository.activeGymId,
-                                  'branch_id':
-                                      (memberProfile['branch_id'] as num?)
-                                          ?.toInt() ??
-                                      (item['branch_id'] as num?)?.toInt() ??
-                                      widget.repository.activeBranchId ??
-                                      _selectedMemberBranchId,
-                                  'member_id': (item['id'] as num?)?.toInt(),
-                                  'checked_in_at': DateTime.now()
-                                      .toIso8601String(),
-                                  'notes': 'Front-desk manual check-in',
-                                },
-                              );
-                            },
-                            onAssignTrainer: () =>
-                                _showAssignTrainerSheet(item),
-                            onRenewMembership: () => widget.onOpenForm(
-                              _AdminFormType.membershipAssign,
-                              prefill: {
-                                'member_id': (item['id'] as num?)?.toInt(),
-                              },
-                            ),
-                            onSendReminder: () {
-                              final memberProfile = _recordMap(
-                                item['member_profile'],
-                              );
-                              widget.onOpenForm(
-                                _AdminFormType.announcement,
-                                prefill: {
-                                  'audience_type': 'selected_members',
-                                  'gym_id':
-                                      (memberProfile['gym_id'] as num?)
-                                          ?.toInt() ??
-                                      (item['gym_id'] as num?)?.toInt() ??
-                                      widget.repository.activeGymId,
-                                  'branch_id':
-                                      (memberProfile['branch_id'] as num?)
-                                          ?.toInt() ??
-                                      (item['branch_id'] as num?)?.toInt() ??
-                                      widget.repository.activeBranchId,
-                                  'member_ids':
-                                      ((item['id'] as num?)?.toInt() ?? 0)
-                                          .toString(),
-                                  'title': 'Friendly reminder',
-                                },
-                              );
-                            },
-                            onAssignMembers: () =>
-                                _showAssignMemberToTrainerSheet(item),
-                            onViewTrainerPerformance: () =>
-                                _showTrainerPerformanceSheet(item),
-                            onDeactivateTrainer: () => _deactivateTrainer(item),
-                            onDeleteTrainer: () => _deleteTrainer(item),
-                            onPlatformApprove: () =>
-                                _updatePlatformGym(item, 'approve'),
-                            onPlatformReject: () =>
-                                _updatePlatformGym(item, 'reject'),
-                            onPlatformVerify: () =>
-                                _updatePlatformGym(item, 'verify'),
-                            onPlatformFeature: () =>
-                                _updatePlatformGym(item, 'feature'),
-                            onPlatformPromote: () =>
-                                _updatePlatformGym(item, 'promote'),
-                            onPlatformDeactivate: () => _updatePlatformGym(
-                              item,
-                              item['is_active'] == true
-                                  ? 'deactivate'
-                                  : 'activate',
-                            ),
-                            onPlatformViewDetails: () =>
-                                _showPlatformGymDetail(item),
-                            onPlatformUserViewDetails: () =>
-                                _showPlatformUserDetail(item),
-                            onPlatformUserToggle: () =>
-                                _updatePlatformUser(item),
-                            onPlatformGymOwnerViewDetails: () =>
-                                _showPlatformGymOwnerDetail(item),
-                            onPlatformGymOwnerToggle: () =>
-                                _updatePlatformGymOwner(item),
-                            onPlatformFacilityViewDetails: () =>
-                                _showPlatformFacilityDetail(item),
-                            onPlatformFacilityToggle: () =>
-                                _togglePlatformFacilityStatus(item),
-                            onPlatformFacilityDelete: () =>
-                                _deletePlatformFacility(item),
-                            onPlatformFacilityEdit: () => widget.onOpenForm(
-                              _AdminFormType.platformFacility,
-                              prefill: item,
-                            ),
-                            onStaffViewDetails: () => _showStaffDetail(item),
-                            onStaffToggle: _canManageStaff
-                                ? () => _toggleStaffStatus(item)
-                                : null,
-                            onStaffDelete: _canManageStaff
-                                ? () => _deleteStaff(item)
-                                : null,
-                            onStaffEdit: _canManageStaff
-                                ? () => widget.onOpenForm(
-                                    _AdminFormType.staff,
-                                    prefill: item,
-                                  )
-                                : null,
-                            onBranchViewDetails: () => _showBranchDetail(item),
-                            onBranchToggle: _canManageBranches
-                                ? () => _toggleBranchStatus(item)
-                                : null,
-                            onBranchDelete: _canManageBranches
-                                ? () => _deleteBranch(item)
-                                : null,
-                            onBranchEdit: _canManageBranches
-                                ? () => widget.onOpenForm(
-                                    _AdminFormType.branch,
-                                    prefill: item,
-                                  )
-                                : null,
-                            onMembershipPlanViewDetails: () =>
-                                _showMembershipPlanDetail(item),
-                            onMembershipPlanToggle: _canManagePlans
-                                ? () => _toggleMembershipPlanStatus(item)
-                                : null,
-                            onMembershipViewDetails: () =>
-                                _showMembershipDetail(item),
-                            onTap: widget.destination.title == 'Members'
-                                ? () => widget.onOpenMemberDetail(item)
-                                : widget.destination.title == 'Custom Fees'
-                                ? () => widget.onOpenForm(
-                                    _AdminFormType.customFee,
-                                    prefill: {
-                                      'member_id': (item['member_id'] as num?)
-                                          ?.toInt(),
-                                      'member_membership_id':
-                                          (item['id'] as num?)?.toInt(),
-                                    },
-                                  )
-                                : widget.destination.title == 'Membership Plans'
-                                ? () => _showMembershipPlanDetail(item)
-                                : widget.destination.title == 'Memberships'
-                                ? () => _showMembershipDetail(item)
-                                : widget.destination.title == 'Gyms'
-                                ? () => _showPlatformGymDetail(item)
-                                : widget.destination.title == 'Users'
-                                ? () => _showPlatformUserDetail(item)
-                                : widget.destination.title == 'Gym Owners'
-                                ? () => _showPlatformGymOwnerDetail(item)
-                                : widget.destination.title == 'Facilities'
-                                ? () => _showPlatformFacilityDetail(item)
-                                : widget.destination.title == 'Staff'
-                                ? () => _showStaffDetail(item)
-                                : widget.destination.title == 'Branches'
-                                ? () => _showBranchDetail(item)
-                                : null,
-                          ),
-                        );
+                        return _buildCollectionRecord(_state.items[index], index);
                       },
                     ),
                   ),
@@ -4138,12 +5201,209 @@ class __CollectionSectionState extends State<_CollectionSection> {
     );
   }
 
+  Widget _buildCollectionRecord(Map<String, dynamic> item, int index) {
+    final title =
+        item['name']?.toString() ??
+        item['title']?.toString() ??
+        item['id']?.toString() ??
+        'Untitled';
+    final subtitle =
+        item['email']?.toString() ??
+        item['status']?.toString() ??
+        item['description']?.toString() ??
+        item['approval_status']?.toString() ??
+        '';
+
+    final isMembershipItem =
+        widget.destination.title == 'Memberships' ||
+        widget.destination.title == 'Dues' ||
+        widget.destination.title == 'Custom Fees';
+
+    final profile = _recordMap(item['member_profile']);
+    String? optionName(List<Map<String, dynamic>> options, Object? rawId) {
+      final id = attendanceRecordId(rawId);
+      if (id == null) return null;
+      return options
+          .where((item) => attendanceRecordId(item['id']) == id)
+          .firstOrNull?['name']
+          ?.toString();
+    }
+
+    return RevealOnBuild(
+      delay: Duration(milliseconds: 40 * (index % 8)),
+      child: _CollectionRecordCard(
+        appUser: widget.appUser,
+        activeGymId: widget.repository.activeGymId,
+        destinationTitle: widget.destination.title,
+        item: item,
+        title: title,
+        subtitle: subtitle,
+        memberBranchName: optionName(_memberBranches, profile['branch_id']),
+        memberTrainerName: optionName(
+          _memberTrainers,
+          profile['assigned_trainer_user_id'],
+        ),
+        onOpenMemberDetail: () => widget.onOpenMemberDetail(item),
+        onCollectPayment: () => widget.onOpenForm(
+          _AdminFormType.payment,
+          prefill: isMembershipItem
+              ? {
+                  'member_id':
+                      (item['member_id'] as num?)?.toInt() ??
+                      (_recordMap(item['member'])['id'] as num?)?.toInt(),
+                  'member_membership_id': (item['id'] as num?)?.toInt(),
+                }
+              : {
+                  'member_id': (item['id'] as num?)?.toInt(),
+                  'member_membership_id':
+                      (item['current_membership_id'] as num?)?.toInt() ??
+                      (_recordMap(
+                                item['member_profile'],
+                              )['current_membership_id']
+                              as num?)
+                          ?.toInt(),
+                },
+        ),
+        onSetCustomFee: () => widget.onOpenForm(
+          _AdminFormType.customFee,
+          prefill: isMembershipItem
+              ? {
+                  'member_id':
+                      (item['member_id'] as num?)?.toInt() ??
+                      (_recordMap(item['member'])['id'] as num?)?.toInt(),
+                  'member_membership_id': (item['id'] as num?)?.toInt(),
+                }
+              : {
+                  'member_id': (item['id'] as num?)?.toInt(),
+                  'member_membership_id':
+                      (item['current_membership_id'] as num?)?.toInt() ??
+                      (_recordMap(
+                                item['member_profile'],
+                              )['current_membership_id']
+                              as num?)
+                          ?.toInt(),
+                },
+        ),
+        onMarkAttendance: () {
+          final memberProfile = _recordMap(item['member_profile']);
+          widget.onOpenForm(
+            _AdminFormType.manualAttendance,
+            prefill: {
+              'gym_id':
+                  (memberProfile['gym_id'] as num?)?.toInt() ??
+                  (item['gym_id'] as num?)?.toInt() ??
+                  widget.repository.activeGymId,
+              'branch_id':
+                  (memberProfile['branch_id'] as num?)?.toInt() ??
+                  (item['branch_id'] as num?)?.toInt() ??
+                  widget.repository.activeBranchId ??
+                  _selectedMemberBranchId,
+              'member_id': (item['id'] as num?)?.toInt(),
+              'notes': 'Front-desk manual check-in',
+            },
+          );
+        },
+        onAssignTrainer: () => _showAssignTrainerSheet(item),
+        onRenewMembership: () => widget.onOpenForm(
+          _AdminFormType.membershipAssign,
+          prefill: {'member_id': (item['id'] as num?)?.toInt()},
+        ),
+        onSendReminder: () {
+          final memberProfile = _recordMap(item['member_profile']);
+          widget.onOpenForm(
+            _AdminFormType.announcement,
+            prefill: {
+              'audience_type': 'selected_members',
+              'gym_id':
+                  (memberProfile['gym_id'] as num?)?.toInt() ??
+                  (item['gym_id'] as num?)?.toInt() ??
+                  widget.repository.activeGymId,
+              'branch_id':
+                  (memberProfile['branch_id'] as num?)?.toInt() ??
+                  (item['branch_id'] as num?)?.toInt() ??
+                  widget.repository.activeBranchId,
+              'member_ids': ((item['id'] as num?)?.toInt() ?? 0).toString(),
+              'title': 'Friendly reminder',
+            },
+          );
+        },
+        onPlatformApprove: () => _updatePlatformGym(item, 'approve'),
+        onPlatformReject: () => _updatePlatformGym(item, 'reject'),
+        onPlatformVerify: () => _updatePlatformGym(item, 'verify'),
+        onPlatformFeature: () => _updatePlatformGym(item, 'feature'),
+        onPlatformPromote: () => _updatePlatformGym(item, 'promote'),
+        onPlatformDeactivate: () => _updatePlatformGym(
+          item,
+          item['is_active'] == true ? 'deactivate' : 'activate',
+        ),
+        onPlatformViewDetails: () => _showPlatformGymDetail(item),
+        onPlatformUserViewDetails: () => _showPlatformUserDetail(item),
+        onPlatformUserToggle: () => _updatePlatformUser(item),
+        onPlatformGymOwnerViewDetails: () => _showPlatformGymOwnerDetail(item),
+        onPlatformGymOwnerToggle: () => _updatePlatformGymOwner(item),
+        onPlatformFacilityViewDetails: () => _showPlatformFacilityDetail(item),
+        onPlatformFacilityToggle: () => _togglePlatformFacilityStatus(item),
+        onPlatformFacilityDelete: () => _deletePlatformFacility(item),
+        onPlatformFacilityEdit: () =>
+            widget.onOpenForm(_AdminFormType.platformFacility, prefill: item),
+        onStaffViewDetails: () => _showStaffDetail(item),
+        onStaffToggle: _canManageStaff ? () => _toggleStaffStatus(item) : null,
+        onStaffDelete: _canManageStaff ? () => _deleteStaff(item) : null,
+        onStaffEdit: _canManageStaff
+            ? () => widget.onOpenForm(_AdminFormType.staff, prefill: item)
+            : null,
+        onBranchViewDetails: () => _showBranchDetail(item),
+        onBranchToggle: _canManageBranches
+            ? () => _toggleBranchStatus(item)
+            : null,
+        onBranchDelete: _canManageBranches ? () => _deleteBranch(item) : null,
+        onBranchEdit: _canManageBranches
+            ? () => widget.onOpenForm(_AdminFormType.branch, prefill: item)
+            : null,
+        onMembershipPlanViewDetails: () => _showMembershipPlanDetail(item),
+        onMembershipPlanToggle: _canManagePlans
+            ? () => _toggleMembershipPlanStatus(item)
+            : null,
+        onMembershipViewDetails: () => _showMembershipDetail(item),
+        onTap: widget.destination.title == 'Members'
+            ? () => widget.onOpenMemberDetail(item)
+            : widget.destination.title == 'Custom Fees'
+            ? () => widget.onOpenForm(
+                _AdminFormType.customFee,
+                prefill: {
+                  'member_id': (item['member_id'] as num?)?.toInt(),
+                  'member_membership_id': (item['id'] as num?)?.toInt(),
+                },
+              )
+            : widget.destination.title == 'Membership Plans'
+            ? () => _showMembershipPlanDetail(item)
+            : widget.destination.title == 'Memberships'
+            ? () => _showMembershipDetail(item)
+            : widget.destination.title == 'Gyms'
+            ? () => _showPlatformGymDetail(item)
+            : widget.destination.title == 'Users'
+            ? () => _showPlatformUserDetail(item)
+            : widget.destination.title == 'Gym Owners'
+            ? () => _showPlatformGymOwnerDetail(item)
+            : widget.destination.title == 'Facilities'
+            ? () => _showPlatformFacilityDetail(item)
+            : widget.destination.title == 'Staff'
+            ? () => _showStaffDetail(item)
+            : widget.destination.title == 'Branches'
+            ? () => _showBranchDetail(item)
+            : null,
+      ),
+    );
+  }
+
   Map<String, dynamic>? _queryParameters() {
     final params = <String, dynamic>{};
     final search = _searchController.text.trim();
     if (search.isNotEmpty) {
       params['search'] = search;
-      params['member_search'] = search;
+      if (widget.destination.title != 'Members') {
+        params['member_search'] = search;
+      }
     }
 
     if (widget.destination.title == 'Members') {
@@ -4227,12 +5487,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
         break;
       case 'exercises_media_missing':
         params['media'] = 'missing';
-        break;
-      case 'trainers_active':
-        params['status'] = 'active';
-        break;
-      case 'trainers_inactive':
-        params['status'] = 'inactive';
         break;
       case 'gyms_pending':
         params['approval_status'] = 'pending';
@@ -4336,11 +5590,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
           _QuickFilterOption('exercises_inactive', 'Inactive'),
           _QuickFilterOption('exercises_media_ready', 'Preview Ready'),
           _QuickFilterOption('exercises_media_missing', 'Preview Missing'),
-        ];
-      case 'Trainers':
-        return const [
-          _QuickFilterOption('trainers_active', 'Active'),
-          _QuickFilterOption('trainers_inactive', 'Inactive'),
         ];
       case 'Gyms':
         return const [
@@ -4560,6 +5809,7 @@ class _AdminFormSheet extends StatefulWidget {
     required this.userRole,
     required this.prefill,
     required this.parentContext,
+    this.memberWorkflow = false,
   });
 
   final _AdminFormType type;
@@ -4568,6 +5818,7 @@ class _AdminFormSheet extends StatefulWidget {
   final String userRole;
   final Map<String, dynamic> prefill;
   final BuildContext parentContext;
+  final bool memberWorkflow;
 
   @override
   State<_AdminFormSheet> createState() => _AdminFormSheetState();
@@ -4616,6 +5867,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   List<Map<String, dynamic>> _commissionAllocations = const [];
   String _staffUserMode = 'new';
   String _trainerUserMode = 'new';
+  String? _trainerOptionsError;
   String _memberUserMode = 'new';
   bool _eligibleLookupBusy = false;
   String? _eligibleLookupError;
@@ -4754,9 +6006,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     if (widget.type == _AdminFormType.payment) {
       _seedPaymentState();
       _loadPaymentOptions();
-    }
-    if (widget.type == _AdminFormType.manualAttendance) {
-      _loadManualAttendanceOptions();
     }
     if (widget.type == _AdminFormType.announcement) {
       _seedAnnouncementState();
@@ -4919,52 +6168,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     }
   }
 
-  Future<void> _loadManualAttendanceOptions() async {
-    setState(() => _optionsLoading = true);
-    try {
-      final results = await Future.wait([
-        widget.repository.fetchCollection('/gym/branches', perPage: 100),
-        widget.repository.fetchCollection('/gym/members', perPage: 100),
-      ]);
-      if (!mounted) {
-        return;
-      }
-      final branches = results[0].items;
-      final members = results[1].items;
-      if (controllerFor('gym_id').text.trim().isEmpty) {
-        final gymId =
-            widget.repository.activeGymId ??
-            (branches.isNotEmpty
-                ? (branches.first['gym_id'] as num?)?.toInt()
-                : null);
-        if (gymId != null) {
-          controllerFor('gym_id').text = gymId.toString();
-        }
-      }
-      if (controllerFor('branch_id').text.trim().isEmpty) {
-        final branchId =
-            widget.repository.activeBranchId ??
-            (branches.isNotEmpty
-                ? (branches.first['id'] as num?)?.toInt()
-                : null);
-        if (branchId != null) {
-          controllerFor('branch_id').text = branchId.toString();
-        }
-      }
-      setState(() {
-        _gymBranches = branches;
-        _gymMembers = members;
-      });
-    } catch (_) {
-      // Keep manual numeric fallback fields functional if options fail
-    } finally {
-      if (mounted) {
-        setState(() => _optionsLoading = false);
-      }
-    }
-  }
-
   Future<void> _searchEligibleUsers(String targetType) async {
+    if (targetType == 'trainer' && _eligibleLookupBusy) return;
     final query = controllerFor('eligible_lookup_query').text.trim();
     if (query.length < 2) {
       setState(
@@ -4977,13 +6182,20 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     setState(() {
       _eligibleLookupBusy = true;
       _eligibleLookupError = null;
+      if (targetType == 'trainer') {
+        _eligibleUsers = const [];
+        _selectedEligibleUser = null;
+        controllerFor('existing_user_id').clear();
+      }
     });
     try {
       final users = await widget.repository.searchEligibleUsers(
         targetType: targetType,
         query: query,
       );
-      if (!mounted) {
+      if (!mounted ||
+          (targetType == 'trainer' &&
+              controllerFor('eligible_lookup_query').text.trim() != query)) {
         return;
       }
       setState(() {
@@ -5031,6 +6243,20 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   hintText: searchLabel,
                   prefixIcon: const Icon(Icons.person_search_rounded),
                 ),
+                onChanged: targetType == 'trainer'
+                    ? (_) {
+                        if (_selectedEligibleUser == null &&
+                            _eligibleLookupError == null) {
+                          return;
+                        }
+                        setState(() {
+                          _selectedEligibleUser = null;
+                          _eligibleUsers = const [];
+                          _eligibleLookupError = null;
+                          controllerFor('existing_user_id').clear();
+                        });
+                      }
+                    : null,
                 onFieldSubmitted: (_) => _searchEligibleUsers(targetType),
               ),
             ),
@@ -5071,8 +6297,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               final id = candidate['id']?.toString() ?? '';
               final isSelected = selectedIdText == id && id.isNotEmpty;
               final name = candidate['name']?.toString() ?? 'User #$id';
-              final contact =
-                  candidate['email']?.toString().isNotEmpty == true
+              final contact = candidate['email']?.toString().isNotEmpty == true
                   ? candidate['email'].toString()
                   : (candidate['phone']?.toString() ?? '#$id');
               return ChoiceChip(
@@ -5183,7 +6408,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Gym Atlas automatically sends an approval invitation email and in-app invite so this $roleLabel can confirm and activate access.',
+              roleLabel == 'trainer'
+                  ? (_trainerUserMode == 'existing'
+                        ? 'This trainer will receive an approval request in the trainer app.'
+                        : 'This trainer will receive an email and join the roster after accepting.')
+                  : 'Gym Atlas automatically sends an approval invitation email and in-app invite so this $roleLabel can confirm and activate access.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
@@ -5485,7 +6714,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     _trainerUserMode = isEditing
         ? 'new'
         : (widget.prefill['existing_user_id'] != null ? 'existing' : 'new');
-    controllerFor('existing_user_id', widget.prefill['id']?.toString() ?? '');
+    controllerFor(
+      'existing_user_id',
+      widget.prefill['existing_user_id']?.toString() ?? '',
+    );
     controllerFor('name', widget.prefill['name']?.toString() ?? '');
     controllerFor('email', widget.prefill['email']?.toString() ?? '');
     controllerFor('phone', widget.prefill['phone']?.toString() ?? '');
@@ -5493,7 +6725,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       'branch_id',
       (profile['branch_id'] ??
                   assignedBranch['id'] ??
-                  widget.prefill['branch_id'])
+                  widget.prefill['branch_id'] ??
+                  (isEditing ? null : widget.repository.activeBranchId))
               ?.toString() ??
           '',
     );
@@ -5506,17 +6739,17 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           '',
     );
     controllerFor('bio', profile['bio']?.toString() ?? '');
+    final primarySpecialization =
+        profile['primary_specialization']?.toString() ??
+        profile['specialization']?.toString() ??
+        '';
     final specializations =
         (profile['specializations'] as List<dynamic>? ?? const [])
-            .map((entry) => entry.toString())
-            .where((entry) => entry.isNotEmpty)
-            .toList();
-    controllerFor(
-      'specialization',
-      profile['specialization']?.toString() ??
-          profile['primary_specialization']?.toString() ??
-          '',
-    );
+            .map((entry) => entry.toString().trim())
+            .where(
+              (entry) => entry.isNotEmpty && entry != primarySpecialization,
+            );
+    controllerFor('specialization', primarySpecialization);
     controllerFor('specializations', specializations.join(', '));
     controllerFor(
       'experience_years',
@@ -5536,7 +6769,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   }
 
   Future<void> _loadTrainerOptions() async {
-    setState(() => _optionsLoading = true);
+    setState(() {
+      _optionsLoading = true;
+      _trainerOptionsError = null;
+      _submitError = null;
+    });
     try {
       final branches = await widget.repository.fetchCollection(
         '/gym/branches',
@@ -5547,12 +6784,21 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       }
       setState(() {
         _gymBranches = branches.items;
+        if (controllerFor('branch_id').text.isEmpty &&
+            !const ['gym_owner', 'platform_admin'].contains(widget.userRole) &&
+            _gymBranches.length == 1) {
+          controllerFor('branch_id').text = _gymBranches.single['id']
+              .toString();
+        }
       });
     } catch (exception) {
       if (!mounted) {
         return;
       }
-      setState(() => _submitError = userFacingError(exception));
+      setState(() {
+        _trainerOptionsError = userFacingError(exception);
+        _submitError = _trainerOptionsError;
+      });
     } finally {
       if (mounted) {
         setState(() => _optionsLoading = false);
@@ -5960,9 +7206,26 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   }
 
   Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) {
+    if (_busy) return;
+    final form = _formKey.currentState!;
+    if (widget.type == _AdminFormType.trainer) {
+      final invalid = form.validateGranularly();
+      if (invalid.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final field = invalid.first;
+          if (field.mounted) Scrollable.ensureVisible(field.context);
+        });
+        return;
+      }
+      if (_trainerUserMode == 'existing' &&
+          attendanceRecordId(controllerFor('existing_user_id').text) == null) {
+        setState(() => _eligibleLookupError = 'Find and select an existing trainer account.');
+        return;
+      }
+    } else if (!form.validate()) {
       return;
     }
+    FocusScope.of(context).unfocus();
     if (widget.type == _AdminFormType.staff &&
         controllerFor('role', 'gym_staff').text == 'branch_manager' &&
         _selectedBranchIds.isEmpty) {
@@ -6136,16 +7399,27 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           break;
         case _AdminFormType.trainer:
           final trainerId = (widget.prefill['id'] as num?)?.toInt();
-          final specializations = controllerFor('specializations').text
-              .split(',')
-              .map((item) => item.trim())
-              .where((item) => item.isNotEmpty)
-              .toList();
+          final primarySpecialization = controllerFor(
+            'specialization',
+          ).text.trim();
+          final specializations = <String>{
+            if (primarySpecialization.isNotEmpty) primarySpecialization,
+            ...controllerFor('specializations').text
+                .split(',')
+                .map((item) => item.trim())
+                .where((item) => item.isNotEmpty),
+          }.toList();
+          final photo = _trainerUserMode == 'existing'
+              ? null
+              : _pickedProfilePhotoBytes;
+          final branchId = attendanceRecordId(
+            controllerFor('branch_id').text.trim(),
+          );
           final payload = <String, dynamic>{
-            'branch_id': int.tryParse(controllerFor('branch_id').text.trim()),
+            'branch_id': branchId ?? (photo == null ? null : ''),
             'profile_photo_url': controllerFor('profile_photo_url').text.trim(),
             'bio': controllerFor('bio').text.trim(),
-            'specialization': controllerFor('specialization').text.trim(),
+            'specialization': primarySpecialization,
             'specializations': specializations,
             'experience_years':
                 int.tryParse(
@@ -6169,22 +7443,24 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           } else {
             payload['name'] = controllerFor('name').text.trim();
             payload['email'] = controllerFor('email').text.trim();
-            if (controllerFor('phone').text.trim().isNotEmpty) {
+            if (trainerId != null ||
+                controllerFor('phone').text.trim().isNotEmpty) {
               payload['phone'] = controllerFor('phone').text.trim();
             }
           }
           if (trainerId == null) {
             await widget.repository.createTrainer(
               payload,
-              profilePhotoBytes: _pickedProfilePhotoBytes,
+              profilePhotoBytes: photo,
             );
             postPopSnackMessage = 'Trainer invitation sent';
           } else {
             await widget.repository.updateTrainer(
               trainerId,
               payload,
-              profilePhotoBytes: _pickedProfilePhotoBytes,
+              profilePhotoBytes: photo,
             );
+            postPopSnackMessage = 'Trainer updated';
           }
           break;
         case _AdminFormType.member:
@@ -6417,18 +7693,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           });
           break;
         case _AdminFormType.manualAttendance:
-          final checkedInText = controllerFor('checked_in_at').text.trim();
-          await widget.repository.manualAttendance({
-            'gym_id':
-                int.tryParse(controllerFor('gym_id').text) ??
-                widget.repository.activeGymId,
-            'branch_id': int.tryParse(controllerFor('branch_id').text),
-            'member_id': int.tryParse(controllerFor('member_id').text),
-            if (checkedInText.isNotEmpty) 'checked_in_at': checkedInText,
-            'notes': controllerFor('notes').text,
-            'source_device': 'flutter_admin_app',
-          });
-          break;
+          throw StateError('Manual check-in uses its own sheet.');
         case _AdminFormType.announcement:
           final audienceType = controllerFor(
             'audience_type',
@@ -6479,7 +7744,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       if (!mounted) {
         return;
       }
-      await _showSuccessCelebration();
+      if (widget.type != _AdminFormType.trainer && !widget.memberWorkflow) {
+        await _showSuccessCelebration();
+      } else if (widget.memberWorkflow) {
+        postPopSnackMessage ??= 'Changes saved.';
+      }
       if (!mounted) {
         return;
       }
@@ -6633,8 +7902,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     } else if (widget.type == _AdminFormType.customFee) {
       title = 'Pricing updated';
       icon = Icons.tune_rounded;
-    } else if (widget.type == _AdminFormType.attendance ||
-        widget.type == _AdminFormType.manualAttendance) {
+    } else if (widget.type == _AdminFormType.attendance) {
       title = 'Attendance marked';
       icon = Icons.qr_code_scanner_rounded;
     }
@@ -6691,10 +7959,179 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final plan = Map<String, dynamic>.from(
-      _membershipDetail['membership_plan'] as Map? ?? const {},
-    );
-
+    if (widget.type == _AdminFormType.trainer) return _buildTrainerForm(context);
+    final plan = _recordMap(_membershipDetail['membership_plan']);
+    final fields = <Widget>[
+      if (_submitError != null) ...[
+        ErrorState(
+          message: _submitError!,
+          onRetry: widget.type == _AdminFormType.platformGym
+              ? () {
+                  _loadPlatformGymOptions();
+                }
+              : () => setState(() => _submitError = null),
+        ),
+        const SizedBox(height: 16),
+      ],
+      if (widget.type == _AdminFormType.customFee && !_canEditCustomFee) ...[
+        PremiumCard(
+          child: Row(
+            children: [
+              const Icon(Icons.lock_outline_rounded, color: AppColors.warning),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'You can review member custom pricing, but editing is disabled for the current role.',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+      ],
+      if (widget.type == _AdminFormType.customFee ||
+          widget.type == _AdminFormType.membershipAssign ||
+          widget.type == _AdminFormType.payment) ...[
+        _buildAnimatedSummaryCard(context),
+        const SizedBox(height: 16),
+        if (_membershipDetail.isNotEmpty) ...[
+          _MembershipOverviewCard(
+            membershipDetail: _membershipDetail,
+            planName: plan['name']?.toString() ?? 'Membership Plan',
+            loading: _detailLoading,
+          ),
+          const SizedBox(height: 16),
+        ],
+      ],
+      ...(widget.type == _AdminFormType.customFee
+          ? [
+              IgnorePointer(
+                ignoring: !_canEditCustomFee,
+                child: Opacity(
+                  opacity: _canEditCustomFee ? 1 : 0.72,
+                  child: Column(children: _fieldsFor(widget.type)),
+                ),
+              ),
+            ]
+          : (widget.type == _AdminFormType.platformGym
+                ? _platformGymFields(context)
+                : _fieldsFor(widget.type))),
+      if (widget.type == _AdminFormType.customFee &&
+          _customFeeAudits.isNotEmpty) ...[
+        const SizedBox(height: 20),
+        _SectionHeader(
+          title: 'Custom Fee Audit Timeline',
+          subtitle: 'Every pricing change remains visible to operations.',
+        ),
+        const SizedBox(height: 12),
+        _TimelineCard(
+          items: _customFeeAudits.map((item) {
+            final changedBy = Map<String, dynamic>.from(
+              item['changed_by_user'] as Map? ?? const {},
+            );
+            return _TimelineEntry(
+              title: changedBy['name']?.toString() ?? 'Pricing change',
+              subtitle: item['reason']?.toString() ?? 'Reason not provided',
+              valueLabel: 'Changed',
+              value: _formatDateTime(item['changed_at']),
+            );
+          }).toList(),
+        ),
+      ],
+      if ((widget.type == _AdminFormType.customFee ||
+              widget.type == _AdminFormType.payment ||
+              widget.type == _AdminFormType.membershipAssign) &&
+          _membershipActivityTimeline.isNotEmpty) ...[
+        const SizedBox(height: 20),
+        _SectionHeader(
+          title: 'Trust Timeline',
+          subtitle:
+              'See who changed billing, pricing, or payment state and when.',
+        ),
+        const SizedBox(height: 12),
+        _TimelineCard(
+          items: _membershipActivityTimeline.map((item) {
+            return _TimelineEntry(
+              title: item['title']?.toString() ?? 'Audit event',
+              subtitle:
+                  '${item['changed_by'] ?? 'System'} • ${item['reason'] ?? 'No reason provided'}',
+              valueLabel: 'When',
+              value: item['date']?.toString() ?? '--',
+            );
+          }).toList(),
+        ),
+      ],
+      if (widget.type == _AdminFormType.payment &&
+          _paymentHistory.isNotEmpty) ...[
+        const SizedBox(height: 20),
+        _SectionHeader(
+          title: 'Payment History Timeline',
+          subtitle: 'Track every collection against this membership.',
+        ),
+        const SizedBox(height: 12),
+        _TimelineCard(
+          items: _paymentHistory.map((item) {
+            return _TimelineEntry(
+              title:
+                  '${item['payment_mode']?.toString().toUpperCase() ?? 'PAYMENT'} • ${item['status']?.toString().toUpperCase() ?? 'RECORDED'}',
+              subtitle: item['notes']?.toString() ?? 'No receipt notes added.',
+              valueLabel: 'Amount',
+              value: _formatCurrency(item['amount']),
+            );
+          }).toList(),
+        ),
+      ],
+    ];
+    final disabled =
+        _busy ||
+        (widget.type == _AdminFormType.customFee && !_canEditCustomFee);
+    if (widget.memberWorkflow) {
+      final (title, submitLabel, icon) = switch (widget.type) {
+        _AdminFormType.member
+            when attendanceRecordId(widget.prefill['id']) == null =>
+          ('Add member', 'Send invitation', Icons.person_add_alt_1_outlined),
+        _AdminFormType.member => (
+          'Edit member',
+          'Save changes',
+          Icons.check_rounded,
+        ),
+        _AdminFormType.membershipAssign => (
+          'Assign membership',
+          'Assign membership',
+          Icons.card_membership_outlined,
+        ),
+        _AdminFormType.payment => (
+          'Collect payment',
+          'Record payment',
+          Icons.payments_outlined,
+        ),
+        _AdminFormType.customFee => (
+          'Custom fee',
+          'Save custom fee',
+          Icons.tune_rounded,
+        ),
+        _AdminFormType.announcement => (
+          'Send reminder',
+          'Send reminder',
+          Icons.send_outlined,
+        ),
+        _ => (_titleFor(widget.type), 'Save changes', Icons.check_rounded),
+      };
+      return MemberTaskSheet(
+        title: title,
+        busy: _busy,
+        formKey: _formKey,
+        sections: fields,
+        footer: GradientButton(
+          label: _busy ? 'Saving…' : submitLabel,
+          icon: icon,
+          loading: _busy,
+          expanded: true,
+          onPressed: disabled || _optionsLoading ? null : _submit,
+        ),
+      );
+    }
     return FitModalSurface(
       title: _titleFor(widget.type),
       subtitle: 'Complete the required fields and save the admin change.',
@@ -6706,144 +8143,12 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_submitError != null) ...[
-                ErrorState(
-                  message: _submitError!,
-                  onRetry: widget.type == _AdminFormType.platformGym
-                      ? () {
-                          _loadPlatformGymOptions();
-                        }
-                      : () => setState(() => _submitError = null),
-                ),
-                const SizedBox(height: 16),
-              ],
-              if (widget.type == _AdminFormType.customFee &&
-                  !_canEditCustomFee) ...[
-                PremiumCard(
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.lock_outline_rounded,
-                        color: AppColors.warning,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          'You can review member custom pricing, but editing is disabled for the current role.',
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-              ],
-              if (widget.type == _AdminFormType.customFee ||
-                  widget.type == _AdminFormType.membershipAssign ||
-                  widget.type == _AdminFormType.payment) ...[
-                _buildAnimatedSummaryCard(context),
-                const SizedBox(height: 16),
-                if (_membershipDetail.isNotEmpty) ...[
-                  _MembershipOverviewCard(
-                    membershipDetail: _membershipDetail,
-                    planName: plan['name']?.toString() ?? 'Membership Plan',
-                    loading: _detailLoading,
-                  ),
-                  const SizedBox(height: 16),
-                ],
-              ],
-              ...(widget.type == _AdminFormType.customFee
-                  ? [
-                      IgnorePointer(
-                        ignoring: !_canEditCustomFee,
-                        child: Opacity(
-                          opacity: _canEditCustomFee ? 1 : 0.72,
-                          child: Column(children: _fieldsFor(widget.type)),
-                        ),
-                      ),
-                    ]
-                  : (widget.type == _AdminFormType.platformGym
-                        ? _platformGymFields(context)
-                        : _fieldsFor(widget.type))),
-              if (widget.type == _AdminFormType.customFee &&
-                  _customFeeAudits.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                _SectionHeader(
-                  title: 'Custom Fee Audit Timeline',
-                  subtitle:
-                      'Every pricing change remains visible to operations.',
-                ),
-                const SizedBox(height: 12),
-                _TimelineCard(
-                  items: _customFeeAudits.map((item) {
-                    final changedBy = Map<String, dynamic>.from(
-                      item['changed_by_user'] as Map? ?? const {},
-                    );
-                    return _TimelineEntry(
-                      title: changedBy['name']?.toString() ?? 'Pricing change',
-                      subtitle:
-                          item['reason']?.toString() ?? 'Reason not provided',
-                      valueLabel: 'Changed',
-                      value: _formatDateTime(item['changed_at']),
-                    );
-                  }).toList(),
-                ),
-              ],
-              if ((widget.type == _AdminFormType.customFee ||
-                      widget.type == _AdminFormType.payment ||
-                      widget.type == _AdminFormType.membershipAssign) &&
-                  _membershipActivityTimeline.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                _SectionHeader(
-                  title: 'Trust Timeline',
-                  subtitle:
-                      'See who changed billing, pricing, or payment state and when.',
-                ),
-                const SizedBox(height: 12),
-                _TimelineCard(
-                  items: _membershipActivityTimeline.map((item) {
-                    return _TimelineEntry(
-                      title: item['title']?.toString() ?? 'Audit event',
-                      subtitle:
-                          '${item['changed_by'] ?? 'System'} • ${item['reason'] ?? 'No reason provided'}',
-                      valueLabel: 'When',
-                      value: item['date']?.toString() ?? '--',
-                    );
-                  }).toList(),
-                ),
-              ],
-              if (widget.type == _AdminFormType.payment &&
-                  _paymentHistory.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                _SectionHeader(
-                  title: 'Payment History Timeline',
-                  subtitle: 'Track every collection against this membership.',
-                ),
-                const SizedBox(height: 12),
-                _TimelineCard(
-                  items: _paymentHistory.map((item) {
-                    return _TimelineEntry(
-                      title:
-                          '${item['payment_mode']?.toString().toUpperCase() ?? 'PAYMENT'} • ${item['status']?.toString().toUpperCase() ?? 'RECORDED'}',
-                      subtitle:
-                          item['notes']?.toString() ??
-                          'No receipt notes added.',
-                      valueLabel: 'Amount',
-                      value: _formatCurrency(item['amount']),
-                    );
-                  }).toList(),
-                ),
-              ],
+              ...fields,
               const SizedBox(height: 24),
               AppPrimaryButton(
                 label: _busy ? 'Saving...' : 'Save',
                 loading: _busy,
-                onPressed:
-                    _busy ||
-                        (widget.type == _AdminFormType.customFee &&
-                            !_canEditCustomFee)
-                    ? null
-                    : _submit,
+                onPressed: disabled ? null : _submit,
               ),
             ],
           ),
@@ -6873,7 +8178,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       case _AdminFormType.staff:
         return 'Staff Management';
       case _AdminFormType.trainer:
-        return 'Trainer Management';
+        return 'Trainer profile';
       case _AdminFormType.member:
         return 'Member Registration';
       case _AdminFormType.plan:
@@ -8238,159 +9543,19 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           ),
         ];
       case _AdminFormType.trainer:
-        final isEditing = (widget.prefill['id'] as num?) != null;
-        final selectedTrainerBranchVal = controllerFor('branch_id').text.trim();
-        final trainerBranchMatches = _gymBranches.any(
-          (b) => b['id']?.toString() == selectedTrainerBranchVal,
-        );
-        final currentTrainerStatus = const ['active', 'inactive'].contains(
-              controllerFor('status', 'active').text,
-            )
-            ? controllerFor('status', 'active').text
-            : 'active';
-        return [
-          _formSection(
-            context,
-            title: 'Identity',
-            subtitle:
-                'Attach an existing user or create a new trainer account. The backend handles trainer role assignment.',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'new', label: Text('Create User')),
-                    ButtonSegment(
-                      value: 'existing',
-                      label: Text('Existing User'),
-                    ),
-                  ],
-                  selected: {_trainerUserMode},
-                  onSelectionChanged: isEditing
-                      ? null
-                      : (selection) => setState(() {
-                          _trainerUserMode = selection.first;
-                          _eligibleUsers = const [];
-                          _eligibleLookupError = null;
-                        }),
-                ),
-                if (!isEditing) ...[
-                  const SizedBox(height: 12),
-                  _buildInvitationNoticeBanner(context, roleLabel: 'trainer'),
-                ],
-                const SizedBox(height: 16),
-                if (_trainerUserMode == 'existing') ...[
-                  _buildEligibleUserLookupSection(
-                    context,
-                    targetType: 'trainer',
-                  ),
-                ] else ...[
-                  _field('Name', 'name'),
-                  const SizedBox(height: 14),
-                  _field('Email', 'email'),
-                  const SizedBox(height: 14),
-                  _field('Phone', 'phone', required: false),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          _formSection(
-            context,
-            title: 'Trainer Profile',
-            subtitle:
-                'Core trainer profile information used in operations and public/internal profile surfaces.',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                AdminProfilePhotoField(
-                  label: 'trainer photo',
-                  selectedBytes: _pickedProfilePhotoBytes,
-                  existingUrl: controllerFor('profile_photo_url').text,
-                  onPicked: (bytes) =>
-                      setState(() => _pickedProfilePhotoBytes = bytes),
-                ),
-                const SizedBox(height: 14),
-                _responsiveRow(
-                  DropdownButtonFormField<String?>(
-                    initialValue: trainerBranchMatches
-                        ? selectedTrainerBranchVal
-                        : null,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Branch'),
-                    items: _gymBranches
-                        .map(
-                          (branch) => DropdownMenuItem<String?>(
-                            value: branch['id']?.toString(),
-                            child: Text(
-                              branch['name']?.toString() ?? 'Branch',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) =>
-                        controllerFor('branch_id').text = value ?? '',
-                  ),
-                  DropdownButtonFormField<String>(
-                    initialValue: currentTrainerStatus,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Status'),
-                    items: const ['active', 'inactive']
-                        .map(
-                          (status) => DropdownMenuItem<String>(
-                            value: status,
-                            child: Text(_dashboardTitleCase(status)),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) {
-                      if (value != null) {
-                        controllerFor('status').text = value;
-                      }
-                    },
-                  ),
-                ),
-                const SizedBox(height: 14),
-                _field('Photo URL', 'profile_photo_url', required: false),
-                const SizedBox(height: 14),
-                _field('Bio', 'bio', required: false),
-                const SizedBox(height: 14),
-                _field('Specialization', 'specialization', required: false),
-                const SizedBox(height: 14),
-                _field(
-                  'Specializations (comma separated)',
-                  'specializations',
-                  required: false,
-                ),
-                const SizedBox(height: 14),
-                _responsiveRow(
-                  _field(
-                    'Experience years',
-                    'experience_years',
-                    required: false,
-                    initialValue: '0',
-                  ),
-                  _field(
-                    'Certifications (comma separated)',
-                    'certifications',
-                    required: false,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ];
+        return const [];
       case _AdminFormType.member:
+        final editing = attendanceRecordId(widget.prefill['id']) != null;
         final selectedMemberBranchVal = controllerFor('branch_id').text.trim();
         final memberBranchMatches = _gymBranches.any(
           (b) => b['id']?.toString() == selectedMemberBranchVal,
         );
-        final currentMemberStatus = const [
-          'active',
-          'inactive',
-          'expired',
-        ].contains(controllerFor('status', 'active').text)
+        final currentMemberStatus =
+            const [
+              'active',
+              'inactive',
+              'expired',
+            ].contains(controllerFor('status', 'active').text)
             ? controllerFor('status', 'active').text
             : 'active';
         final selectedMemberTrainerVal = controllerFor(
@@ -8402,65 +9567,64 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               (t) => t['id']?.toString() == selectedMemberTrainerVal,
             );
         final rawGender = controllerFor('gender').text.trim();
-        final resolvedGender = const [
-          'male',
-          'female',
-          'non_binary',
-          'prefer_not_to_say',
-        ].contains(rawGender)
+        final resolvedGender =
+            const [
+              'male',
+              'female',
+              'non_binary',
+              'prefer_not_to_say',
+            ].contains(rawGender)
             ? rawGender
             : null;
         final rawExperience = controllerFor(
           'experience_level',
           'beginner',
         ).text.trim();
-        final resolvedExperience = const [
-          'beginner',
-          'intermediate',
-          'advanced',
-        ].contains(rawExperience)
+        final resolvedExperience =
+            const [
+              'beginner',
+              'intermediate',
+              'advanced',
+            ].contains(rawExperience)
             ? rawExperience
             : 'beginner';
         return [
-          PremiumCard(
+          _memberFormPanel(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('Identity', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment<String>(
-                      value: 'new',
-                      label: Text('Create User'),
-                    ),
-                    ButtonSegment<String>(
-                      value: 'existing',
-                      label: Text('Existing User'),
-                    ),
-                  ],
-                  selected: {_memberUserMode},
-                  onSelectionChanged: (widget.prefill['id'] as num?) != null
-                      ? null
-                      : (selection) {
-                          setState(() {
-                            _memberUserMode = selection.first;
-                            _eligibleUsers = const [];
-                            _eligibleLookupError = null;
-                          });
-                        },
-                ),
-                if ((widget.prefill['id'] as num?) == null) ...[
+                if (!editing)
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment<String>(
+                        value: 'new',
+                        label: Text('New account'),
+                      ),
+                      ButtonSegment<String>(
+                        value: 'existing',
+                        label: Text('Existing account'),
+                      ),
+                    ],
+                    selected: {_memberUserMode},
+                    onSelectionChanged: editing
+                        ? null
+                        : (selection) {
+                            setState(() {
+                              _memberUserMode = selection.first;
+                              _eligibleUsers = const [];
+                              _eligibleLookupError = null;
+                            });
+                          },
+                  ),
+                if (!editing) ...[
                   const SizedBox(height: 12),
                   _buildInvitationNoticeBanner(context, roleLabel: 'member'),
                 ],
                 const SizedBox(height: 16),
-                if (_memberUserMode == 'existing' &&
-                    (widget.prefill['id'] as num?) == null)
-                  _buildEligibleUserLookupSection(
-                    context,
-                    targetType: 'member',
-                  )
+                if (_memberUserMode == 'existing' && !editing)
+                  _buildEligibleUserLookupSection(context, targetType: 'member')
                 else ...[
                   _field('Name', 'name'),
                   const SizedBox(height: 14),
@@ -8472,12 +9636,12 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             ),
           ),
           const SizedBox(height: 16),
-          PremiumCard(
+          _memberFormPanel(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Member Profile',
+                  'Membership and profile',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
@@ -8649,89 +9813,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           ),
         ];
       case _AdminFormType.manualAttendance:
-        final selectedBranchVal = controllerFor('branch_id').text.trim();
-        final selectedMemberVal = controllerFor('member_id').text.trim();
-        final branchMatches = _gymBranches.any(
-          (b) => b['id']?.toString() == selectedBranchVal,
-        );
-        final memberMatches = _gymMembers.any(
-          (m) => m['id']?.toString() == selectedMemberVal,
-        );
-        return [
-          _formSection(
-            context,
-            title: 'Manual Check-in',
-            subtitle:
-                'Record a front-desk check-in for a member at the selected branch.',
-            child: Column(
-              children: [
-                if (_gymBranches.isNotEmpty)
-                  DropdownButtonFormField<String>(
-                    initialValue: branchMatches ? selectedBranchVal : null,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Branch'),
-                    items: _gymBranches
-                        .map(
-                          (branch) => DropdownMenuItem<String>(
-                            value: branch['id']?.toString() ?? '',
-                            child: Text(
-                              branch['name']?.toString() ?? 'Branch',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) {
-                      setState(() {
-                        controllerFor('branch_id').text = value ?? '';
-                        final matched = _gymBranches.firstWhere(
-                          (b) => b['id']?.toString() == value,
-                          orElse: () => const {},
-                        );
-                        if (matched['gym_id'] != null) {
-                          controllerFor('gym_id').text =
-                              matched['gym_id'].toString();
-                        }
-                      });
-                    },
-                  )
-                else
-                  _field('Branch id', 'branch_id'),
-                const SizedBox(height: 14),
-                if (_gymMembers.isNotEmpty)
-                  DropdownButtonFormField<String>(
-                    initialValue: memberMatches ? selectedMemberVal : null,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Member'),
-                    items: _gymMembers
-                        .map(
-                          (member) => DropdownMenuItem<String>(
-                            value: member['id']?.toString() ?? '',
-                            child: Text(
-                              '${member['name'] ?? 'Member'} (${member['email'] ?? '#${member['id']}'})',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) => setState(
-                      () => controllerFor('member_id').text = value ?? '',
-                    ),
-                  )
-                else
-                  _field('Member id', 'member_id'),
-                const SizedBox(height: 14),
-                _dateTimeField(
-                  'Check-in time (optional)',
-                  'checked_in_at',
-                  required: false,
-                ),
-                const SizedBox(height: 14),
-                _field('Notes', 'notes', required: false),
-              ],
-            ),
-          ),
-        ];
+        return const [];
       case _AdminFormType.announcement:
         final audienceOptions = widget.userRole == 'platform_admin'
             ? const ['platform_wide', 'gym_wide', 'selected_members']
@@ -9251,24 +10333,317 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     );
   }
 
+  Widget _buildTrainerForm(BuildContext context) {
+    final editing = attendanceRecordId(widget.prefill['id']) != null;
+    final gymWide = const [
+      'gym_owner',
+      'platform_admin',
+    ].contains(widget.userRole);
+    final branchController = controllerFor('branch_id');
+    final statusController = controllerFor('status', 'active');
+    final branchValue =
+        _gymBranches.any(
+          (branch) => branch['id']?.toString() == branchController.text,
+        )
+        ? branchController.text
+        : (gymWide && branchController.text.isEmpty ? '' : null);
+    final theme = Theme.of(context);
+    return PopScope(
+      canPop: !_busy,
+      child: AttendanceSheetFrame(
+        title: editing ? 'Edit trainer' : 'Add trainer',
+        busy: _busy,
+        child: LayoutBuilder(
+          builder: (context, constraints) => Column(
+            children: [
+              Expanded(
+                child: Form(
+                  key: _formKey,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text('Identity', style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 12),
+                        if (!editing) ...[
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(
+                                value: 'new',
+                                label: Text('New account'),
+                              ),
+                              ButtonSegment(
+                                value: 'existing',
+                                label: Text('Existing account'),
+                              ),
+                            ],
+                            selected: {_trainerUserMode},
+                            onSelectionChanged: _busy || _eligibleLookupBusy
+                                ? null
+                                : (selection) => setState(() {
+                                    _trainerUserMode = selection.first;
+                                    _eligibleUsers = const [];
+                                    _selectedEligibleUser = null;
+                                    _eligibleLookupError = null;
+                                    controllerFor('existing_user_id').clear();
+                                  }),
+                          ),
+                          const SizedBox(height: 12),
+                          _buildInvitationNoticeBanner(
+                            context,
+                            roleLabel: 'trainer',
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                        if (_trainerUserMode == 'existing')
+                          _buildEligibleUserLookupSection(
+                            context,
+                            targetType: 'trainer',
+                          )
+                        else ...[
+                          _field('Name', 'name'),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: controllerFor('email'),
+                            keyboardType: TextInputType.emailAddress,
+                            decoration: const InputDecoration(
+                              labelText: 'Email',
+                            ),
+                            validator: (value) =>
+                                RegExp(
+                                  r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
+                                ).hasMatch(value?.trim() ?? '')
+                                ? null
+                                : 'Enter a valid email',
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: controllerFor('phone'),
+                            keyboardType: TextInputType.phone,
+                            decoration: const InputDecoration(
+                              labelText: 'Phone (optional)',
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 20),
+                        const Divider(height: 1, color: AppColors.stroke),
+                        const SizedBox(height: 20),
+                        Text(
+                          'Branch & status',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 12),
+                        if (_optionsLoading)
+                          const LinearProgressIndicator()
+                        else
+                          _responsiveRow(
+                            DropdownButtonFormField<String>(
+                              key: ValueKey(branchValue),
+                              initialValue: branchValue,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Branch',
+                              ),
+                              items: [
+                                if (gymWide)
+                                  const DropdownMenuItem(
+                                    value: '',
+                                    child: Text('All gym branches'),
+                                  ),
+                                for (final branch in _gymBranches)
+                                  if (branch['id'] != null)
+                                    DropdownMenuItem(
+                                      value: branch['id'].toString(),
+                                      child: Text(
+                                        branch['name']?.toString() ?? 'Branch',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                              ],
+                              validator: (value) =>
+                                  value == null ? 'Select a branch' : null,
+                              onChanged: _busy
+                                  ? null
+                                  : (value) =>
+                                        branchController.text = value ?? '',
+                            ),
+                            DropdownButtonFormField<String>(
+                              initialValue: statusController.text == 'inactive'
+                                  ? 'inactive'
+                                  : 'active',
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Status',
+                              ),
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 'active',
+                                  child: Text('Active'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'inactive',
+                                  child: Text('Inactive'),
+                                ),
+                              ],
+                              onChanged: _busy
+                                  ? null
+                                  : (value) => statusController.text =
+                                        value ?? 'active',
+                            ),
+                          ),
+                        const SizedBox(height: 20),
+                        const Divider(height: 1, color: AppColors.stroke),
+                        const SizedBox(height: 20),
+                        Text(
+                          'Coaching profile',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 12),
+                        if (_trainerUserMode != 'existing') ...[
+                          AdminProfilePhotoField(
+                            label: 'trainer photo',
+                            selectedBytes: _pickedProfilePhotoBytes,
+                            existingUrl: controllerFor(
+                              'profile_photo_url',
+                            ).text,
+                            onPicked: (bytes) {
+                              if (mounted) {
+                                setState(() => _pickedProfilePhotoBytes = bytes);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          _field(
+                            'Photo URL',
+                            'profile_photo_url',
+                            required: false,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        _field(
+                          'Primary specialization',
+                          'specialization',
+                          required: false,
+                        ),
+                        const SizedBox(height: 12),
+                        _field(
+                          'Additional specializations (comma separated)',
+                          'specializations',
+                          required: false,
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: controllerFor('experience_years', '0'),
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Experience (years)',
+                          ),
+                          validator: (value) {
+                            if (value == null || value.trim().isEmpty) {
+                              return null;
+                            }
+                            final years = int.tryParse(value.trim());
+                            return years == null || years < 0 || years > 80
+                                ? 'Enter a number from 0 to 80'
+                                : null;
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        _field(
+                          'Certifications (comma separated)',
+                          'certifications',
+                          required: false,
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: controllerFor('bio'),
+                          minLines: 2,
+                          maxLines: 4,
+                          decoration: const InputDecoration(
+                            labelText: 'Bio (optional)',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (constraints.maxHeight >= 140) ...[
+                const Divider(height: 1, color: AppColors.stroke),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_trainerOptionsError != null &&
+                          MediaQuery.viewInsetsOf(context).bottom == 0)
+                        TextButton(
+                          onPressed: _loadTrainerOptions,
+                          child: const Text('Retry loading branches'),
+                        ),
+                      if (_submitError != null &&
+                          MediaQuery.viewInsetsOf(context).bottom == 0) ...[
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            _submitError!,
+                            style: TextStyle(color: theme.colorScheme.error),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      GradientButton(
+                        label: _busy
+                            ? 'Saving…'
+                            : (editing ? 'Save changes' : 'Send invitation'),
+                        icon: editing
+                            ? Icons.check_rounded
+                            : Icons.person_add_alt_1_rounded,
+                        expanded: true,
+                        loading: _busy,
+                        onPressed:
+                            _busy ||
+                                _optionsLoading ||
+                                _trainerOptionsError != null ||
+                                _eligibleLookupBusy
+                            ? null
+                            : _submit,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _memberFormPanel({required Widget child}) => widget.memberWorkflow
+      ? MemberSheetPanel(child: child)
+      : PremiumCard(child: child);
+
   Widget _formSection(
     BuildContext context, {
     required String title,
     required String subtitle,
     required Widget child,
   }) {
-    return PremiumCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 6),
-          Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
-          const SizedBox(height: 16),
-          child,
-        ],
-      ),
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 6),
+        Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 16),
+        child,
+      ],
     );
+    return widget.memberWorkflow
+        ? MemberSheetPanel(child: content)
+        : PremiumCard(child: content);
   }
 
   Widget _multiChipSelector(
@@ -9452,61 +10827,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                 icon: const Icon(Icons.close_rounded, size: 18),
               )
             : const Icon(Icons.schedule_rounded, size: 18),
-      ),
-    );
-  }
-
-  Widget _dateTimeField(
-    String label,
-    String key, {
-    bool required = false,
-    String initialValue = '',
-  }) {
-    final controller = controllerFor(key, initialValue);
-    return TextFormField(
-      controller: controller,
-      readOnly: true,
-      onTap: () async {
-        final now = DateTime.now();
-        final current = DateTime.tryParse(controller.text.trim()) ?? now;
-        final date = await showDatePicker(
-          context: context,
-          initialDate: current,
-          firstDate: DateTime(now.year - 2),
-          lastDate: DateTime(now.year + 2),
-        );
-        if (date == null || !mounted) return;
-        final time = await showTimePicker(
-          context: context,
-          initialTime: TimeOfDay.fromDateTime(current),
-        );
-        if (time == null || !mounted) return;
-        final combined = DateTime(
-          date.year,
-          date.month,
-          date.day,
-          time.hour,
-          time.minute,
-        );
-        setState(() => controller.text = combined.toIso8601String());
-      },
-      validator: required
-          ? (value) {
-              if ((value ?? '').trim().isEmpty) {
-                return '$label is required';
-              }
-              return null;
-            }
-          : null,
-      decoration: InputDecoration(
-        labelText: label,
-        suffixIcon: !required && controller.text.trim().isNotEmpty
-            ? IconButton(
-                tooltip: 'Clear',
-                onPressed: () => setState(() => controller.clear()),
-                icon: const Icon(Icons.close_rounded, size: 18),
-              )
-            : const Icon(Icons.event_available_rounded, size: 18),
       ),
     );
   }
@@ -9912,12 +11232,24 @@ class _DashboardWorkspace extends StatelessWidget {
     required this.onOpenOnboardingStep,
     required this.onOpenSection,
     required this.onOpenForm,
+    this.selectedGym,
+    this.activeBranchLabel,
+    this.onOpenScopeSettings,
+    this.onboardingDismissed = false,
+    this.onDismissOnboarding,
+    this.onOpenOnboardingSheet,
   });
 
   final AppUser appUser;
   final String role;
   final Map<String, dynamic> dashboard;
+  final Map<String, dynamic>? selectedGym;
+  final String? activeBranchLabel;
+  final VoidCallback? onOpenScopeSettings;
   final Set<String> visibleDestinationTitles;
+  final bool onboardingDismissed;
+  final VoidCallback? onDismissOnboarding;
+  final VoidCallback? onOpenOnboardingSheet;
   final Future<void> Function() onRefresh;
   final ValueChanged<String> onOpenOnboardingStep;
   final ValueChanged<String> onOpenSection;
@@ -9952,583 +11284,827 @@ class _DashboardWorkspace extends StatelessWidget {
     final stats = _map(dashboard['stats']);
     final visibility = _map(dashboard['visibility']);
     final charts = _map(dashboard['charts']);
-    final onboardingCompleted = (onboarding['completed'] as bool?) ?? false;
-    final metrics = role == 'platform_admin'
-        ? _platformMetrics(stats)
-        : _gymMetrics(visibility);
+    final onboardingCompleted = (onboarding['completed'] as bool?) ?? true;
+    final hasOnboardingSteps =
+        (onboarding['steps'] as List<dynamic>? ?? const []).isNotEmpty;
+    final snapshot = role == 'platform_admin'
+        ? _buildPlatformSnapshot(stats)
+        : _buildGymOperationalSnapshot(visibility);
     final gymQuickActions = _gymQuickActions();
     final screenWidth = MediaQuery.sizeOf(context).width;
     final compact = screenWidth < 980;
-    final trendWidgets = <Widget>[
-      if (role != 'platform_admin' && _canSeeBilling(visibility))
-        MetricTrendChart(
-          title: 'Collections Trend',
-          subtitle: 'Daily recorded collections over the last 30 days',
-          points: _chartPoints(charts['collections']),
-          accentColor: AppColors.success,
-          unit: 'Rs',
-          emptyMessage:
-              'Collections trend will appear once payments are recorded.',
-        ),
+    final trendSeries = <_AdminTrendSeriesConfig>[
       if (role != 'platform_admin' && _canSeeAttendance(visibility))
-        MetricTrendChart(
-          title: 'Attendance Trend',
-          subtitle: 'Daily member check-ins over the last 30 days',
-          points: _chartPoints(charts['attendance']),
-          accentColor: AppColors.primaryBright,
-          unit: 'visits',
-          emptyMessage:
-              'Attendance trend will appear once check-ins are logged.',
-        ),
+        () {
+          final points = _chartPoints(charts['attendance']);
+          final totalCheckIns = points.fold<int>(
+            0,
+            (sum, point) => sum + point.value.round(),
+          );
+          return _AdminTrendSeriesConfig(
+            id: 'attendance',
+            tabLabel: 'Attendance',
+            tabIcon: Icons.how_to_reg_rounded,
+            chartTitle: 'Attendance Trend',
+            chartSubtitle: 'Daily member check-ins over the last 30 days',
+            summaryBadgeLabel:
+                '$totalCheckIns check-in${totalCheckIns == 1 ? '' : 's'}',
+            summaryBadgeColor: AppColors.primary,
+            accentColor: AppColors.primaryBright,
+            points: points,
+            unit: ' check-ins',
+            emptyMessage:
+                'Attendance trend will appear once check-ins are logged.',
+          );
+        }(),
+      if (role != 'platform_admin' && _canSeeBilling(visibility))
+        () {
+          final points = _chartPoints(charts['collections']);
+          final totalCollected = points.fold<double>(
+            0,
+            (sum, point) => sum + point.value,
+          );
+          return _AdminTrendSeriesConfig(
+            id: 'collections',
+            tabLabel: 'Collections',
+            tabIcon: Icons.payments_rounded,
+            chartTitle: 'Collections Trend',
+            chartSubtitle: 'Daily recorded collections over the last 30 days',
+            summaryBadgeLabel: '${_formatCurrency(totalCollected)} collected',
+            summaryBadgeColor: AppColors.accentPurple,
+            accentColor: AppColors.accentPurple,
+            points: points,
+            unitPrefix: '₹',
+            emptyMessage:
+                'Collections trend will appear once payments are recorded.',
+          );
+        }(),
     ];
     final branchSnapshots = _list(dashboard['branch_snapshots']);
     final panels = _sectionPanels(context);
+    final focusBanner = _buildFocusBanner(visibility, stats);
+    final heroData = _buildHeroData(visibility, stats);
 
-    return RefreshIndicator(
-      onRefresh: onRefresh,
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          RevealOnBuild(
-            child: PremiumCard(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          role == 'platform_admin'
-                              ? 'Platform operations at a glance'
-                              : 'Gym overview',
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 12,
-                          runSpacing: 12,
-                          children: role == 'platform_admin'
-                              ? [
-                                  _MiniHighlight(
-                                    label: 'Approvals',
-                                    value:
-                                        '${stats['pending_gym_approvals'] ?? 0}',
-                                  ),
-                                  _MiniHighlight(
-                                    label: 'Active gyms',
-                                    value: '${stats['active_gyms'] ?? 0}',
-                                  ),
-                                  _MiniHighlight(
-                                    label: 'Trials',
-                                    value:
-                                        '${stats['total_trial_requests'] ?? 0}',
-                                  ),
-                                ]
-                              : [
-                                  if (_canSeeBilling(visibility))
-                                    _MiniHighlight(
-                                      label: 'Monthly collection',
-                                      value: _formatCurrency(
-                                        dashboard['monthly_collection'] ??
-                                            dashboard['revenue'] ??
-                                            0,
-                                      ),
-                                    ),
-                                  if (_canSeeBilling(visibility))
-                                    _MiniHighlight(
-                                      label: 'Overdue',
-                                      value: _formatCurrency(
-                                        dashboard['overdue_dues'] ?? 0,
-                                      ),
-                                    ),
-                                  if (_canSeeAttendance(visibility))
-                                    _MiniHighlight(
-                                      label: 'Attendance',
-                                      value:
-                                          '${dashboard['today_check_ins'] ?? dashboard['today_checkins'] ?? 0} today',
-                                    ),
-                                  if (_canSeeAttendance(visibility) &&
-                                      dashboard['members_in_gym_count'] != null)
-                                    _MiniHighlight(
-                                      label: 'In Gym Now',
-                                      value:
-                                          '${dashboard['members_in_gym_count']}',
-                                    ),
-                                ],
-                        ),
-                      ],
-                    ),
+    return _AdminQuickActionsFabHost(
+      actions: gymQuickActions,
+      child: RefreshIndicator(
+        onRefresh: onRefresh,
+        color: AppColors.primary,
+        backgroundColor: Colors.white,
+        child: _AdminPremiumDashboardBackground(
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(
+              18,
+              8,
+              18,
+              MediaQuery.paddingOf(context).bottom +
+                  (gymQuickActions.isEmpty
+                      ? 24
+                      : _AdminQuickActionsFabHost.bottomClearance),
+            ),
+            children: [
+              RevealOnBuild(
+                child: _AdminPerformanceHeroPanel(
+                  key: const ValueKey('admin-unified-hero'),
+                  identity: _AdminWorkspaceIdentity(
+                    isPlatformAdmin: role == 'platform_admin',
+                    gym: selectedGym,
+                    fallbackGymName: dashboard['gym_name']?.toString(),
+                    roleLabel: _dashboardTitleCase(role),
+                    branchLabel: activeBranchLabel,
+                    onTapScope: onOpenScopeSettings,
                   ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          if (gymQuickActions.isNotEmpty) ...[
-            Text('Quick actions', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 10),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final columns = constraints.maxWidth >= 300 &&
-                    MediaQuery.textScalerOf(context).scale(14) < 19 ? 2 : 1;
-                final width = (constraints.maxWidth - (columns - 1) * 8) / columns;
-                return Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final action in gymQuickActions)
-                      SizedBox(
-                        width: width,
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 48),
-                            alignment: AlignmentDirectional.centerStart,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          ),
-                          onPressed: action.onPressed,
-                          child: Row(
-                            children: [
-                              Icon(action.icon, size: 18),
-                              const SizedBox(width: 7),
-                              Expanded(child: Text(action.label)),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-            const SizedBox(height: 18),
-          ],
-          if (role != 'platform_admin' && !onboardingCompleted) ...[
-            _GymOnboardingCard(
-              onboarding: onboarding,
-              visibleDestinationTitles: visibleDestinationTitles,
-              onOpenStep: onOpenOnboardingStep,
-            ),
-            const SizedBox(height: 18),
-          ],
-          LayoutBuilder(
-            builder: (context, constraints) => GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: constraints.maxWidth > 1200 ? 4 : 2,
-                mainAxisSpacing: 14,
-                crossAxisSpacing: 14,
-                mainAxisExtent: 204,
-              ),
-              itemCount: metrics.length,
-              itemBuilder: (context, index) => RevealOnBuild(
-                delay: Duration(milliseconds: 70 * index),
-                child: DashboardStatCard(
-                  label: metrics[index].label,
-                  value: metrics[index].value,
-                  icon: metrics[index].icon,
+                  badge: heroData.badge,
+                  title: heroData.title,
+                  subtitle: heroData.subtitle,
+                  progress: heroData.progress,
+                  progressLabel: heroData.progressLabel,
+                  chips: heroData.chips,
+                  primaryActionLabel: heroData.primaryLabel,
+                  onPrimaryAction: heroData.onPrimary,
+                  secondaryActionLabel: heroData.secondaryLabel,
+                  onSecondaryAction: heroData.onSecondary,
                 ),
               ),
-            ),
-          ),
-          if (trendWidgets.isNotEmpty) ...[
-            const SizedBox(height: 18),
-            if (compact || trendWidgets.length == 1)
-              Column(
-                children: [
-                  for (var i = 0; i < trendWidgets.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 16),
-                    trendWidgets[i],
-                  ],
-                ],
-              )
-            else
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: trendWidgets[0]),
-                  const SizedBox(width: 18),
-                  Expanded(child: trendWidgets[1]),
-                ],
-              ),
-          ],
-          if (role != 'platform_admin' && branchSnapshots.length > 1) ...[
-            const SizedBox(height: 18),
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Branch Snapshots',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ),
-                      if (visibleDestinationTitles.contains('Branches'))
-                        TextButton(
-                          onPressed: () => onOpenSection('Branches'),
-                          child: const Text('View Branches'),
-                        ),
-                    ],
+              const SizedBox(height: 14),
+              if (role != 'platform_admin' &&
+                  !onboardingCompleted &&
+                  hasOnboardingSteps &&
+                  !onboardingDismissed) ...[
+                RevealOnBuild(
+                  delay: const Duration(milliseconds: 30),
+                  child: _AdminSetupSlimPill(
+                    onboarding: onboarding,
+                    visibleDestinationTitles: visibleDestinationTitles,
+                    onContinueStep: onOpenOnboardingStep,
+                    onOpenChecklist: onOpenOnboardingSheet,
+                    onDismiss: onDismissOnboarding,
                   ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 14,
-                    runSpacing: 14,
-                    children: branchSnapshots.map((snapshot) {
-                      final active = snapshot['is_active'] != false;
-                      final fullWidth = screenWidth < 600;
-                      return SizedBox(
-                        width: fullWidth ? double.infinity : 280,
-                        child: Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceSoft,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(color: AppColors.strokeStrong),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      snapshot['name']?.toString() ?? 'Branch',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
-                                    ),
-                                  ),
-                                  StatusBadge(
-                                    label: active ? 'Active' : 'Inactive',
-                                    color: active
-                                        ? AppColors.success
-                                        : AppColors.warning,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 10,
-                                runSpacing: 8,
-                                children: [
-                                  if (_canSeeMemberData(visibility))
-                                    _InlineBadge(
-                                      label:
-                                          '${snapshot['members_count'] ?? 0} members',
-                                    ),
-                                  if (_canSeeAttendance(visibility))
-                                    _InlineBadge(
-                                      label:
-                                          '${snapshot['today_check_ins'] ?? 0} today',
-                                    ),
-                                  if (_canSeeBilling(visibility))
-                                    _InlineBadge(
-                                      label:
-                                          'Dues ${_formatCurrency(snapshot['pending_dues'] ?? 0)}',
-                                    ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 18),
-          Wrap(spacing: 18, runSpacing: 18, children: _actionCards(context)),
-          const SizedBox(height: 18),
-          if (compact)
-            Column(
-              children: [
-                for (var i = 0; i < panels.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 16),
-                  panels[i],
-                ],
+                ),
+                const SizedBox(height: 14),
               ],
-            )
-          else
-            Wrap(
-              spacing: 18,
-              runSpacing: 18,
-              children: panels,
-            ),
-        ],
+              if (focusBanner != null) ...[
+                RevealOnBuild(
+                  delay: const Duration(milliseconds: 45),
+                  child: _AdminDashboardSection(
+                    eyebrow: 'Focus',
+                    title: 'Your next best move',
+                    child: _AdminDashboardFocusBanner(data: focusBanner),
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (snapshot.hasContent) ...[
+              RevealOnBuild(
+                delay: const Duration(milliseconds: 75),
+                child: _AdminDashboardSection(
+                  eyebrow: 'Pulse',
+                  title: role == 'platform_admin'
+                      ? 'Platform snapshot'
+                      : 'Operational snapshot',
+                  child: _AdminOperationalSnapshotView(
+                    key: const ValueKey('admin-operational-snapshot'),
+                    data: snapshot,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (trendSeries.isNotEmpty) ...[
+              RevealOnBuild(
+                delay: const Duration(milliseconds: 90),
+                child: _AdminDashboardSection(
+                  eyebrow: 'Momentum',
+                  title: '30-day activity & collections',
+                  child: _AdminTabbedTrendCard(
+                    key: const ValueKey('admin-30d-trend-card'),
+                    periodLabel: '30-day total',
+                    series: trendSeries,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (role != 'platform_admin' && branchSnapshots.length > 1) ...[
+              RevealOnBuild(
+                delay: const Duration(milliseconds: 105),
+                child: _AdminDashboardSection(
+                  eyebrow: 'Locations',
+                  title: 'Branch Snapshots',
+                  trailing: visibleDestinationTitles.contains('Branches')
+                      ? TextButton(
+                          onPressed: () => onOpenSection('Branches'),
+                          child: Text(
+                            'View Branches',
+                            style: Theme.of(context).textTheme.labelLarge
+                                ?.copyWith(
+                                  color: AppColors.primary,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                          ),
+                        )
+                      : null,
+                  child: _AdminBranchSnapshotsCard(
+                    snapshots: branchSnapshots,
+                    canSeeMembers: _canSeeMemberData(visibility),
+                    canSeeAttendance: _canSeeAttendance(visibility),
+                    canSeeBilling: _canSeeBilling(visibility),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (panels.isNotEmpty)
+              RevealOnBuild(
+                delay: const Duration(milliseconds: 120),
+                child: _AdminDashboardSection(
+                  eyebrow: 'Queues',
+                  title: role == 'platform_admin'
+                      ? 'Approvals & recent activity'
+                      : 'Follow-ups & alerts',
+                  child: compact
+                      ? Column(
+                          children: [
+                            for (var i = 0; i < panels.length; i++) ...[
+                              if (i > 0) const SizedBox(height: 14),
+                              panels[i],
+                            ],
+                          ],
+                        )
+                        : Wrap(
+                            spacing: 16,
+                            runSpacing: 16,
+                            children: panels,
+                          ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  List<_MetricConfig> _gymMetrics(Map<String, dynamic> visibility) {
-    final metrics = <_MetricConfig>[];
+  _AdminHeroViewData _buildHeroData(
+    Map<String, dynamic> visibility,
+    Map<String, dynamic> stats,
+  ) {
+    if (role == 'platform_admin') {
+      final totalGyms = _toInt(stats['total_gyms']);
+      final activeGyms = _toInt(stats['active_gyms']);
+      final approvals = _toInt(stats['pending_gym_approvals']);
+      final trials = _toInt(stats['total_trial_requests']);
+      final ratio = totalGyms > 0
+          ? (activeGyms / totalGyms).clamp(0.0, 1.0)
+          : (activeGyms > 0 ? 1.0 : 0.0);
+      return _AdminHeroViewData(
+        badge: 'Platform pulse',
+        title: 'Platform operations at a glance',
+        subtitle: approvals > 0
+            ? '$approvals gym submission${approvals == 1 ? '' : 's'} waiting review'
+            : 'All onboarded gyms and public listings aligned',
+        progress: ratio,
+        progressLabel: '${(ratio * 100).round()}%',
+        chips: [
+          _AdminHeroChipData(
+            icon: Icons.approval_rounded,
+            label: '$approvals approvals',
+          ),
+          _AdminHeroChipData(
+            icon: Icons.verified_rounded,
+            label: '$activeGyms active gyms',
+          ),
+          _AdminHeroChipData(
+            icon: Icons.flag_rounded,
+            label: '$trials trials',
+          ),
+        ],
+        primaryLabel: visibleDestinationTitles.contains('Gyms')
+            ? 'Open Gyms'
+            : null,
+        onPrimary: visibleDestinationTitles.contains('Gyms')
+            ? () => onOpenSection('Gyms')
+            : null,
+        secondaryLabel: visibleDestinationTitles.contains('Reports')
+            ? 'View Reports'
+            : null,
+        onSecondary: visibleDestinationTitles.contains('Reports')
+            ? () => onOpenSection('Reports')
+            : null,
+      );
+    }
+
+    final totalMembers = _toInt(dashboard['total_members']);
+    final activeMembers = _toInt(dashboard['active_members']);
+    final expiringSoon = _toInt(
+      dashboard['expiring_soon'] ?? dashboard['expiring_memberships'],
+    );
+    final todayCheckIns = _toInt(
+      dashboard['today_check_ins'] ?? dashboard['today_checkins'],
+    );
+    final overdueDues = _toDouble(dashboard['overdue_dues']);
+    final pendingDues = _toDouble(dashboard['pending_dues']);
+    final ratio = totalMembers > 0
+        ? (activeMembers / totalMembers).clamp(0.0, 1.0)
+        : (activeMembers > 0 ? 1.0 : 0.0);
+
+    final chips = <_AdminHeroChipData>[
+      if (_canSeeAttendance(visibility))
+        _AdminHeroChipData(
+          icon: Icons.qr_code_scanner_rounded,
+          label: '$todayCheckIns today',
+        ),
+      if (_canSeeAttendance(visibility) &&
+          dashboard['members_in_gym_count'] != null)
+        _AdminHeroChipData(
+          icon: Icons.sensor_occupied_rounded,
+          label: '${dashboard['members_in_gym_count']} in gym',
+        ),
+      if (_canSeeBilling(visibility))
+        _AdminHeroChipData(
+          icon: Icons.currency_rupee_rounded,
+          label: _formatCurrency(
+            dashboard['monthly_collection'] ?? dashboard['revenue'] ?? 0,
+          ),
+        ),
+      if (_canSeeMemberData(visibility))
+        _AdminHeroChipData(
+          icon: Icons.verified_user_rounded,
+          label: '$activeMembers active',
+        ),
+    ];
+
+    final subtitle = overdueDues > 0
+        ? '${_formatCurrency(overdueDues)} overdue across open cycles'
+        : expiringSoon > 0
+        ? '$expiringSoon membership${expiringSoon == 1 ? '' : 's'} nearing renewal'
+        : pendingDues > 0
+        ? '${_formatCurrency(pendingDues)} in open member dues'
+        : 'Floor check-ins, memberships, and collections aligned';
+
+    String? primaryLabel;
+    VoidCallback? onPrimary;
+    if (visibleDestinationTitles.contains('Members')) {
+      primaryLabel = 'Open Members';
+      onPrimary = () => onOpenSection('Members');
+    } else if (visibleDestinationTitles.contains('Attendance')) {
+      primaryLabel = 'Open Attendance';
+      onPrimary = () => onOpenSection('Attendance');
+    }
+
+    String? secondaryLabel;
+    VoidCallback? onSecondary;
+    if (visibleDestinationTitles.contains('Memberships')) {
+      secondaryLabel = 'Memberships';
+      onSecondary = () => onOpenSection('Memberships');
+    } else if (visibleDestinationTitles.contains('Attendance') &&
+        primaryLabel != 'Open Attendance') {
+      secondaryLabel = 'Attendance';
+      onSecondary = () => onOpenSection('Attendance');
+    }
+
+    return _AdminHeroViewData(
+      badge: 'Today\'s pulse',
+      title: 'Gym overview',
+      subtitle: subtitle,
+      progress: ratio,
+      progressLabel: '${(ratio * 100).round()}%',
+      chips: chips,
+      primaryLabel: primaryLabel,
+      onPrimary: onPrimary,
+      secondaryLabel: secondaryLabel,
+      onSecondary: onSecondary,
+    );
+  }
+
+  _AdminFocusBannerData? _buildFocusBanner(
+    Map<String, dynamic> visibility,
+    Map<String, dynamic> stats,
+  ) {
+    if (role == 'platform_admin') {
+      final approvals = _toInt(stats['pending_gym_approvals']);
+      if (approvals > 0 && visibleDestinationTitles.contains('Gyms')) {
+        return _AdminFocusBannerData(
+          eyebrow: 'Approval Queue',
+          title: '$approvals gym approval${approvals == 1 ? '' : 's'} waiting',
+          description:
+              'Review submitted gym profiles and activate verified listings.',
+          label: 'Review gyms',
+          icon: Icons.approval_rounded,
+          color: AppColors.primaryBright,
+          onTap: () => onOpenSection('Gyms'),
+        );
+      }
+      if (visibleDestinationTitles.contains('Listings')) {
+        return _AdminFocusBannerData(
+          eyebrow: 'Marketplace',
+          title: 'Keep featured and promoted gyms fresh',
+          description:
+              'Review public visibility, featured badges, and listing metadata.',
+          label: 'Open listings',
+          icon: Icons.workspace_premium_rounded,
+          color: AppColors.accentPurple,
+          onTap: () => onOpenSection('Listings'),
+        );
+      }
+      return null;
+    }
+
+    final pendingDues = _toDouble(dashboard['pending_dues']);
+    final expiringSoon = _toInt(
+      dashboard['expiring_soon'] ?? dashboard['expiring_memberships'],
+    );
+    final pendingTrials = _toInt(
+      dashboard['pending_trial_requests'] ?? dashboard['trial_requests_waiting'],
+    );
+    final pendingCorrections = _toInt(dashboard['pending_corrections_count']);
+
+    if (_canSeeBilling(visibility) &&
+        pendingDues > 0 &&
+        visibleDestinationTitles.contains('Payments')) {
+      return _AdminFocusBannerData(
+        eyebrow: 'Collections Focus',
+        title: '${_formatCurrency(pendingDues)} in open member dues',
+        description:
+            'Follow up on partial and unpaid cycles to keep collections healthy.',
+        label: 'Open billing',
+        icon: Icons.payments_rounded,
+        color: AppColors.primaryBright,
+        onTap: () => onOpenSection('Payments'),
+      );
+    }
+
+    if (_canSeeMemberData(visibility) &&
+        expiringSoon > 0 &&
+        (visibleDestinationTitles.contains('Memberships') ||
+            visibleDestinationTitles.contains('Members'))) {
+      final target = visibleDestinationTitles.contains('Memberships')
+          ? 'Memberships'
+          : 'Members';
+      return _AdminFocusBannerData(
+        eyebrow: 'Renewal Watch',
+        title:
+            '$expiringSoon membership${expiringSoon == 1 ? '' : 's'} expiring this week',
+        description:
+            'Reach out early and renew upcoming expiries without losing PT add-ons.',
+        label: 'Review renewals',
+        icon: Icons.autorenew_rounded,
+        color: AppColors.primary,
+        onTap: () => onOpenSection(target),
+      );
+    }
+
+    if (_canSeeTrials(visibility) &&
+        pendingTrials > 0 &&
+        visibleDestinationTitles.contains('Trial Requests')) {
+      return _AdminFocusBannerData(
+        eyebrow: 'Lead Pipeline',
+        title:
+            '$pendingTrials trial lead${pendingTrials == 1 ? '' : 's'} awaiting contact',
+        description:
+            'Confirm preferred visit slots and convert high-intent visitors.',
+        label: 'Review trials',
+        icon: Icons.flag_rounded,
+        color: AppColors.accentPurple,
+        onTap: () => onOpenSection('Trial Requests'),
+      );
+    }
+
+    if (_canSeeAttendance(visibility) &&
+        pendingCorrections > 0 &&
+        visibleDestinationTitles.contains('Attendance')) {
+      return _AdminFocusBannerData(
+        eyebrow: 'Attendance Review',
+        title:
+            '$pendingCorrections correction request${pendingCorrections == 1 ? '' : 's'} pending',
+        description:
+            'Verify missed punches and keep member check-in streaks accurate.',
+        label: 'Review attendance',
+        icon: Icons.fact_check_rounded,
+        color: AppColors.primaryBright,
+        onTap: () => onOpenSection('Attendance'),
+      );
+    }
+
+    if (visibleDestinationTitles.contains('Attendance')) {
+      return _AdminFocusBannerData(
+        eyebrow: 'Floor Momentum',
+        title: 'Today\'s front-desk operations are ready',
+        description:
+            'Monitor live check-ins, verify active memberships, and support members.',
+        label: 'Open attendance',
+        icon: Icons.bolt_rounded,
+        color: AppColors.primary,
+        onTap: () => onOpenSection('Attendance'),
+      );
+    }
+
+    return null;
+  }
+
+  int _toInt(Object? raw) =>
+      raw is num ? raw.toInt() : int.tryParse('${raw ?? 0}') ?? 0;
+
+  VoidCallback? _openIfVisible(String? sectionTitle) {
+    if (sectionTitle == null ||
+        !visibleDestinationTitles.contains(sectionTitle)) {
+      return null;
+    }
+    return () => onOpenSection(sectionTitle);
+  }
+
+  _AdminOperationalSnapshotData _buildGymOperationalSnapshot(
+    Map<String, dynamic> visibility,
+  ) {
     final canSeeMembers = _canSeeMemberData(visibility);
     final canSeeBilling = _canSeeBilling(visibility);
     final canSeeAttendance = _canSeeAttendance(visibility);
     final canSeeTrainers = _canSeeTrainers(visibility);
     final canSeeTrials = _canSeeTrials(visibility);
 
-    if (canSeeMembers) {
-      metrics.addAll([
-        _MetricConfig(
-          'Total Members',
-          '${dashboard['total_members'] ?? 0}',
-          Icons.groups_rounded,
-        ),
-        _MetricConfig(
-          'Active Members',
-          '${dashboard['active_members'] ?? 0}',
-          Icons.verified_user_rounded,
-        ),
-        _MetricConfig(
-          'Expired Members',
-          '${dashboard['expired_members'] ?? 0}',
-          Icons.person_off_rounded,
-        ),
-        _MetricConfig(
-          'Expiring Soon',
-          '${dashboard['expiring_soon'] ?? dashboard['expiring_memberships'] ?? 0}',
-          Icons.hourglass_top_rounded,
-        ),
-      ]);
-    }
+    final totalMembers = _toInt(dashboard['total_members']);
+    final activeMembers = _toInt(dashboard['active_members']);
+    final expiredMembers = _toInt(dashboard['expired_members']);
+    final expiringSoon = _toInt(
+      dashboard['expiring_soon'] ?? dashboard['expiring_memberships'],
+    );
+    final todayCheckIns = _toInt(
+      dashboard['today_check_ins'] ?? dashboard['today_checkins'],
+    );
+    final inGymNow = dashboard['members_in_gym_count'] != null
+        ? _toInt(dashboard['members_in_gym_count'])
+        : null;
+    final pendingCorrections = _toInt(dashboard['pending_corrections_count']);
+    final pendingDues = _toDouble(dashboard['pending_dues']);
+    final overdueDues = _toDouble(dashboard['overdue_dues']);
+    final monthlyCollection = _toDouble(
+      dashboard['monthly_collection'] ?? dashboard['revenue'],
+    );
+    final customFeeCount = _toInt(dashboard['custom_fee_members_count']);
+    final totalTrainers = _toInt(dashboard['total_trainers']);
+    final trainerRatio =
+        dashboard['trainer_member_ratio']?.toString().trim().isNotEmpty == true
+        ? dashboard['trainer_member_ratio'].toString().trim()
+        : '--';
+    final pendingTrials = _toInt(
+      dashboard['pending_trial_requests'] ?? dashboard['trial_requests_waiting'],
+    );
 
-    if (canSeeAttendance) {
-      metrics.add(
-        _MetricConfig(
-          'Today Check-ins',
-          '${dashboard['today_check_ins'] ?? dashboard['today_checkins'] ?? 0}',
-          Icons.qr_code_scanner_rounded,
-        ),
-      );
-      if (dashboard['members_in_gym_count'] != null) {
-        metrics.add(
-          _MetricConfig(
-            'In Gym Now',
-            '${dashboard['members_in_gym_count']}',
-            Icons.sensor_occupied_rounded,
-          ),
-        );
-      }
-      if (dashboard['pending_corrections_count'] != null) {
-        metrics.add(
-          _MetricConfig(
-            'Pending Corrections',
-            '${dashboard['pending_corrections_count']}',
-            Icons.rule_rounded,
-          ),
-        );
-      }
-    }
+    final activeRatio = totalMembers > 0
+        ? (activeMembers / totalMembers).clamp(0.0, 1.0)
+        : 0.0;
+    final billedPool = monthlyCollection + pendingDues;
+    final collectionRate = billedPool > 0
+        ? (monthlyCollection / billedPool).clamp(0.0, 1.0)
+        : (monthlyCollection > 0 ? 1.0 : 0.0);
 
-    if (canSeeBilling) {
-      metrics.addAll([
-        _MetricConfig(
-          'Pending Dues',
-          _formatCurrency(dashboard['pending_dues'] ?? 0),
-          Icons.warning_amber_rounded,
+    final primaryKpis = <_AdminPrimaryKpiData>[
+      if (canSeeMembers)
+        _AdminPrimaryKpiData(
+          label: 'Active Members',
+          value: '$activeMembers',
+          helper: 'of $totalMembers total roster',
+          badgeLabel: '${(activeRatio * 100).round()}% active',
+          badgeColor: AppColors.primary,
+          icon: Icons.groups_rounded,
+          color: AppColors.primary,
+          progress: activeRatio,
+          onTap: _openIfVisible('Members'),
         ),
-        _MetricConfig(
-          'Overdue Dues',
-          _formatCurrency(dashboard['overdue_dues'] ?? 0),
-          Icons.error_outline_rounded,
+      if (canSeeAttendance)
+        _AdminPrimaryKpiData(
+          label: 'Today Check-ins',
+          value: '$todayCheckIns',
+          helper: activeMembers > 0
+              ? '${((todayCheckIns / activeMembers).clamp(0.0, 1.0) * 100).round()}% daily turnout'
+              : 'Front-desk check-ins',
+          badgeLabel: inGymNow != null ? '$inGymNow on floor' : 'Live',
+          badgeColor: AppColors.primaryBright,
+          icon: Icons.qr_code_scanner_rounded,
+          color: AppColors.primaryBright,
+          progress: activeMembers > 0
+              ? (todayCheckIns / activeMembers).clamp(0.0, 1.0)
+              : (todayCheckIns > 0 ? 0.5 : 0.0),
+          onTap: _openIfVisible('Attendance'),
         ),
-        _MetricConfig(
-          'Monthly Collection',
-          _formatCurrency(
-            dashboard['monthly_collection'] ?? dashboard['revenue'] ?? 0,
-          ),
-          Icons.currency_rupee_rounded,
+      if (canSeeBilling)
+        _AdminPrimaryKpiData(
+          label: 'Monthly Collection',
+          value: _formatCurrency(monthlyCollection),
+          helper: billedPool > 0
+              ? '${(collectionRate * 100).round()}% of cycle billed'
+              : 'Recorded this month',
+          badgeLabel: '${(collectionRate * 100).round()}% collected',
+          badgeColor: AppColors.accentPurple,
+          icon: Icons.payments_rounded,
+          color: AppColors.accentPurple,
+          progress: collectionRate,
+          onTap: _openIfVisible('Payments'),
         ),
-        _MetricConfig(
-          'Custom Fee Members',
-          '${dashboard['custom_fee_members_count'] ?? 0}',
-          Icons.tune_rounded,
-        ),
-      ]);
-    }
-
-    if (canSeeTrainers) {
-      metrics.addAll([
-        _MetricConfig(
-          'Total Trainers',
-          '${dashboard['total_trainers'] ?? 0}',
-          Icons.fitness_center_rounded,
-        ),
-        _MetricConfig(
-          'Trainer Ratio',
-          dashboard['trainer_member_ratio']?.toString() ?? '--',
-          Icons.balance_rounded,
-        ),
-      ]);
-    }
-
-    if (canSeeTrials) {
-      metrics.add(
-        _MetricConfig(
-          'Pending Trials',
-          '${dashboard['pending_trial_requests'] ?? dashboard['trial_requests_waiting'] ?? 0}',
-          Icons.flag_rounded,
-        ),
-      );
-    }
-
-    return metrics;
-  }
-
-  List<_MetricConfig> _platformMetrics(Map<String, dynamic> stats) {
-    return <_MetricConfig>[
-      _MetricConfig(
-        'Total Gyms',
-        '${stats['total_gyms'] ?? 0}',
-        Icons.store_mall_directory_rounded,
-      ),
-      _MetricConfig(
-        'Active Gyms',
-        '${stats['active_gyms'] ?? 0}',
-        Icons.verified_rounded,
-      ),
-      _MetricConfig(
-        'Pending Approvals',
-        '${stats['pending_gym_approvals'] ?? 0}',
-        Icons.approval_rounded,
-      ),
-      _MetricConfig(
-        'Total Members',
-        '${stats['total_members'] ?? 0}',
-        Icons.groups_rounded,
-      ),
-      _MetricConfig(
-        'Total Trainers',
-        '${stats['total_trainers'] ?? 0}',
-        Icons.fitness_center_rounded,
-      ),
-      _MetricConfig(
-        'Total Branches',
-        '${stats['total_branches'] ?? 0}',
-        Icons.location_city_rounded,
-      ),
-      _MetricConfig(
-        'Trial Requests',
-        '${stats['total_trial_requests'] ?? 0}',
-        Icons.flag_rounded,
-      ),
-      _MetricConfig(
-        'Featured Gyms',
-        '${stats['featured_gyms'] ?? 0}',
-        Icons.workspace_premium_rounded,
-      ),
-      _MetricConfig(
-        'Promoted Gyms',
-        '${stats['promoted_gyms'] ?? 0}',
-        Icons.trending_up_rounded,
-      ),
-    ];
-  }
-
-  List<Widget> _actionCards(BuildContext context) {
-    if (role == 'platform_admin') {
-      return [
-        _ActionCenterCard(
-          title: 'Add Gym',
-          value: '${_map(dashboard['stats'])['total_gyms'] ?? 0}',
-          description:
-              'Jump into the platform gym workspace and onboard the next gym profile.',
-          cta: 'Open Gyms',
-          onTap: () => onOpenSection('Gyms'),
-        ),
-        _ActionCenterCard(
-          title: 'Manage Facilities',
-          value:
-              '${_list(_map(dashboard['platform_activity'])['latest_facility_changes']).length}',
-          description:
-              'Review facility catalog changes and keep public gym metadata clean.',
-          cta: 'Open Facilities',
-          onTap: () => onOpenSection('Facilities'),
-        ),
-        _ActionCenterCard(
-          title: 'Reports',
-          value: '${_map(dashboard['stats'])['total_members'] ?? 0}',
-          description:
-              'Open platform-level reports for gyms, users, payments, attendance, and custom fees.',
-          cta: 'Open Reports',
-          onTap: () => onOpenSection('Reports'),
-        ),
-        _ActionCenterCard(
-          title: 'Listings',
-          value:
-              '${(_map(dashboard['stats'])['featured_gyms'] ?? 0) + (_map(dashboard['stats'])['promoted_gyms'] ?? 0)}',
-          description:
-              'Control featured and promoted visibility from the listings workspace.',
-          cta: 'Open Listings',
-          onTap: () => onOpenSection('Listings'),
-        ),
-      ];
-    }
-
-    return [
-      if (_canSeeMemberData(_map(dashboard['visibility'])))
-        _ActionCenterCard(
-          title: 'Memberships expiring this week',
-          value:
-              '${dashboard['expiring_soon'] ?? dashboard['expiring_memberships'] ?? 0}',
-          description: 'Members needing renewal and outreach right away.',
-          cta: 'View Members',
-          onTap: () => onOpenSection('Members'),
-        ),
-      if (_canSeeBilling(_map(dashboard['visibility'])))
-        _ActionCenterCard(
-          title: 'Pending dues',
-          value: _formatCurrency(dashboard['pending_dues'] ?? 0),
-          description:
-              'Collections to close across unpaid and partial memberships.',
-          cta: 'Collect Payment',
-          onTap: () => onOpenSection('Payments'),
-        ),
-      if (_canSeeTrials(_map(dashboard['visibility'])))
-        _ActionCenterCard(
-          title: 'Pending trial requests',
-          value:
-              '${dashboard['pending_trial_requests'] ?? dashboard['trial_requests_waiting'] ?? 0}',
-          description:
-              'Leads waiting for follow-up, assignment, and conversion.',
-          cta: 'Review Trials',
-          onTap: () => onOpenSection('Trial Requests'),
-        ),
-      if (_canSeeAttendance(_map(dashboard['visibility'])))
-        _ActionCenterCard(
-          title: 'Today check-ins',
-          value:
-              '${dashboard['today_check_ins'] ?? dashboard['today_checkins'] ?? 0}',
-          description:
-              'Track attendance momentum and spot missing member visits fast.',
-          cta: 'Open Attendance',
-          onTap: () => onOpenSection('Attendance'),
-        ),
-      if (_canSeeAttendance(_map(dashboard['visibility'])) &&
-          dashboard['pending_corrections_count'] != null)
-        _ActionCenterCard(
-          title: 'Pending Corrections',
-          value: '${dashboard['pending_corrections_count']}',
-          description:
-              'Attendance correction requests waiting for review and approval.',
-          cta: 'Open Attendance',
-          onTap: () => onOpenSection('Attendance'),
-        ),
-      if (_canSeeTrainers(_map(dashboard['visibility'])))
-        _ActionCenterCard(
-          title: 'Trainer capacity',
-          value: '${dashboard['overloaded_trainers_count'] ?? 0}',
-          description:
-              'Review trainer load and rebalance active member assignments.',
-          cta: 'Open Trainers',
-          onTap: () => onOpenSection('Trainers'),
+      if (canSeeBilling)
+        _AdminPrimaryKpiData(
+          label: 'Pending Dues',
+          value: _formatCurrency(pendingDues),
+          helper: overdueDues > 0
+              ? '${_formatCurrency(overdueDues)} overdue'
+              : pendingDues > 0
+              ? 'No overdue cycles yet'
+              : 'All cycles settled',
+          badgeLabel: overdueDues > 0
+              ? 'Overdue'
+              : pendingDues > 0
+              ? 'Open'
+              : 'Clear',
+          badgeColor: overdueDues > 0
+              ? AppColors.accentPurple
+              : AppColors.primaryBright,
+          icon: Icons.account_balance_wallet_rounded,
+          color: AppColors.primaryBright,
+          progress: pendingDues <= 0
+              ? 1.0
+              : (overdueDues / pendingDues).clamp(0.14, 1.0),
+          onTap: _openIfVisible('Dues') ?? _openIfVisible('Payments'),
         ),
     ];
+
+    final summaryCells = <_AdminSummaryCellData>[
+      if (canSeeMembers)
+        _AdminSummaryCellData(
+          value: '$expiringSoon',
+          label: 'Expiring soon',
+          accentColor: expiringSoon > 0
+              ? AppColors.primaryBright
+              : AppColors.textPrimary,
+        ),
+      if (canSeeMembers)
+        _AdminSummaryCellData(
+          value: '$expiredMembers',
+          label: 'Expired cycles',
+          accentColor: expiredMembers > 0
+              ? AppColors.accentPurple
+              : AppColors.textPrimary,
+        ),
+      if (canSeeTrainers)
+        _AdminSummaryCellData(
+          value: '$totalTrainers · $trainerRatio',
+          label: 'Coaches · Ratio',
+          accentColor: AppColors.primary,
+        )
+      else if (canSeeBilling)
+        _AdminSummaryCellData(
+          value: '$customFeeCount',
+          label: 'Custom / PT fees',
+          accentColor: AppColors.primary,
+        ),
+    ];
+
+    var openActionCount = 0;
+    if (canSeeMembers && expiringSoon > 0) openActionCount++;
+    if (canSeeBilling && (overdueDues > 0 || pendingDues > 0)) openActionCount++;
+    if (canSeeAttendance && pendingCorrections > 0) openActionCount++;
+    if (canSeeTrials && pendingTrials > 0) openActionCount++;
+
+    final queues = <_AdminOperationalQueueData>[
+      if (canSeeMembers)
+        _AdminOperationalQueueData(
+          title: 'Membership Renewals',
+          subtitle:
+              '$expiringSoon expiring within 7 days · $expiredMembers expired cycles',
+          badgeLabel: expiringSoon > 0
+              ? '$expiringSoon due'
+              : '$expiredMembers expired',
+          badgeColor: expiringSoon > 0
+              ? AppColors.primaryBright
+              : AppColors.primary,
+          icon: Icons.autorenew_rounded,
+          color: AppColors.primary,
+          onTap: _openIfVisible('Memberships') ?? _openIfVisible('Members'),
+        ),
+      if (canSeeBilling)
+        _AdminOperationalQueueData(
+          title: 'Overdue & Custom Pricing',
+          subtitle:
+              '${_formatCurrency(overdueDues)} overdue · $customFeeCount custom/PT fee cycle${customFeeCount == 1 ? '' : 's'}',
+          badgeLabel: overdueDues > 0 ? 'Collect' : '$customFeeCount custom',
+          badgeColor: AppColors.accentPurple,
+          icon: Icons.sell_outlined,
+          color: AppColors.accentPurple,
+          onTap: overdueDues > 0 || pendingDues > 0
+              ? (_openIfVisible('Dues') ?? _openIfVisible('Payments'))
+              : (_openIfVisible('Custom Fees') ?? _openIfVisible('Payments')),
+        ),
+      if (canSeeAttendance)
+        _AdminOperationalQueueData(
+          title: 'Floor & Punch Corrections',
+          subtitle:
+              '${inGymNow != null ? '$inGymNow members on floor · ' : ''}$pendingCorrections punch correction${pendingCorrections == 1 ? '' : 's'} waiting',
+          badgeLabel: pendingCorrections > 0
+              ? '$pendingCorrections pending'
+              : 'Verified',
+          badgeColor: AppColors.primaryBright,
+          icon: Icons.fact_check_rounded,
+          color: AppColors.primaryBright,
+          onTap: _openIfVisible('Attendance'),
+        ),
+      if (canSeeTrials || canSeeTrainers)
+        _AdminOperationalQueueData(
+          title: 'Trial Leads & Coaching',
+          subtitle: [
+            if (canSeeTrials)
+              '$pendingTrials trial lead${pendingTrials == 1 ? '' : 's'} waiting',
+            if (canSeeTrainers)
+              '$totalTrainers trainer${totalTrainers == 1 ? '' : 's'} ($trainerRatio)',
+          ].join(' · '),
+          badgeLabel: pendingTrials > 0 ? '$pendingTrials waiting' : 'Balanced',
+          badgeColor: pendingTrials > 0
+              ? AppColors.accentPurple
+              : AppColors.primary,
+          icon: Icons.flag_rounded,
+          color: AppColors.accentPurple,
+          onTap: pendingTrials > 0
+              ? (_openIfVisible('Trial Requests') ?? _openIfVisible('Trainers'))
+              : (_openIfVisible('Trainers') ?? _openIfVisible('Trial Requests')),
+        ),
+    ];
+
+    return _AdminOperationalSnapshotData(
+      controlTitle: 'Live desk & floor queues',
+      controlSubtitle: 'Tap any queue to review renewals, dues, or check-ins',
+      openActionCount: openActionCount,
+      primaryKpis: primaryKpis,
+      summaryCells: summaryCells,
+      queues: queues,
+    );
+  }
+
+  _AdminOperationalSnapshotData _buildPlatformSnapshot(
+    Map<String, dynamic> stats,
+  ) {
+    final totalGyms = _toInt(stats['total_gyms']);
+    final activeGyms = _toInt(stats['active_gyms']);
+    final pendingApprovals = _toInt(stats['pending_gym_approvals']);
+    final totalMembers = _toInt(stats['total_members']);
+    final totalTrainers = _toInt(stats['total_trainers']);
+    final totalBranches = _toInt(stats['total_branches']);
+    final totalTrials = _toInt(stats['total_trial_requests']);
+    final featuredGyms = _toInt(stats['featured_gyms']);
+    final promotedGyms = _toInt(stats['promoted_gyms']);
+    final activeRatio = totalGyms > 0
+        ? (activeGyms / totalGyms).clamp(0.0, 1.0)
+        : 0.0;
+
+    return _AdminOperationalSnapshotData(
+      controlTitle: 'Marketplace & network queues',
+      controlSubtitle: 'Monitor onboarding approvals and public listings',
+      openActionCount: pendingApprovals > 0 ? 1 : 0,
+      primaryKpis: [
+        _AdminPrimaryKpiData(
+          label: 'Active Gyms',
+          value: '$activeGyms',
+          helper: 'of $totalGyms network gyms',
+          badgeLabel: '${(activeRatio * 100).round()}% live',
+          badgeColor: AppColors.primary,
+          icon: Icons.store_mall_directory_rounded,
+          color: AppColors.primary,
+          progress: activeRatio,
+          onTap: _openIfVisible('Gyms'),
+        ),
+        _AdminPrimaryKpiData(
+          label: 'Pending Approvals',
+          value: '$pendingApprovals',
+          helper: pendingApprovals > 0 ? 'Awaiting review' : 'Queue clear',
+          badgeLabel: pendingApprovals > 0 ? 'Review' : 'Clear',
+          badgeColor: pendingApprovals > 0
+              ? AppColors.accentPurple
+              : AppColors.primary,
+          icon: Icons.approval_rounded,
+          color: AppColors.primaryBright,
+          progress: pendingApprovals > 0 ? 0.65 : 1.0,
+          onTap: _openIfVisible('Gyms'),
+        ),
+        _AdminPrimaryKpiData(
+          label: 'Platform Members',
+          value: '$totalMembers',
+          helper: '$totalBranches active branches',
+          badgeLabel: 'Network',
+          badgeColor: AppColors.primaryBright,
+          icon: Icons.groups_rounded,
+          color: AppColors.primaryBright,
+          progress: totalMembers > 0 ? 0.8 : 0.0,
+          onTap: _openIfVisible('Users'),
+        ),
+        _AdminPrimaryKpiData(
+          label: 'Featured Listings',
+          value: '$featuredGyms',
+          helper: '$promotedGyms promoted gyms',
+          badgeLabel: 'Catalog',
+          badgeColor: AppColors.accentPurple,
+          icon: Icons.workspace_premium_rounded,
+          color: AppColors.accentPurple,
+          progress: totalGyms > 0
+              ? ((featuredGyms + promotedGyms) / totalGyms).clamp(0.0, 1.0)
+              : 0.0,
+          onTap: _openIfVisible('Listings'),
+        ),
+      ],
+      summaryCells: [
+        _AdminSummaryCellData(
+          value: '$totalBranches',
+          label: 'Branches',
+          accentColor: AppColors.primary,
+        ),
+        _AdminSummaryCellData(
+          value: '$totalTrainers',
+          label: 'Trainers',
+          accentColor: AppColors.primaryBright,
+        ),
+        _AdminSummaryCellData(
+          value: '$totalTrials',
+          label: 'Trial requests',
+          accentColor: AppColors.accentPurple,
+        ),
+      ],
+      queues: [
+        _AdminOperationalQueueData(
+          title: 'Gym Onboarding Approvals',
+          subtitle: '$pendingApprovals gym submission${pendingApprovals == 1 ? '' : 's'} awaiting verification',
+          badgeLabel: pendingApprovals > 0 ? '$pendingApprovals waiting' : 'Clear',
+          badgeColor: pendingApprovals > 0 ? AppColors.primaryBright : AppColors.primary,
+          icon: Icons.approval_rounded,
+          color: AppColors.primary,
+          onTap: _openIfVisible('Gyms'),
+        ),
+        _AdminOperationalQueueData(
+          title: 'Public Marketplace Listings',
+          subtitle: '$featuredGyms featured · $promotedGyms promoted gym profiles',
+          badgeLabel: '${featuredGyms + promotedGyms} highlighted',
+          badgeColor: AppColors.accentPurple,
+          icon: Icons.workspace_premium_rounded,
+          color: AppColors.accentPurple,
+          onTap: _openIfVisible('Listings'),
+        ),
+      ],
+    );
   }
 
   List<Widget> _sectionPanels(BuildContext context) {
@@ -10537,14 +12113,23 @@ class _DashboardWorkspace extends StatelessWidget {
       return [
         _DashboardSectionPanel(
           title: 'Pending gym approvals',
+          icon: Icons.approval_rounded,
+          accentColor: AppColors.primaryBright,
+          actionLabel: visibleDestinationTitles.contains('Gyms')
+              ? 'Open gyms'
+              : null,
+          onAction: visibleDestinationTitles.contains('Gyms')
+              ? () => onOpenSection('Gyms')
+              : null,
           items: _list(dashboard['pending_gym_approvals']).map((item) {
             return _DashboardLineItem(
               title: item['name']?.toString() ?? 'Gym',
               subtitle:
-                  '${item['owner_name'] ?? 'Unassigned'} • ${item['city'] ?? 'N/A'} • ${prettyDateTime(item['submitted_at'])}',
+                  '${item['owner_name'] ?? 'Unassigned'} · ${item['city'] ?? 'N/A'} · ${prettyDateTime(item['submitted_at'])}',
               trailing: _dashboardTitleCase(
                 item['status']?.toString() ?? 'pending',
               ),
+              icon: Icons.storefront_rounded,
             );
           }).toList(),
           emptyTitle: 'No gyms waiting approval',
@@ -10553,6 +12138,14 @@ class _DashboardWorkspace extends StatelessWidget {
         ),
         _DashboardSectionPanel(
           title: 'Recently added gyms',
+          icon: Icons.store_mall_directory_rounded,
+          accentColor: AppColors.primary,
+          actionLabel: visibleDestinationTitles.contains('Gyms')
+              ? 'View all'
+              : null,
+          onAction: visibleDestinationTitles.contains('Gyms')
+              ? () => onOpenSection('Gyms')
+              : null,
           items: _list(dashboard['recently_added_gyms']).map((item) {
             final badges = <String>[
               if (item['is_verified'] == true) 'Verified',
@@ -10562,10 +12155,11 @@ class _DashboardWorkspace extends StatelessWidget {
             return _DashboardLineItem(
               title: item['name']?.toString() ?? 'Gym',
               subtitle:
-                  '${item['city'] ?? 'N/A'} • ${item['owner_name'] ?? 'Unassigned'}${badges.isEmpty ? '' : ' • ${badges.join(' • ')}'}',
+                  '${item['city'] ?? 'N/A'} · ${item['owner_name'] ?? 'Unassigned'}${badges.isEmpty ? '' : ' · ${badges.join(' · ')}'}',
               trailing: _dashboardTitleCase(
                 item['status']?.toString() ?? 'active',
               ),
+              icon: Icons.verified_rounded,
             );
           }).toList(),
           emptyTitle: 'No recent gyms',
@@ -10573,37 +12167,43 @@ class _DashboardWorkspace extends StatelessWidget {
         ),
         _DashboardSectionPanel(
           title: 'Platform activity',
+          icon: Icons.bolt_rounded,
+          accentColor: AppColors.accentPurple,
           items: [
             ..._list(activity['latest_gym_approvals']).map((item) {
               return _DashboardLineItem(
                 title: item['title']?.toString() ?? 'Gym approval updated',
                 subtitle:
-                    '${item['description'] ?? 'Activity recorded'} • ${item['actor_name'] ?? 'System'}',
+                    '${item['description'] ?? 'Activity recorded'} · ${item['actor_name'] ?? 'System'}',
                 trailing: prettyDateTime(item['occurred_at']),
+                icon: Icons.check_circle_outline_rounded,
               );
             }),
             ..._list(activity['latest_gym_creations']).map((item) {
               return _DashboardLineItem(
                 title: item['title']?.toString() ?? 'Gym created',
                 subtitle:
-                    '${item['description'] ?? 'Activity recorded'} • ${item['actor_name'] ?? 'System'}',
+                    '${item['description'] ?? 'Activity recorded'} · ${item['actor_name'] ?? 'System'}',
                 trailing: prettyDateTime(item['occurred_at']),
+                icon: Icons.add_business_rounded,
               );
             }),
             ..._list(activity['latest_feature_promote_changes']).map((item) {
               return _DashboardLineItem(
                 title: item['title']?.toString() ?? 'Listing updated',
                 subtitle:
-                    '${item['description'] ?? 'Activity recorded'} • ${item['actor_name'] ?? 'System'}',
+                    '${item['description'] ?? 'Activity recorded'} · ${item['actor_name'] ?? 'System'}',
                 trailing: prettyDateTime(item['occurred_at']),
+                icon: Icons.workspace_premium_rounded,
               );
             }),
             ..._list(activity['latest_facility_changes']).map((item) {
               return _DashboardLineItem(
                 title: item['title']?.toString() ?? 'Facility updated',
                 subtitle:
-                    '${item['description'] ?? 'Activity recorded'} • ${item['actor_name'] ?? 'System'}',
+                    '${item['description'] ?? 'Activity recorded'} · ${item['actor_name'] ?? 'System'}',
                 trailing: prettyDateTime(item['occurred_at']),
+                icon: Icons.tune_rounded,
               );
             }),
           ],
@@ -10614,95 +12214,138 @@ class _DashboardWorkspace extends StatelessWidget {
       ];
     }
 
+    final visibility = _map(dashboard['visibility']);
     return [
-      if (_canSeeMemberData(_map(dashboard['visibility'])))
-        _DashboardSectionPanel(
-          title: 'Member pulse',
-          lines: [
-            'Total members: ${dashboard['total_members'] ?? 0}',
-            'Active members: ${dashboard['active_members'] ?? 0}',
-            'Expired members: ${dashboard['expired_members'] ?? 0}',
-            'Expiring soon: ${dashboard['expiring_soon'] ?? dashboard['expiring_memberships'] ?? 0}',
-          ],
-        ),
-      if (_canSeeMemberData(_map(dashboard['visibility'])))
+      if (_canSeeMemberData(visibility))
         _DashboardSectionPanel(
           title: 'Expiring memberships',
+          icon: Icons.autorenew_rounded,
+          accentColor: AppColors.primary,
+          actionLabel: visibleDestinationTitles.contains('Memberships')
+              ? 'Open ledger'
+              : null,
+          onAction: visibleDestinationTitles.contains('Memberships')
+              ? () => onOpenSection('Memberships')
+              : null,
           items: _list(dashboard['expiring_memberships_list']).map((item) {
             return _DashboardLineItem(
               title: item['member_name']?.toString() ?? 'Member',
               subtitle:
-                  '${item['plan_name'] ?? 'Membership'} • expires ${item['expiry_date'] ?? 'soon'}',
+                  '${item['plan_name'] ?? 'Membership'} · expires ${item['expiry_date'] ?? 'soon'}',
               trailing: _formatCurrency(item['due_amount'] ?? 0),
+              icon: Icons.card_membership_rounded,
             );
           }).toList(),
           emptyTitle: 'No renewals due',
           emptyMessage: 'No memberships expire within the next seven days.',
         ),
-      if (_canSeeBilling(_map(dashboard['visibility'])))
+      if (_canSeeBilling(visibility))
         _DashboardSectionPanel(
           title: 'Pending dues',
+          icon: Icons.payments_rounded,
+          accentColor: AppColors.primaryBright,
+          actionLabel: visibleDestinationTitles.contains('Dues')
+              ? 'Open dues'
+              : null,
+          onAction: visibleDestinationTitles.contains('Dues')
+              ? () => onOpenSection('Dues')
+              : null,
           items: _list(dashboard['pending_dues_list']).map((item) {
             return _DashboardLineItem(
               title: item['member_name']?.toString() ?? 'Member',
               subtitle: 'Due date ${item['due_date'] ?? 'pending'}',
               trailing: _formatCurrency(item['due_amount'] ?? 0),
+              icon: Icons.account_balance_wallet_rounded,
             );
           }).toList(),
           emptyTitle: 'No pending dues',
           emptyMessage: 'Collections are clear for the current scope.',
         ),
-      if (_canSeeTrials(_map(dashboard['visibility'])))
+      if (_canSeeTrials(visibility))
         _DashboardSectionPanel(
           title: 'Pending trial requests',
+          icon: Icons.flag_rounded,
+          accentColor: AppColors.accentPurple,
+          actionLabel: visibleDestinationTitles.contains('Trial Requests')
+              ? 'Open trials'
+              : null,
+          onAction: visibleDestinationTitles.contains('Trial Requests')
+              ? () => onOpenSection('Trial Requests')
+              : null,
           items: _list(dashboard['trial_requests_waiting_list']).map((item) {
             return _DashboardLineItem(
               title: item['name']?.toString() ?? 'Trial request',
               subtitle:
-                  'Preferred ${item['preferred_date'] ?? 'any day'}${item['preferred_time'] != null ? ' • ${item['preferred_time']}' : ''}',
+                  'Preferred ${item['preferred_date'] ?? 'any day'}${item['preferred_time'] != null ? ' · ${item['preferred_time']}' : ''}',
               trailing: _dashboardTitleCase(
                 item['status']?.toString() ?? 'pending',
               ),
+              icon: Icons.person_search_rounded,
             );
           }).toList(),
           emptyTitle: 'No trials waiting',
           emptyMessage:
               'New trial leads will appear here when members request a visit.',
         ),
-      if (_canSeeAttendance(_map(dashboard['visibility'])) ||
-          _canSeeMemberData(_map(dashboard['visibility'])))
+      if (_canSeeAttendance(visibility) || _canSeeMemberData(visibility))
         _DashboardSectionPanel(
           title: 'Retention watch',
+          icon: Icons.favorite_border_rounded,
+          accentColor: AppColors.primary,
+          actionLabel: visibleDestinationTitles.contains('Members')
+              ? 'Open members'
+              : null,
+          onAction: visibleDestinationTitles.contains('Members')
+              ? () => onOpenSection('Members')
+              : null,
           lines: [
-            'Today check-ins: ${dashboard['today_check_ins'] ?? dashboard['today_checkins'] ?? 0}',
-            'Inactive members: ${dashboard['inactive_members_count'] ?? 0}',
-            'Members without trainer: ${dashboard['members_without_trainer_count'] ?? 0}',
-            'High risk members: ${dashboard['high_risk_engagement_count'] ?? 0}',
+            'Today check-ins · ${dashboard['today_check_ins'] ?? dashboard['today_checkins'] ?? 0}',
+            'Inactive members · ${dashboard['inactive_members_count'] ?? 0}',
+            'Without trainer · ${dashboard['members_without_trainer_count'] ?? 0}',
+            'High risk engagement · ${dashboard['high_risk_engagement_count'] ?? 0}',
           ],
         ),
-      if (_canSeeTrainers(_map(dashboard['visibility'])))
+      if (_canSeeTrainers(visibility))
         _DashboardSectionPanel(
           title: 'Trainer load alerts',
+          icon: Icons.fitness_center_rounded,
+          accentColor: AppColors.primaryBright,
+          actionLabel: visibleDestinationTitles.contains('Trainers')
+              ? 'Open trainers'
+              : null,
+          onAction: visibleDestinationTitles.contains('Trainers')
+              ? () => onOpenSection('Trainers')
+              : null,
           items: _list(dashboard['overloaded_trainers_list']).map((item) {
             return _DashboardLineItem(
               title: item['name']?.toString() ?? 'Trainer',
               subtitle:
                   '${item['assigned_members_count'] ?? 0} assigned members',
+              icon: Icons.sports_gymnastics_rounded,
             );
           }).toList(),
           emptyTitle: 'No load alerts',
           emptyMessage:
               'Trainer capacity is balanced across the current scope.',
         ),
-      if (_canSeeBilling(_map(dashboard['visibility'])))
+      if (_canSeeBilling(visibility))
         _DashboardSectionPanel(
           title: 'Custom fee reviews',
+          icon: Icons.tune_rounded,
+          accentColor: AppColors.accentPurple,
+          actionLabel: visibleDestinationTitles.contains('Custom Fees')
+              ? 'Open pricing'
+              : null,
+          onAction: visibleDestinationTitles.contains('Custom Fees')
+              ? () => onOpenSection('Custom Fees')
+              : null,
           items: _list(dashboard['pending_custom_fee_review_list']).map((item) {
             return _DashboardLineItem(
               title: item['member_name']?.toString() ?? 'Member',
               subtitle:
                   item['custom_fee_reason']?.toString() ?? 'Reason pending',
               trailing: _formatCurrency(item['custom_fee_amount'] ?? 0),
+              icon: Icons.sell_outlined,
             );
           }).toList(),
           emptyTitle: 'No custom fee reviews',
@@ -10740,6 +12383,39 @@ class _DashboardWorkspace extends StatelessWidget {
       appUser.activeRole == 'gym_owner';
 
   List<_QuickDashboardAction> _gymQuickActions() {
+    if (role == 'platform_admin') {
+      return [
+        if (visibleDestinationTitles.contains('Gyms'))
+          _QuickDashboardAction(
+            label: 'Manage Gyms',
+            subtitle: 'Approvals & onboarding',
+            icon: Icons.storefront_rounded,
+            onPressed: () => onOpenSection('Gyms'),
+          ),
+        if (visibleDestinationTitles.contains('Facilities'))
+          _QuickDashboardAction(
+            label: 'Facilities',
+            subtitle: 'Platform catalog',
+            icon: Icons.tune_rounded,
+            onPressed: () => onOpenSection('Facilities'),
+          ),
+        if (visibleDestinationTitles.contains('Listings'))
+          _QuickDashboardAction(
+            label: 'Listings',
+            subtitle: 'Featured & promoted',
+            icon: Icons.workspace_premium_rounded,
+            onPressed: () => onOpenSection('Listings'),
+          ),
+        if (visibleDestinationTitles.contains('Reports'))
+          _QuickDashboardAction(
+            label: 'Reports',
+            subtitle: 'Platform analytics',
+            icon: Icons.analytics_rounded,
+            onPressed: () => onOpenSection('Reports'),
+          ),
+      ];
+    }
+
     final visibility = _map(dashboard['visibility']);
     final actions = <_QuickDashboardAction>[];
 
@@ -10748,6 +12424,7 @@ class _DashboardWorkspace extends StatelessWidget {
       actions.add(
         _QuickDashboardAction(
           label: 'Add Member',
+          subtitle: 'Enroll new profile',
           icon: Icons.person_add_alt_1_rounded,
           onPressed: () => onOpenForm(_AdminFormType.member),
         ),
@@ -10759,7 +12436,8 @@ class _DashboardWorkspace extends StatelessWidget {
             appUser.activeRole == 'gym_owner')) {
       actions.add(
         _QuickDashboardAction(
-          label: 'Collect Payment',
+          label: 'Record Payment',
+          subtitle: 'Settle cycle dues',
           icon: Icons.payments_rounded,
           onPressed: () => onOpenForm(_AdminFormType.payment),
         ),
@@ -10772,17 +12450,19 @@ class _DashboardWorkspace extends StatelessWidget {
       actions.add(
         _QuickDashboardAction(
           label: 'Mark Attendance',
+          subtitle: 'Manual check-in',
           icon: Icons.qr_code_scanner_rounded,
           onPressed: () => onOpenForm(_AdminFormType.manualAttendance),
         ),
       );
     }
 
-    if ((visibility['send_announcements_action'] == true ||
-        appUser.activeRole == 'gym_owner')) {
+    if (visibility['send_announcements_action'] == true ||
+        appUser.activeRole == 'gym_owner') {
       actions.add(
         _QuickDashboardAction(
-          label: 'Send Announcement',
+          label: 'Announcement',
+          subtitle: 'Broadcast update',
           icon: Icons.campaign_rounded,
           onPressed: () => onOpenForm(_AdminFormType.announcement),
         ),
@@ -10795,6 +12475,7 @@ class _DashboardWorkspace extends StatelessWidget {
       actions.add(
         _QuickDashboardAction(
           label: 'Add Trainer',
+          subtitle: 'Coach onboarding',
           icon: Icons.fitness_center_rounded,
           onPressed: () => onOpenForm(_AdminFormType.trainer),
         ),
@@ -10806,6 +12487,7 @@ class _DashboardWorkspace extends StatelessWidget {
       actions.add(
         _QuickDashboardAction(
           label: 'Create Plan',
+          subtitle: 'Billing & duration',
           icon: Icons.workspace_premium_rounded,
           onPressed: () => onOpenForm(_AdminFormType.plan),
         ),
@@ -10826,49 +12508,641 @@ class _DashboardWorkspace extends StatelessWidget {
   }
 }
 
-class _QuickDashboardAction {
-  const _QuickDashboardAction({
-    required this.label,
-    required this.icon,
-    required this.onPressed,
-  });
+class _AdminHeroChipData {
+  const _AdminHeroChipData({required this.icon, required this.label});
 
-  final String label;
   final IconData icon;
-  final VoidCallback onPressed;
+  final String label;
 }
 
-class _ActionCenterCard extends StatelessWidget {
-  const _ActionCenterCard({
+class _AdminHeroViewData {
+  const _AdminHeroViewData({
+    required this.badge,
     required this.title,
-    required this.value,
+    required this.subtitle,
+    required this.progress,
+    required this.progressLabel,
+    required this.chips,
+    this.primaryLabel,
+    this.onPrimary,
+    this.secondaryLabel,
+    this.onSecondary,
+  });
+
+  final String badge;
+  final String title;
+  final String subtitle;
+  final double progress;
+  final String progressLabel;
+  final List<_AdminHeroChipData> chips;
+  final String? primaryLabel;
+  final VoidCallback? onPrimary;
+  final String? secondaryLabel;
+  final VoidCallback? onSecondary;
+}
+
+class _AdminFocusBannerData {
+  const _AdminFocusBannerData({
+    required this.eyebrow,
+    required this.title,
     required this.description,
-    required this.cta,
+    required this.label,
+    required this.icon,
+    required this.color,
     required this.onTap,
   });
 
+  final String eyebrow;
   final String title;
-  final String value;
   final String description;
-  final String cta;
+  final String label;
+  final IconData icon;
+  final Color color;
   final VoidCallback onTap;
+}
+
+class _AdminPremiumDashboardBackground extends StatelessWidget {
+  const _AdminPremiumDashboardBackground({required this.child});
+
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final fullWidth = MediaQuery.sizeOf(context).width < 600;
-    return SizedBox(
-      width: fullWidth ? double.infinity : 290,
-      child: PremiumCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  const Color(0xFFF8FAFC),
+                  const Color(0xFFF1F5F9).withValues(alpha: 0.92),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const Positioned(
+          top: -88,
+          right: -76,
+          child: _AdminDashboardGlowOrb(
+            size: 220,
+            color: AppColors.primary,
+            opacity: 0.09,
+          ),
+        ),
+        const Positioned(
+          top: 280,
+          left: -104,
+          child: _AdminDashboardGlowOrb(
+            size: 210,
+            color: AppColors.primaryBright,
+            opacity: 0.05,
+          ),
+        ),
+        const Positioned(
+          bottom: 140,
+          right: -112,
+          child: _AdminDashboardGlowOrb(
+            size: 230,
+            color: AppColors.accentPurple,
+            opacity: 0.045,
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+class _AdminDashboardGlowOrb extends StatelessWidget {
+  const _AdminDashboardGlowOrb({
+    required this.size,
+    required this.color,
+    required this.opacity,
+  });
+
+  final double size;
+  final Color color;
+  final double opacity;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: RadialGradient(
+            colors: [
+              color.withValues(alpha: opacity),
+              color.withValues(alpha: 0),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminDashboardSection extends StatelessWidget {
+  const _AdminDashboardSection({
+    required this.eyebrow,
+    required this.title,
+    required this.child,
+    this.trailing,
+  });
+
+  final String eyebrow;
+  final String title;
+  final Widget child;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      eyebrow.toUpperCase(),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.9,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (trailing != null) trailing!,
+            ],
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+class _AdminWorkspaceIdentity extends StatelessWidget {
+  const _AdminWorkspaceIdentity({
+    required this.isPlatformAdmin,
+    required this.gym,
+    required this.fallbackGymName,
+    required this.roleLabel,
+    this.branchLabel,
+    this.onTapScope,
+  });
+
+  final bool isPlatformAdmin;
+  final Map<String, dynamic>? gym;
+  final String? fallbackGymName;
+  final String roleLabel;
+  final String? branchLabel;
+  final VoidCallback? onTapScope;
+
+  @override
+  Widget build(BuildContext context) {
+    final gymName = isPlatformAdmin
+        ? 'Gym Atlas Network'
+        : (gym?['name']?.toString().trim().isNotEmpty == true
+              ? gym!['name'].toString().trim()
+              : (fallbackGymName?.trim().isNotEmpty == true
+                    ? fallbackGymName!.trim()
+                    : 'Active Gym Workspace'));
+    final city = gym?['city']?.toString().trim();
+    final detail = isPlatformAdmin
+        ? 'Multi-gym approvals, listings & analytics'
+        : [
+            if (branchLabel != null && branchLabel!.trim().isNotEmpty)
+              branchLabel!.trim()
+            else
+              roleLabel,
+            if (city != null && city.isNotEmpty) city,
+          ].join(' · ');
+    final initials = gymName
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .take(2)
+        .map((part) => part[0].toUpperCase())
+        .join();
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 340;
+        final size = compact ? 54.0 : 62.0;
+        final row = Row(
           children: [
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 10),
-            Text(value, style: Theme.of(context).textTheme.headlineMedium),
-            const SizedBox(height: 10),
-            Text(description, style: Theme.of(context).textTheme.bodyMedium),
-            const SizedBox(height: 16),
-            AppPrimaryButton(label: cta, onPressed: onTap),
+            Container(
+              width: size,
+              height: size,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [AppColors.primaryBright, AppColors.primary],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(21),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.18),
+                    blurRadius: 16,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: AppColors.primary,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                alignment: Alignment.center,
+                child: isPlatformAdmin
+                    ? const Icon(
+                        Icons.hub_rounded,
+                        color: Colors.white,
+                        size: 26,
+                      )
+                    : Text(
+                        initials.isEmpty ? 'GA' : initials,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.4,
+                            ),
+                      ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.09),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: AppColors.primary.withValues(alpha: 0.13),
+                      ),
+                    ),
+                    child: Text(
+                      isPlatformAdmin ? 'PLATFORM ADMIN' : 'ACTIVE GYM',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    gymName,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w900,
+                      height: 1.06,
+                      letterSpacing: -0.35,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Icon(
+                        isPlatformAdmin
+                            ? Icons.public_rounded
+                            : Icons.location_on_outlined,
+                        size: 14,
+                        color: AppColors.textSecondary,
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: AppColors.textSecondary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (onTapScope != null) ...[
+              const SizedBox(width: 8),
+              Tooltip(
+                message: 'Workspace scope',
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: AppColors.stroke),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.tune_rounded,
+                        size: 14,
+                        color: AppColors.primary,
+                      ),
+                      if (!compact) ...[
+                        const SizedBox(width: 5),
+                        Text(
+                          'Scope',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w900,
+                              ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        );
+
+        if (onTapScope == null) return row;
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: const ValueKey('admin-hero-scope-trigger'),
+            onTap: onTapScope,
+            borderRadius: BorderRadius.circular(22),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: row,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _AdminPerformanceHeroPanel extends StatelessWidget {
+  const _AdminPerformanceHeroPanel({
+    super.key,
+    required this.identity,
+    required this.badge,
+    required this.title,
+    required this.subtitle,
+    required this.progress,
+    required this.progressLabel,
+    required this.chips,
+    this.primaryActionLabel,
+    this.secondaryActionLabel,
+    this.onPrimaryAction,
+    this.onSecondaryAction,
+  });
+
+  final Widget identity;
+  final String badge;
+  final String title;
+  final String subtitle;
+  final double progress;
+  final String progressLabel;
+  final List<_AdminHeroChipData> chips;
+  final String? primaryActionLabel;
+  final String? secondaryActionLabel;
+  final VoidCallback? onPrimaryAction;
+  final VoidCallback? onSecondaryAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(34),
+      child: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Colors.white.withValues(alpha: 0.98),
+              const Color(0xFFF6FBFF),
+              const Color(0xFFF8FAFC),
+            ],
+          ),
+          border: Border.all(color: AppColors.stroke.withValues(alpha: 0.82)),
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.shadow.withValues(alpha: 0.07),
+              blurRadius: 20,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: Stack(
+          children: [
+            Positioned(
+              top: -54,
+              left: -28,
+              child: Container(
+                width: 134,
+                height: 134,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.white.withValues(alpha: 0.34),
+                ),
+              ),
+            ),
+            const Positioned(
+              top: -34,
+              right: -28,
+              child: _AdminDashboardGlowOrb(
+                size: 154,
+                color: AppColors.primary,
+                opacity: 0.14,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final largeText =
+                      MediaQuery.textScalerOf(context).scale(1) > 1.3;
+                  final compact = constraints.maxWidth < 360 || largeText;
+                  final ringSize = compact ? 72.0 : 82.0;
+                  final summary = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: const BoxDecoration(
+                              color: AppColors.primaryBright,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Flexible(
+                            child: Text(
+                              badge.toUpperCase(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.9,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 7),
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          color: AppColors.textPrimary,
+                          fontWeight: FontWeight.w900,
+                          height: 1.04,
+                          letterSpacing: -0.7,
+                          fontSize: compact ? 23 : 26,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: AppColors.textSecondary,
+                          fontWeight: FontWeight.w800,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  );
+                  final ring = _AdminHeroRing(
+                    progress: progress,
+                    label: progressLabel,
+                    size: ringSize,
+                  );
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      identity,
+                      const SizedBox(height: 16),
+                      if (largeText) ...[
+                        summary,
+                        const SizedBox(height: 14),
+                        Align(alignment: Alignment.centerRight, child: ring),
+                      ] else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(child: summary),
+                            const SizedBox(width: 14),
+                            ring,
+                          ],
+                        ),
+                      if (chips.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: chips
+                              .map((chip) => _AdminHeroChip(data: chip))
+                              .toList(),
+                        ),
+                      ],
+                      if (primaryActionLabel != null &&
+                          onPrimaryAction != null) ...[
+                        const SizedBox(height: 16),
+                        if (largeText) ...[
+                          _AdminDashboardPillButton(
+                            label: primaryActionLabel!,
+                            onTap: onPrimaryAction!,
+                            filled: true,
+                          ),
+                          if (secondaryActionLabel != null &&
+                              onSecondaryAction != null) ...[
+                            const SizedBox(height: 10),
+                            _AdminDashboardPillButton(
+                              label: secondaryActionLabel!,
+                              onTap: onSecondaryAction!,
+                              filled: false,
+                            ),
+                          ],
+                        ] else
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _AdminDashboardPillButton(
+                                  label: primaryActionLabel!,
+                                  onTap: onPrimaryAction!,
+                                  filled: true,
+                                ),
+                              ),
+                              if (secondaryActionLabel != null &&
+                                  onSecondaryAction != null) ...[
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: _AdminDashboardPillButton(
+                                    label: secondaryActionLabel!,
+                                    onTap: onSecondaryAction!,
+                                    filled: false,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+            ),
           ],
         ),
       ),
@@ -10876,9 +13150,1405 @@ class _ActionCenterCard extends StatelessWidget {
   }
 }
 
+class _AdminHeroRing extends StatelessWidget {
+  const _AdminHeroRing({
+    required this.progress,
+    required this.label,
+    required this.size,
+  });
+
+  final double progress;
+  final String label;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white.withValues(alpha: 0.80),
+                border: Border.all(
+                  color: AppColors.stroke.withValues(alpha: 0.72),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.10),
+                    blurRadius: 16,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+            ),
+            TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 0, end: progress),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 650),
+              curve: Curves.easeOutCubic,
+              builder: (context, value, _) => SizedBox(
+                width: size - 24,
+                height: size - 24,
+                child: CircularProgressIndicator(
+                  value: value,
+                  strokeWidth: size < 80 ? 7 : 8.5,
+                  backgroundColor: AppColors.stroke.withValues(alpha: 0.8),
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                    AppColors.primary,
+                  ),
+                ),
+              ),
+            ),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w900,
+                fontSize: size < 80 ? 15 : 17,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminHeroChip extends StatelessWidget {
+  const _AdminHeroChip({required this.data});
+
+  final _AdminHeroChipData data;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.76),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AppColors.stroke.withValues(alpha: 0.5)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(data.icon, size: 14, color: AppColors.primary),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              data.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdminDashboardPillButton extends StatelessWidget {
+  const _AdminDashboardPillButton({
+    required this.label,
+    required this.onTap,
+    required this.filled,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Ink(
+          height: 46,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            gradient: filled
+                ? const LinearGradient(
+                    colors: [AppColors.primaryBright, AppColors.primary],
+                  )
+                : null,
+            color: filled ? null : Colors.white.withValues(alpha: 0.74),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: filled
+                  ? Colors.transparent
+                  : AppColors.stroke.withValues(alpha: 0.78),
+            ),
+            boxShadow: filled
+                ? [
+                    BoxShadow(
+                      color: AppColors.primary.withValues(alpha: 0.20),
+                      blurRadius: 14,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Center(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: filled ? Colors.white : AppColors.textPrimary,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminDashboardFocusBanner extends StatelessWidget {
+  const _AdminDashboardFocusBanner({required this.data});
+
+  final _AdminFocusBannerData data;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: data.onTap,
+        borderRadius: BorderRadius.circular(28),
+        child: Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [AppColors.surface, AppColors.surfaceSoft],
+            ),
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: AppColors.stroke.withValues(alpha: 0.74)),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.shadow.withValues(alpha: 0.08),
+                blurRadius: 16,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: data.color.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: data.color.withValues(alpha: 0.18)),
+                ),
+                child: Icon(data.icon, color: data.color, size: 24),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      data.eyebrow.toUpperCase(),
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: data.color,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.7,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      data.title,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      data.description,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w700,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            data.label,
+                            maxLines: 2,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(
+                                  color: AppColors.primaryBright,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        const Icon(
+                          Icons.arrow_forward_rounded,
+                          color: AppColors.primaryBright,
+                          size: 18,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminQuickActionsFabHost extends StatefulWidget {
+  const _AdminQuickActionsFabHost({required this.actions, required this.child});
+
+  final List<_QuickDashboardAction> actions;
+  final Widget child;
+
+  static const _buttonSize = 48.0;
+  static const _buttonGap = 12.0;
+  static const bottomClearance = _buttonSize + 2 * _buttonGap;
+
+  @override
+  State<_AdminQuickActionsFabHost> createState() =>
+      _AdminQuickActionsFabHostState();
+}
+
+class _AdminQuickActionsFabHostState extends State<_AdminQuickActionsFabHost> {
+  bool _expanded = false;
+
+  void _toggle() => setState(() => _expanded = !_expanded);
+
+  void _close() {
+    if (_expanded) {
+      setState(() => _expanded = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.actions.isEmpty) {
+      return widget.child;
+    }
+
+    const buttonSize = _AdminQuickActionsFabHost._buttonSize;
+    const gutter = 18.0;
+    // The extended Scaffold body includes the navigation bar in its padding.
+    final bottom =
+        MediaQuery.paddingOf(context).bottom +
+        _AdminQuickActionsFabHost._buttonGap;
+    final menuWidth = (MediaQuery.sizeOf(context).width * 0.66).clamp(
+      244.0,
+      288.0,
+    );
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+
+    return PopScope(
+      canPop: !_expanded,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _close();
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ExcludeFocus(excluding: _expanded, child: widget.child),
+          if (_expanded)
+            ModalBarrier(
+              color: AppColors.textPrimary.withValues(alpha: 0.30),
+              onDismiss: _close,
+              semanticsLabel: 'Dismiss quick desk actions',
+            ),
+          if (_expanded)
+            Positioned(
+              left: gutter - 6,
+              right: gutter - 6,
+              top: 0,
+              bottom: bottom + buttonSize + 8,
+              child: Align(
+                alignment: AlignmentDirectional.bottomEnd,
+                child: SizedBox(
+                  width: menuWidth + 12,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: AppColors.surface,
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 5,
+                              ),
+                              child: Text(
+                                'QUICK DESK ACTIONS',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(
+                                      color: AppColors.primaryBright,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.5,
+                                    ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        for (final (index, action) in widget.actions.indexed) ...[
+                          if (index > 0) const SizedBox(height: 8),
+                          _AdminSpeedDialActionItem(
+                            action: action,
+                            onSelect: () {
+                              _close();
+                              action.onPressed();
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          PositionedDirectional(
+            end: gutter,
+            bottom: bottom,
+            child: Semantics(
+              expanded: _expanded,
+              child: Tooltip(
+                message: _expanded
+                    ? 'Close quick desk actions'
+                    : 'Quick desk actions',
+                child: Material(
+                  color: AppColors.surface,
+                  shape: const CircleBorder(),
+                  elevation: 5,
+                  shadowColor: AppColors.primary,
+                  child: InkWell(
+                    key: const ValueKey('admin-quick-actions-fab'),
+                    onTap: _toggle,
+                    customBorder: const CircleBorder(),
+                    child: SizedBox.square(
+                      dimension: buttonSize,
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Ink(
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(
+                              colors: [
+                                AppColors.primaryBright,
+                                AppColors.primary,
+                              ],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                          ),
+                          child: AnimatedRotation(
+                            turns: _expanded ? 0.125 : 0,
+                            duration: reduceMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            child: const Icon(
+                              Icons.add_rounded,
+                              color: Colors.white,
+                              size: 26,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdminSpeedDialActionItem extends StatelessWidget {
+  const _AdminSpeedDialActionItem({
+    required this.action,
+    required this.onSelect,
+  });
+
+  final _QuickDashboardAction action;
+  final VoidCallback onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+    );
+
+    return Material(
+      color: AppColors.surface,
+      shape: shape,
+      elevation: 2,
+      shadowColor: AppColors.textPrimary.withValues(alpha: 0.35),
+      child: InkWell(
+        onTap: onSelect,
+        customBorder: shape,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: AppColors.primaryBright.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  action.icon,
+                  color: AppColors.primaryBright,
+                  size: 19,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      action.label,
+                      style: textTheme.labelLarge?.copyWith(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                      ),
+                    ),
+                    Text(
+                      action.subtitle,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Icon(
+                Icons.arrow_forward_rounded,
+                size: 17,
+                color: AppColors.primaryBright,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminPrimaryKpiData {
+  const _AdminPrimaryKpiData({
+    required this.label,
+    required this.value,
+    required this.helper,
+    required this.badgeLabel,
+    required this.badgeColor,
+    required this.icon,
+    required this.color,
+    required this.progress,
+    this.onTap,
+  });
+
+  final String label;
+  final String value;
+  final String helper;
+  final String badgeLabel;
+  final Color badgeColor;
+  final IconData icon;
+  final Color color;
+  final double progress;
+  final VoidCallback? onTap;
+}
+
+class _AdminSummaryCellData {
+  const _AdminSummaryCellData({
+    required this.value,
+    required this.label,
+    required this.accentColor,
+  });
+
+  final String value;
+  final String label;
+  final Color accentColor;
+}
+
+class _AdminOperationalQueueData {
+  const _AdminOperationalQueueData({
+    required this.title,
+    required this.subtitle,
+    required this.badgeLabel,
+    required this.badgeColor,
+    required this.icon,
+    required this.color,
+    this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final String badgeLabel;
+  final Color badgeColor;
+  final IconData icon;
+  final Color color;
+  final VoidCallback? onTap;
+}
+
+class _AdminOperationalSnapshotData {
+  const _AdminOperationalSnapshotData({
+    required this.controlTitle,
+    required this.controlSubtitle,
+    required this.openActionCount,
+    required this.primaryKpis,
+    required this.summaryCells,
+    required this.queues,
+  });
+
+  final String controlTitle;
+  final String controlSubtitle;
+  final int openActionCount;
+  final List<_AdminPrimaryKpiData> primaryKpis;
+  final List<_AdminSummaryCellData> summaryCells;
+  final List<_AdminOperationalQueueData> queues;
+
+  bool get hasContent =>
+      primaryKpis.isNotEmpty || summaryCells.isNotEmpty || queues.isNotEmpty;
+}
+
+class _AdminOperationalSnapshotView extends StatelessWidget {
+  const _AdminOperationalSnapshotView({super.key, required this.data});
+
+  final _AdminOperationalSnapshotData data;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (data.primaryKpis.isNotEmpty)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+              final columns = constraints.maxWidth >= 960
+                  ? 4
+                  : constraints.maxWidth >= 310 && !largeText
+                  ? 2
+                  : 1;
+              const spacing = 10.0;
+              final tileWidth =
+                  (constraints.maxWidth - (spacing * (columns - 1))) / columns;
+
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: [
+                  for (final kpi in data.primaryKpis)
+                    SizedBox(
+                      width: tileWidth,
+                      child: _AdminPrimaryKpiCard(data: kpi),
+                    ),
+                ],
+              );
+            },
+          ),
+        if (data.primaryKpis.isNotEmpty &&
+            (data.summaryCells.isNotEmpty || data.queues.isNotEmpty))
+          const SizedBox(height: 12),
+        if (data.summaryCells.isNotEmpty || data.queues.isNotEmpty)
+          _AdminOperationalControlCard(data: data),
+      ],
+    );
+  }
+}
+
+class _AdminPrimaryKpiCard extends StatelessWidget {
+  const _AdminPrimaryKpiCard({required this.data});
+
+  final _AdminPrimaryKpiData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final inner = Padding(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 13),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: data.color.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: data.color.withValues(alpha: 0.14),
+                  ),
+                ),
+                child: Icon(data.icon, color: data.color, size: 19),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: data.badgeColor.withValues(alpha: 0.09),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: data.badgeColor.withValues(alpha: 0.18),
+                      ),
+                    ),
+                    child: Text(
+                      data.badgeLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: data.badgeColor,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 10.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 15),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              data.value,
+              maxLines: 1,
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w900,
+                letterSpacing: -0.4,
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  data.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              if (data.onTap != null) ...[
+                const SizedBox(width: 4),
+                const Icon(
+                  Icons.arrow_outward_rounded,
+                  size: 14,
+                  color: AppColors.textMuted,
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            data.helper,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: AppColors.textMuted,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              minHeight: 5,
+              value: data.progress.clamp(0.0, 1.0),
+              backgroundColor: AppColors.surfaceMuted,
+              valueColor: AlwaysStoppedAnimation<Color>(data.color),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return PremiumCard(
+      padding: EdgeInsets.zero,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(23),
+        child: Material(
+          color: Colors.transparent,
+          child: data.onTap == null
+              ? inner
+              : InkWell(onTap: data.onTap, child: inner),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminOperationalControlCard extends StatelessWidget {
+  const _AdminOperationalControlCard({required this.data});
+
+  final _AdminOperationalSnapshotData data;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final hasOpenActions = data.openActionCount > 0;
+
+    return PremiumCard(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(
+                      color: AppColors.primary.withValues(alpha: 0.15),
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.tune_rounded,
+                    color: AppColors.primary,
+                    size: 18,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        data.controlTitle,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: AppColors.textPrimary,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        data.controlSubtitle,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: AppColors.textSecondary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                StatusBadge(
+                  label: hasOpenActions
+                      ? '${data.openActionCount} need action'
+                      : 'All clear',
+                  color: hasOpenActions
+                      ? AppColors.primaryBright
+                      : AppColors.primary,
+                ),
+              ],
+            ),
+            if (data.summaryCells.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 11,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceSoft,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: AppColors.stroke),
+                ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final largeText =
+                        MediaQuery.textScalerOf(context).scale(1) > 1.3;
+                    if (constraints.maxWidth < 260 || largeText) {
+                      return Wrap(
+                        spacing: 14,
+                        runSpacing: 10,
+                        children: [
+                          for (final cell in data.summaryCells)
+                            _AdminSummaryCellView(data: cell, centered: false),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        for (
+                          var index = 0;
+                          index < data.summaryCells.length;
+                          index++
+                        ) ...[
+                          if (index > 0)
+                            Container(
+                              width: 1,
+                              height: 30,
+                              margin: const EdgeInsets.symmetric(horizontal: 6),
+                              color: AppColors.stroke,
+                            ),
+                          Expanded(
+                            child: _AdminSummaryCellView(
+                              data: data.summaryCells[index],
+                              centered: true,
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+            if (data.queues.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              for (var index = 0; index < data.queues.length; index++) ...[
+                if (index > 0) const Divider(height: 1, color: AppColors.stroke),
+                _AdminOperationalQueueTile(item: data.queues[index]),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminSummaryCellView extends StatelessWidget {
+  const _AdminSummaryCellView({required this.data, required this.centered});
+
+  final _AdminSummaryCellData data;
+  final bool centered;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: centered
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            data.value,
+            maxLines: 1,
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: data.accentColor,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          data.label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: centered ? TextAlign.center : TextAlign.start,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: AppColors.textSecondary,
+            fontWeight: FontWeight.w700,
+            fontSize: 10.5,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AdminOperationalQueueTile extends StatelessWidget {
+  const _AdminOperationalQueueTile({required this.item});
+
+  final _AdminOperationalQueueData item;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 2),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  item.color.withValues(alpha: 0.14),
+                  item.color.withValues(alpha: 0.06),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(15),
+              border: Border.all(color: item.color.withValues(alpha: 0.16)),
+            ),
+            child: Icon(item.icon, color: item.color, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: AppColors.textPrimary,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  item.subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w700,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          StatusBadge(label: item.badgeLabel, color: item.badgeColor),
+          if (item.onTap != null) ...[
+            const SizedBox(width: 4),
+            const Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: AppColors.textMuted,
+            ),
+          ],
+        ],
+      ),
+    );
+
+    if (item.onTap == null) return row;
+    return InkWell(
+      onTap: item.onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: row,
+    );
+  }
+}
+
+class _AdminTrendSeriesConfig {
+  const _AdminTrendSeriesConfig({
+    required this.id,
+    required this.tabLabel,
+    required this.tabIcon,
+    required this.chartTitle,
+    required this.chartSubtitle,
+    required this.summaryBadgeLabel,
+    required this.summaryBadgeColor,
+    required this.accentColor,
+    required this.points,
+    this.unit = '',
+    this.unitPrefix = '',
+    required this.emptyMessage,
+  });
+
+  final String id;
+  final String tabLabel;
+  final IconData tabIcon;
+  final String chartTitle;
+  final String chartSubtitle;
+  final String summaryBadgeLabel;
+  final Color summaryBadgeColor;
+  final Color accentColor;
+  final List<MetricChartPoint> points;
+  final String unit;
+  final String unitPrefix;
+  final String emptyMessage;
+}
+
+class _AdminTabbedTrendCard extends StatefulWidget {
+  const _AdminTabbedTrendCard({
+    super.key,
+    required this.periodLabel,
+    required this.series,
+  });
+
+  final String periodLabel;
+  final List<_AdminTrendSeriesConfig> series;
+
+  @override
+  State<_AdminTabbedTrendCard> createState() => _AdminTabbedTrendCardState();
+}
+
+class _AdminTabbedTrendCardState extends State<_AdminTabbedTrendCard> {
+  int _selectedIndex = 0;
+
+  @override
+  void didUpdateWidget(covariant _AdminTabbedTrendCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_selectedIndex >= widget.series.length) {
+      _selectedIndex = 0;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.series.isEmpty) return const SizedBox.shrink();
+    final safeIndex = _selectedIndex.clamp(0, widget.series.length - 1);
+    final activeSeries = widget.series[safeIndex];
+
+    return PremiumCard(
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.series.length > 1) ...[
+              Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceMuted,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: AppColors.stroke),
+                ),
+                child: Row(
+                  children: [
+                    for (var index = 0; index < widget.series.length; index++)
+                      Expanded(
+                        child: _AdminTrendTabPill(
+                          label: widget.series[index].tabLabel,
+                          icon: widget.series[index].tabIcon,
+                          active: safeIndex == index,
+                          onTap: () => setState(() => _selectedIndex = index),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final badge = StatusBadge(
+                  label: activeSeries.summaryBadgeLabel,
+                  color: activeSeries.summaryBadgeColor,
+                );
+                final label = Text(
+                  widget.periodLabel,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                );
+                if (constraints.maxWidth < 260) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [label, const SizedBox(height: 6), badge],
+                  );
+                }
+                return Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(child: label),
+                    const SizedBox(width: 8),
+                    badge,
+                  ],
+                );
+              },
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Divider(height: 1, color: AppColors.stroke),
+            ),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              child: MetricTrendChart(
+                key: ValueKey<String>(activeSeries.id),
+                embedded: true,
+                title: activeSeries.chartTitle,
+                subtitle: activeSeries.chartSubtitle,
+                points: activeSeries.points,
+                accentColor: activeSeries.accentColor,
+                unit: activeSeries.unit,
+                unitPrefix: activeSeries.unitPrefix,
+                emptyMessage: activeSeries.emptyMessage,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminTrendTabPill extends StatelessWidget {
+  const _AdminTrendTabPill({
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: active,
+      label: '$label tab',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          constraints: const BoxConstraints(minHeight: 42),
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            color: active ? AppColors.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            border: active
+                ? Border.all(color: AppColors.primaryBright, width: 1.2)
+                : null,
+            boxShadow: active
+                ? [
+                    BoxShadow(
+                      color: AppColors.primary.withValues(alpha: 0.22),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 17,
+                color: active ? Colors.white : AppColors.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: active ? Colors.white : AppColors.textSecondary,
+                    fontWeight: active ? FontWeight.w900 : FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminBranchSnapshotsCard extends StatelessWidget {
+  const _AdminBranchSnapshotsCard({
+    required this.snapshots,
+    required this.canSeeMembers,
+    required this.canSeeAttendance,
+    required this.canSeeBilling,
+  });
+
+  final List<Map<String, dynamic>> snapshots;
+  final bool canSeeMembers;
+  final bool canSeeAttendance;
+  final bool canSeeBilling;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: AppColors.stroke.withValues(alpha: 0.78)),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.shadow.withValues(alpha: 0.08),
+            blurRadius: 16,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Column(
+        children: [
+          for (var i = 0; i < snapshots.length; i++) ...[
+            if (i > 0) const Divider(height: 18, color: AppColors.stroke),
+            Builder(
+              builder: (context) {
+                final snapshot = snapshots[i];
+                final active = snapshot['is_active'] != false;
+                final details = <String>[
+                  if (canSeeMembers)
+                    '${snapshot['members_count'] ?? 0} members',
+                  if (canSeeAttendance)
+                    '${snapshot['today_check_ins'] ?? 0} today',
+                  if (canSeeBilling)
+                    'Dues ${_formatCurrency(snapshot['pending_dues'] ?? 0)}',
+                ];
+                return Row(
+                  children: [
+                    Container(
+                      width: 46,
+                      height: 46,
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [
+                            AppColors.primary.withValues(alpha: 0.12),
+                            AppColors.primaryBright.withValues(alpha: 0.06),
+                          ],
+                        ),
+                        borderRadius: BorderRadius.circular(17),
+                      ),
+                      child: const Icon(
+                        Icons.storefront_rounded,
+                        color: AppColors.primary,
+                        size: 21,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            snapshot['name']?.toString() ?? 'Branch',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleSmall
+                                ?.copyWith(
+                                  color: AppColors.textPrimary,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                          ),
+                          if (details.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              details.join(' · '),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(
+                                    color: AppColors.textSecondary,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    StatusBadge(
+                      label: active ? 'Active' : 'Inactive',
+                      color: active ? AppColors.primary : AppColors.accentPurple,
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickDashboardAction {
+  const _QuickDashboardAction({
+    required this.label,
+    required this.subtitle,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String label;
+  final String subtitle;
+  final IconData icon;
+  final VoidCallback onPressed;
+}
+
 class _DashboardSectionPanel extends StatelessWidget {
   const _DashboardSectionPanel({
     required this.title,
+    this.icon = Icons.bolt_rounded,
+    this.accentColor = AppColors.primary,
+    this.actionLabel,
+    this.onAction,
     this.lines = const [],
     this.items = const [],
     this.emptyTitle,
@@ -10886,6 +14556,10 @@ class _DashboardSectionPanel extends StatelessWidget {
   });
 
   final String title;
+  final IconData icon;
+  final Color accentColor;
+  final String? actionLabel;
+  final VoidCallback? onAction;
   final List<String> lines;
   final List<_DashboardLineItem> items;
   final String? emptyTitle;
@@ -10893,36 +14567,127 @@ class _DashboardSectionPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fullWidth = MediaQuery.sizeOf(context).width < 600;
+    final fullWidth = MediaQuery.sizeOf(context).width < 980;
+    final theme = Theme.of(context);
     return SizedBox(
-      width: fullWidth ? double.infinity : 360,
-      child: PremiumCard(
+      width: fullWidth ? double.infinity : 370,
+      child: Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.90),
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(color: AppColors.stroke.withValues(alpha: 0.76)),
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.shadow.withValues(alpha: 0.08),
+              blurRadius: 16,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 14),
-            if (lines.isNotEmpty)
-              ...lines.map(
-                (line) => Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
+            Row(
+              children: [
+                Expanded(
                   child: Text(
-                    line,
-                    style: Theme.of(context).textTheme.bodyMedium,
+                    title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                 ),
-              ),
-            if (items.isNotEmpty)
-              ...items.map(
-                (item) => Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: item,
+                if (actionLabel != null && onAction != null)
+                  TextButton(
+                    onPressed: onAction,
+                    child: Text(
+                      actionLabel!,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (lines.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              for (var i = 0; i < lines.length; i++) ...[
+                if (i > 0) const Divider(height: 16, color: AppColors.stroke),
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: accentColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        lines[i],
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: AppColors.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
+              ],
+            ],
+            if (items.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              for (var i = 0; i < items.length; i++)
+                _DashboardLineItemRow(
+                  item: items[i],
+                  accentColor: accentColor,
+                  showDivider: i < items.length - 1,
+                ),
+            ],
             if (lines.isEmpty && items.isEmpty)
-              EmptyState(
-                title: emptyTitle ?? 'Nothing here yet',
-                message: emptyMessage ?? 'No data available yet.',
+              Padding(
+                padding: const EdgeInsets.only(top: 10, bottom: 4),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: accentColor.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(icon, color: accentColor, size: 19),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (emptyTitle != null)
+                            Text(
+                              emptyTitle!,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: AppColors.textPrimary,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          Text(
+                            emptyMessage ?? 'No data available yet.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: AppColors.textSecondary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
           ],
         ),
@@ -10931,41 +14696,272 @@ class _DashboardSectionPanel extends StatelessWidget {
   }
 }
 
-class _DashboardLineItem extends StatelessWidget {
+class _DashboardLineItem {
   const _DashboardLineItem({
     required this.title,
     required this.subtitle,
     this.trailing,
+    this.icon = Icons.bolt_rounded,
   });
 
   final String title;
   final String subtitle;
   final String? trailing;
+  final IconData icon;
+}
+
+class _DashboardLineItemRow extends StatelessWidget {
+  const _DashboardLineItemRow({
+    required this.item,
+    required this.accentColor,
+    required this.showDivider,
+  });
+
+  final _DashboardLineItem item;
+  final Color accentColor;
+  final bool showDivider;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceSoft,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.strokeStrong),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 11),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      accentColor.withValues(alpha: 0.12),
+                      accentColor.withValues(alpha: 0.06),
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Icon(item.icon, color: accentColor, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      item.subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (item.trailing != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: accentColor.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: accentColor.withValues(alpha: 0.18),
+                    ),
+                  ),
+                  child: Text(
+                    item.trailing!,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: accentColor,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
               ],
-            ),
+            ],
           ),
-          if (trailing != null)
-            Text(trailing!, style: Theme.of(context).textTheme.titleMedium),
+        ),
+        if (showDivider) const Divider(height: 1, color: AppColors.stroke),
+      ],
+    );
+  }
+}
+
+class _AdminSetupSlimPill extends StatelessWidget {
+  const _AdminSetupSlimPill({
+    required this.onboarding,
+    required this.visibleDestinationTitles,
+    required this.onContinueStep,
+    this.onOpenChecklist,
+    this.onDismiss,
+  });
+
+  final Map<String, dynamic> onboarding;
+  final Set<String> visibleDestinationTitles;
+  final ValueChanged<String> onContinueStep;
+  final VoidCallback? onOpenChecklist;
+  final VoidCallback? onDismiss;
+
+  bool _canAccessStep(Map<String, dynamic> step) {
+    final targetTitle = _onboardingStepTargetTitle(
+      step['key']?.toString() ?? '',
+    );
+    return visibleDestinationTitles.contains(targetTitle);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final steps = (onboarding['steps'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map(Map<String, dynamic>.from)
+        .toList();
+    final completedCount =
+        (onboarding['completed_count'] as num?)?.toInt() ??
+        steps.where((step) => step['completed'] == true).length;
+    final totalSteps =
+        (onboarding['total_steps'] as num?)?.toInt() ?? steps.length;
+    final nextStep = steps.cast<Map<String, dynamic>?>().firstWhere(
+      (step) =>
+          step != null &&
+          (step['completed'] as bool?) != true &&
+          _canAccessStep(step),
+      orElse: () => null,
+    );
+
+    final label = nextStep != null
+        ? 'Setup $completedCount/$totalSteps · Continue: ${nextStep['label']?.toString() ?? 'Next step'}'
+        : 'Setup $completedCount/$totalSteps · View setup checklist';
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AppColors.stroke.withValues(alpha: 0.85)),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.shadow.withValues(alpha: 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, 5),
+          ),
         ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                borderRadius: const BorderRadius.horizontal(
+                  left: Radius.circular(999),
+                  right: Radius.circular(999),
+                ),
+                onTap:
+                    onOpenChecklist ??
+                    (nextStep != null
+                        ? () => onContinueStep(
+                            nextStep['key']?.toString() ?? '',
+                          )
+                        : null),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.11),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.checklist_rounded,
+                              size: 14,
+                              color: AppColors.primary,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '$completedCount/$totalSteps',
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(
+                                    color: AppColors.primary,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(
+                                color: AppColors.textPrimary,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 12.5,
+                              ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 16,
+                        color: AppColors.primaryBright,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (onDismiss != null) ...[
+              Container(
+                width: 1,
+                height: 20,
+                color: AppColors.stroke.withValues(alpha: 0.8),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: IconButton(
+                  tooltip: 'Dismiss setup reminder',
+                  onPressed: onDismiss,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 34,
+                    height: 34,
+                  ),
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 17,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -10976,11 +14972,13 @@ class _GymOnboardingCard extends StatelessWidget {
     required this.onboarding,
     required this.visibleDestinationTitles,
     required this.onOpenStep,
+    this.embeddedInSheet = false,
   });
 
   final Map<String, dynamic> onboarding;
   final Set<String> visibleDestinationTitles;
   final ValueChanged<String> onOpenStep;
+  final bool embeddedInSheet;
 
   bool _canAccessStep(Map<String, dynamic> step) {
     final targetTitle = _onboardingStepTargetTitle(
@@ -10994,8 +14992,18 @@ class _GymOnboardingCard extends StatelessWidget {
     final steps = (onboarding['steps'] as List<dynamic>? ?? const [])
         .map((item) => Map<String, dynamic>.from(item as Map))
         .toList();
+    final completedCount =
+        onboarding['completed_count'] ??
+        steps.where((step) => step['completed'] == true).length;
+    final totalSteps = onboarding['total_steps'] ?? steps.length;
     final progress =
-        ((onboarding['progress_percent'] as num?)?.toDouble() ?? 0) / 100;
+        ((onboarding['progress_percent'] as num?)?.toDouble() ??
+            (steps.isEmpty
+                ? 0
+                : (steps.where((step) => step['completed'] == true).length /
+                          steps.length) *
+                      100)) /
+        100;
     final nextStep = steps.cast<Map<String, dynamic>?>().firstWhere(
       (step) =>
           step != null &&
@@ -11004,103 +15012,111 @@ class _GymOnboardingCard extends StatelessWidget {
       orElse: () => null,
     );
 
-    return RevealOnBuild(
-      delay: const Duration(milliseconds: 70),
-      child: PremiumCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Gym Setup Onboarding',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                ),
-                StatusBadge(
-                  label:
-                      '${onboarding['completed_count'] ?? 0}/${onboarding['total_steps'] ?? steps.length} done',
-                  color: AppColors.accent,
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              'Complete the core setup checklist before handing the workspace to the full team.',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                minHeight: 10,
-                value: progress.clamp(0.0, 1.0),
-                backgroundColor: AppColors.surfaceSoft,
-                valueColor: const AlwaysStoppedAnimation<Color>(
-                  AppColors.primaryBright,
+            Expanded(
+              child: Text(
+                embeddedInSheet ? 'Checklist progress' : 'Gym Setup Onboarding',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  color: AppColors.textPrimary,
+                  fontWeight: FontWeight.w900,
                 ),
               ),
             ),
-            const SizedBox(height: AppSpacing.lg),
-            ...steps.map(
-              (step) => Padding(
-                padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                child: PremiumCard(
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color:
-                              ((step['completed'] as bool? ?? false)
-                                      ? AppColors.success
-                                      : AppColors.warning)
-                                  .withValues(alpha: 0.16),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          (step['completed'] as bool? ?? false)
-                              ? Icons.check_circle_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                          color: (step['completed'] as bool? ?? false)
-                              ? AppColors.success
-                              : AppColors.warning,
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: Text(
-                          step['label']?.toString() ?? 'Setup step',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ),
-                      if (!(step['completed'] as bool? ?? false) &&
-                          _canAccessStep(step))
-                        TextButton(
-                          onPressed: () =>
-                              onOpenStep(step['key']?.toString() ?? ''),
-                          child: const Text('Open'),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
+            StatusBadge(
+              label: '$completedCount/$totalSteps done',
+              color: AppColors.accent,
             ),
-            if (nextStep != null) ...[
-              const SizedBox(height: AppSpacing.sm),
-              GradientButton(
-                label:
-                    'Continue: ${nextStep['label']?.toString() ?? 'Next setup step'}',
-                onPressed: () => onOpenStep(nextStep['key']?.toString() ?? ''),
-                expanded: true,
-              ),
-            ],
           ],
         ),
-      ),
+        if (!embeddedInSheet) ...[
+          const SizedBox(height: 6),
+          Text(
+            'Complete the core setup checklist before handing the workspace to the full team.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: AppColors.textSecondary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: LinearProgressIndicator(
+            minHeight: 8,
+            value: progress.clamp(0.0, 1.0),
+            backgroundColor: AppColors.stroke.withValues(alpha: 0.7),
+            valueColor: const AlwaysStoppedAnimation<Color>(AppColors.primary),
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (var i = 0; i < steps.length; i++) ...[
+          if (i > 0) const Divider(height: 1, color: AppColors.stroke),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color:
+                        ((steps[i]['completed'] as bool? ?? false)
+                                ? AppColors.success
+                                : AppColors.warning)
+                            .withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    (steps[i]['completed'] as bool? ?? false)
+                        ? Icons.check_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    size: 18,
+                    color: (steps[i]['completed'] as bool? ?? false)
+                        ? AppColors.success
+                        : AppColors.warning,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    steps[i]['label']?.toString() ?? 'Setup step',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                if (!(steps[i]['completed'] as bool? ?? false) &&
+                    _canAccessStep(steps[i]))
+                  TextButton(
+                    onPressed: () =>
+                        onOpenStep(steps[i]['key']?.toString() ?? ''),
+                    child: const Text('Open'),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        if (nextStep != null) ...[
+          const SizedBox(height: 10),
+          GradientButton(
+            label:
+                'Continue: ${nextStep['label']?.toString() ?? 'Next setup step'}',
+            onPressed: () => onOpenStep(nextStep['key']?.toString() ?? ''),
+            expanded: true,
+          ),
+        ],
+      ],
     );
+
+    if (embeddedInSheet) {
+      return Material(type: MaterialType.transparency, child: body);
+    }
+    return PremiumCard(child: body);
   }
 }
 
@@ -13202,33 +17218,19 @@ class _BillingDueSummary {
   final int memberCount;
 }
 
-enum _AttendanceWorkspaceTab {
-  today,
-  manual,
-  biometric,
-  history,
-  corrections,
-}
+enum _AttendanceWorkspaceTab { today, history }
 
 class _AttendanceWorkspaceSection extends StatefulWidget {
   const _AttendanceWorkspaceSection({
     super.key,
     required this.appUser,
     required this.repository,
-    required this.onOpenForm,
-    required this.onOpenMemberDetail,
     required this.canManageAttendance,
   });
 
   final AppUser appUser;
   final AdminRepository repository;
   final bool canManageAttendance;
-  final Future<void> Function(
-    _AdminFormType? type, {
-    Map<String, dynamic>? prefill,
-  })
-  onOpenForm;
-  final Future<void> Function(Map<String, dynamic>) onOpenMemberDetail;
 
   @override
   State<_AttendanceWorkspaceSection> createState() =>
@@ -13238,6 +17240,11 @@ class _AttendanceWorkspaceSection extends StatefulWidget {
 class _AttendanceWorkspaceSectionState
     extends State<_AttendanceWorkspaceSection> {
   _AttendanceWorkspaceTab _selectedTab = _AttendanceWorkspaceTab.today;
+  int _todayRequest = 0;
+  int _historyRequest = 0;
+  String? _optionsError;
+  String? _todayError;
+  String? _historyError;
   List<Map<String, dynamic>> _branches = const [];
   List<Map<String, dynamic>> _members = const [];
   List<Map<String, dynamic>> _todayItems = const [];
@@ -13250,46 +17257,31 @@ class _AttendanceWorkspaceSectionState
   int _historyLastPage = 1;
   int _todayPage = 1;
   int _todayLastPage = 1;
-  int _todayTotal = 0;
+  int? _todayTotal;
   List<Map<String, dynamic>> _currentPresence = const [];
-  int _pendingCorrectionsCount = 0;
+  int? _pendingCorrectionsCount;
   bool _busy = false;
   String? _error;
   String? _successMessage;
   final TextEditingController _historySearchController =
       TextEditingController();
-  final TextEditingController _manualNotesController = TextEditingController();
-  final TextEditingController _manualCheckedInAtController =
-      TextEditingController();
-  final TextEditingController _biometricNotesController =
-      TextEditingController();
-  final TextEditingController _biometricIdentifierController =
-      TextEditingController();
   final TextEditingController _startDateController = TextEditingController();
   final TextEditingController _endDateController = TextEditingController();
-  int? _selectedBranchId;
+  int? get _selectedBranchId => widget.repository.activeBranchId;
   int? _selectedMemberId;
   String _selectedMethod = '';
-  int? _manualBranchId;
-  int? _manualMemberId;
-  int? _biometricBranchId;
 
   bool get _canManageAttendance => widget.canManageAttendance;
 
   @override
   void initState() {
     super.initState();
-    _selectedBranchId = widget.repository.activeBranchId;
     _loadOptions();
   }
 
   @override
   void dispose() {
     _historySearchController.dispose();
-    _manualNotesController.dispose();
-    _manualCheckedInAtController.dispose();
-    _biometricNotesController.dispose();
-    _biometricIdentifierController.dispose();
     _startDateController.dispose();
     _endDateController.dispose();
     super.dispose();
@@ -13298,7 +17290,7 @@ class _AttendanceWorkspaceSectionState
   Future<void> _loadOptions() async {
     setState(() {
       _loadingOptions = true;
-      _error = null;
+      _optionsError = null;
     });
     try {
       final results = await Future.wait([
@@ -13313,24 +17305,13 @@ class _AttendanceWorkspaceSectionState
       setState(() {
         _branches = branches;
         _members = members;
-        if (_selectedBranchId != null &&
-            !branches.any(
-              (b) => (b['id'] as num?)?.toInt() == _selectedBranchId,
-            )) {
-          _selectedBranchId = null;
-        }
-        final defaultActionBranchId =
-            _selectedBranchId ?? (branches.firstOrNull?['id'] as num?)?.toInt();
-        _manualBranchId ??= defaultActionBranchId;
-        _biometricBranchId ??= defaultActionBranchId;
       });
-      await _loadToday();
-      await _loadHistory();
+      await Future.wait([_loadToday(), _loadHistory()]);
     } catch (exception) {
       if (!mounted) {
         return;
       }
-      setState(() => _error = userFacingError(exception));
+      setState(() => _optionsError = userFacingError(exception));
     } finally {
       if (mounted) {
         setState(() => _loadingOptions = false);
@@ -13357,52 +17338,59 @@ class _AttendanceWorkspaceSectionState
   }
 
   Future<void> _loadToday({bool reset = true}) async {
+    if (!reset && (_loadingToday || _loadingMoreToday || !_todayHasMore)) {
+      return;
+    }
+    final request = ++_todayRequest;
+    final query = _visitQuery;
+    final page = reset ? 1 : _todayPage + 1;
     setState(() {
-      if (reset) {
-        _loadingToday = true;
-        _todayPage = 1;
-        _todayLastPage = 1;
-      } else {
-        _loadingMoreToday = true;
-      }
-      _error = null;
+      _loadingToday = reset;
+      _loadingMoreToday = !reset;
+      _todayError = null;
     });
     try {
-      final overview = await widget.repository.fetchGymAttendanceTodayOverview(
-        page: _todayPage,
-        queryParameters: {
-          'branch_id': _selectedBranchId,
-          if (_selectedMemberId != null) 'member_id': _selectedMemberId,
-          if (_selectedMethod.isNotEmpty) 'check_in_method': _selectedMethod,
-          if (_historySearchController.text.trim().isNotEmpty)
-            'member_search': _historySearchController.text.trim(),
-        },
+      final future = widget.repository.fetchGymAttendanceTodayOverview(
+        page: page,
+        queryParameters: query,
       );
+      final hasFilters = query.length > 1;
+      final responses = await Future.wait([
+        future,
+        if (reset && hasFilters)
+          widget.repository.fetchGymAttendanceTodayOverview(
+            perPage: 1,
+            queryParameters: {'branch_id': _selectedBranchId},
+          ),
+      ]);
+      if (!mounted || request != _todayRequest) return;
+      final overview = responses.first;
       final response =
           overview['page'] as PaginatedResponse<Map<String, dynamic>>;
-      if (!mounted) {
-        return;
-      }
+      final summary = responses.last;
       setState(() {
         _currentPresence =
-            (overview['current_presence'] as List<Map<String, dynamic>>?) ??
+            (summary['current_presence'] as List<Map<String, dynamic>>?) ??
             const [];
         _pendingCorrectionsCount =
-            (overview['pending_corrections_count'] as int?) ?? 0;
+            (summary['pending_corrections_count'] as int?) ?? 0;
+        if (reset || !hasFilters) {
+          _todayTotal =
+              (summary['page'] as PaginatedResponse<Map<String, dynamic>>)
+                  .total;
+        }
         _todayItems = reset
             ? response.items
             : _mergeTodayItems(_todayItems, response.items);
         _todayPage = response.currentPage;
         _todayLastPage = response.lastPage;
-        _todayTotal = response.total;
       });
     } catch (exception) {
-      if (!mounted) {
-        return;
+      if (mounted && request == _todayRequest) {
+        setState(() => _todayError = userFacingError(exception));
       }
-      setState(() => _error = userFacingError(exception));
     } finally {
-      if (mounted) {
+      if (mounted && request == _todayRequest) {
         setState(() {
           _loadingToday = false;
           _loadingMoreToday = false;
@@ -13414,33 +17402,26 @@ class _AttendanceWorkspaceSectionState
   bool get _historyHasMore => _historyPage < _historyLastPage;
 
   Future<void> _loadHistory({bool reset = true}) async {
+    if (!reset && (_loadingHistory || !_historyHasMore)) return;
+    final request = ++_historyRequest;
+    final page = reset ? 1 : _historyPage + 1;
     setState(() {
       _loadingHistory = true;
-      _error = null;
-      if (reset) {
-        _historyPage = 1;
-        _historyLastPage = 1;
-      }
+      _historyError = null;
     });
     try {
       final response = await widget.repository.fetchGymAttendance(
-        page: _historyPage,
+        page: page,
         perPage: 20,
         queryParameters: {
-          'branch_id': _selectedBranchId,
-          if (_selectedMemberId != null) 'member_id': _selectedMemberId,
-          if (_selectedMethod.isNotEmpty) 'check_in_method': _selectedMethod,
-          if (_historySearchController.text.trim().isNotEmpty)
-            'member_search': _historySearchController.text.trim(),
-          if (_startDateController.text.trim().isNotEmpty)
-            'start_date': _startDateController.text.trim(),
-          if (_endDateController.text.trim().isNotEmpty)
-            'end_date': _endDateController.text.trim(),
+          ..._visitQuery,
+          if (_startDateController.text.isNotEmpty)
+            'start_date': _startDateController.text,
+          if (_endDateController.text.isNotEmpty)
+            'end_date': _endDateController.text,
         },
       );
-      if (!mounted) {
-        return;
-      }
+      if (!mounted || request != _historyRequest) return;
       setState(() {
         _historyItems = reset
             ? response.items
@@ -13449,19 +17430,20 @@ class _AttendanceWorkspaceSectionState
         _historyLastPage = response.lastPage;
       });
     } catch (exception) {
-      if (!mounted) {
-        return;
+      if (mounted && request == _historyRequest) {
+        setState(() => _historyError = userFacingError(exception));
       }
-      setState(() => _error = userFacingError(exception));
     } finally {
-      if (mounted) {
+      if (mounted && request == _historyRequest) {
         setState(() => _loadingHistory = false);
       }
     }
   }
 
   Future<void> _refreshActiveTab() async {
-    if (_selectedTab == _AttendanceWorkspaceTab.today) {
+    if (_optionsError != null) {
+      await _loadOptions();
+    } else if (_selectedTab == _AttendanceWorkspaceTab.today) {
       await _loadToday();
     } else if (_selectedTab == _AttendanceWorkspaceTab.history) {
       await _loadHistory();
@@ -13517,898 +17499,609 @@ class _AttendanceWorkspaceSectionState
     }
   }
 
-  Future<void> _submitManualAttendance() async {
-    if (!_canManageAttendance) {
-      setState(
-        () => _error =
-            'The manage_attendance permission is required to mark attendance.',
-      );
-      return;
-    }
-    if (_manualBranchId == null || _manualMemberId == null) {
-      setState(
-        () => _error =
-            'Select both branch and member before recording attendance.',
-      );
-      return;
-    }
-    final gymId = _gymIdForBranch(_manualBranchId);
-    if (gymId == null) {
-      setState(
-        () => _error =
-            'The selected branch has no gym scope. Refresh and try again.',
-      );
-      return;
-    }
-    final rawCheckedIn = _manualCheckedInAtController.text.trim();
-    final resolvedCheckedIn = rawCheckedIn.isNotEmpty
-        ? (DateTime.tryParse(
-                rawCheckedIn.replaceFirst(' ', 'T'),
-              )?.toIso8601String() ??
-              rawCheckedIn)
-        : DateTime.now().toIso8601String();
-    setState(() {
-      _busy = true;
-      _error = null;
-      _successMessage = null;
-    });
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await widget.repository.manualAttendance({
-        'gym_id': gymId,
-        'branch_id': _manualBranchId,
-        'member_id': _manualMemberId,
-        'checked_in_at': resolvedCheckedIn,
-        'notes': _manualNotesController.text.trim(),
-        'source_device': 'flutter_admin_app',
-      });
-      if (!mounted) {
-        return;
-      }
-      _manualNotesController.clear();
-      _manualCheckedInAtController.clear();
-      setState(() => _successMessage = 'Manual attendance recorded.');
-      await _loadToday();
-      await _loadHistory();
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Manual attendance recorded successfully.'),
-        ),
-      );
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _error = userFacingError(exception));
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
-    }
-  }
-
-  Future<void> _submitBiometricAttendance() async {
-    if (!_canManageAttendance) {
-      setState(
-        () => _error =
-            'The manage_attendance permission is required to scan attendance.',
-      );
-      return;
-    }
-    if (_biometricBranchId == null) {
-      setState(() => _error = 'Select a branch before scanning attendance.');
-      return;
-    }
-    final gymId = _gymIdForBranch(_biometricBranchId);
-    if (gymId == null) {
-      setState(
-        () => _error =
-            'The selected branch has no gym scope. Refresh and try again.',
-      );
-      return;
-    }
-    if (_biometricIdentifierController.text.trim().isEmpty) {
-      setState(
-        () => _error =
-            'Capture or enter the scanner identifier before submitting.',
-      );
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-      _successMessage = null;
-    });
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await widget.repository.biometricAttendance({
-        'gym_id': gymId,
-        'branch_id': _biometricBranchId,
-        'biometric_identifier': _biometricIdentifierController.text.trim(),
-        'notes': _biometricNotesController.text.trim(),
-        'source_device': 'flutter_admin_app_biometric_desk',
-      });
-      if (!mounted) {
-        return;
-      }
-      _biometricNotesController.clear();
-      _biometricIdentifierController.clear();
-      setState(() => _successMessage = 'Biometric attendance recorded.');
-      await _loadToday();
-      await _loadHistory();
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Biometric attendance recorded successfully.'),
-        ),
-      );
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _error = userFacingError(exception));
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
-    }
-  }
-
-  int? _gymIdForBranch(int? branchId) {
-    if (branchId != null) {
-      for (final branch in _branches) {
-        if ((branch['id'] as num?)?.toInt() == branchId) {
-          final gymId = (branch['gym_id'] as num?)?.toInt();
-          if (gymId != null) {
-            return gymId;
-          }
-        }
-      }
-    }
-
-    if (widget.repository.activeGymId != null) {
-      return widget.repository.activeGymId;
-    }
-
-    if (widget.appUser.gyms.length == 1) {
-      return (widget.appUser.gyms.first['id'] as num?)?.toInt();
-    }
-
-    return null;
-  }
-
-  List<Map<String, dynamic>> _branchScopedMembers() {
-    if (_manualBranchId == null &&
-        _biometricBranchId == null &&
-        _selectedBranchId == null) {
-      return _members;
-    }
-    final activeBranchId = _selectedTab == _AttendanceWorkspaceTab.manual
-        ? _manualBranchId
-        : _selectedTab == _AttendanceWorkspaceTab.biometric
-        ? _biometricBranchId
-        : _selectedBranchId;
-    if (activeBranchId == null) {
-      return _members;
-    }
-    final filtered = _members.where((member) {
-      final profile = _recordMap(member['member_profile']);
-      return (profile['branch_id'] as num?)?.toInt() == activeBranchId ||
-          (member['branch_id'] as num?)?.toInt() == activeBranchId;
-    }).toList();
-    return filtered.isEmpty ? _members : filtered;
-  }
-
-  Future<void> _openMemberDetail(Map<String, dynamic> item) async {
-    final member = _recordMap(item['member']);
-    final memberId =
-        (item['member_id'] as num?)?.toInt() ?? (member['id'] as num?)?.toInt();
-    if (memberId == null) {
-      return;
-    }
-    await widget.onOpenMemberDetail({
-      'id': memberId,
-      'name': member['name'] ?? 'Member',
-      'email': member['email'] ?? '',
-      'member_profile': {'branch_id': item['branch_id']},
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
-    final summaryCount = _selectedTab == _AttendanceWorkspaceTab.history
-        ? _historyItems.length
-        : _todayTotal;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Attendance Control Room',
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                  ),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    child: _successMessage != null
-                        ? StatusBadge(
-                            key: ValueKey(_successMessage),
-                            label: _successMessage!,
-                            color: AppColors.success,
-                            icon: Icons.check_circle_rounded,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Track today’s check-ins and handle manual, biometric, and Smart Hub entry from one branch-scoped attendance workspace.',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  _MiniHighlight(
-                    label: 'Visible branches',
-                    value: '${_branches.length}',
-                  ),
-                  _MiniHighlight(label: 'Members', value: '${_members.length}'),
-                  _MiniHighlight(label: 'Entries', value: '$summaryCount'),
-                  _MiniHighlight(
-                    label: 'In gym now',
-                    value: '${_currentPresence.length}',
-                  ),
-                  _MiniHighlight(
-                    label: 'Pending corrections',
-                    value: '$_pendingCorrectionsCount',
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: _AttendanceWorkspaceTab.values.map((tab) {
-                  final label = tab == _AttendanceWorkspaceTab.corrections &&
-                          _pendingCorrectionsCount > 0
-                      ? '${_tabLabel(tab)} ($_pendingCorrectionsCount)'
-                      : _tabLabel(tab);
-                  return ChoiceChip(
-                    label: Text(label),
-                    selected: _selectedTab == tab,
-                    onSelected: (_) {
-                      setState(() => _selectedTab = tab);
-                      _refreshActiveTab();
-                    },
-                  );
-                }).toList(),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        if (_isPermissionError(_error))
-          const Expanded(
-            child: EmptyState(
-              title: 'Permission denied',
-              message:
-                  'The current role needs manage_attendance access to use this attendance workspace.',
-              icon: Icons.lock_outline_rounded,
-            ),
-          )
-        else if (_loadingOptions)
-          const Expanded(
-            child: PremiumCard(
-              child: LoadingState(label: 'Loading attendance workspace...'),
-            ),
-          )
-        else
-          Expanded(child: _buildTabContent(context)),
-      ],
+    return SafeArea(
+      top: false,
+      left: false,
+      right: false,
+      child: _buildWorkspace(context),
     );
   }
 
-  Widget _buildTabContent(BuildContext context) {
-    switch (_selectedTab) {
-      case _AttendanceWorkspaceTab.today:
-        return Column(
-          children: [
-            _buildSharedFilters(showDateFilters: false),
-            const SizedBox(height: 16),
-            Expanded(
-              child: AsyncStateView(
-                isLoading: _loadingToday,
-                error: _error,
-                onRetry: _loadToday,
-                loadingChild: const _CollectionLoadingSkeleton(
-                  destinationTitle: 'Payments',
-                ),
-                isEmpty: _todayItems.isEmpty && !_loadingToday,
-                emptyTitle: 'No check-ins today',
-                emptyMessage:
-                    'Today’s attendance activity will appear here once members start checking in.',
-                emptyIcon: Icons.how_to_reg_rounded,
-                child: RefreshIndicator(
-                  onRefresh: _loadToday,
-                  child: ListView.separated(
-                    itemCount: _todayItems.length + (_todayHasMore ? 1 : 0),
-                    separatorBuilder: (_, __) => const SizedBox(height: 10),
-                    itemBuilder: (context, index) {
-                      if (index == _todayItems.length) {
-                        return Center(
-                          child: OutlinedButton.icon(
-                            onPressed: _loadingMoreToday
-                                ? null
-                                : () {
-                                    setState(() => _todayPage += 1);
-                                    _loadToday(reset: false);
-                                  },
-                            icon: _loadingMoreToday
-                                ? const SizedBox.square(
-                                    dimension: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.expand_more_rounded),
-                            label: Text(
-                              _loadingMoreToday
-                                  ? 'Loading...'
-                                  : 'Load more check-ins',
-                            ),
-                          ),
-                        );
-                      }
-                      return RevealOnBuild(
-                        delay: Duration(milliseconds: 40 * (index % 8)),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            _AttendanceLogCard(
-                              item: _todayItems[index],
-                              onTap: () =>
-                                  _openMemberDetail(_todayItems[index]),
-                            ),
-                            if (_canManageAttendance &&
-                                _isOpenVisit(_todayItems[index]))
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: TextButton.icon(
-                                  onPressed: _busy
-                                      ? null
-                                      : () =>
-                                            _checkoutVisit(_todayItems[index]),
-                                  icon: const Icon(Icons.logout_rounded),
-                                  label: const Text('Check out'),
-                                ),
-                              ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      case _AttendanceWorkspaceTab.manual:
-        final manualMembers = _branchScopedMembers();
-        final safeManualBranchId = _branches.any(
-          (b) => (b['id'] as num?)?.toInt() == _manualBranchId,
-        )
-            ? _manualBranchId
-            : null;
-        final safeManualMemberId = manualMembers.any(
-          (m) => (m['id'] as num?)?.toInt() == _manualMemberId,
-        )
-            ? _manualMemberId
-            : null;
-        return ListView(
-          children: [
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Manual Attendance',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<int>(
-                    initialValue: safeManualBranchId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Branch'),
-                    items: _branches
-                        .where((b) => (b['id'] as num?)?.toInt() != null)
-                        .map(
-                          (branch) => DropdownMenuItem<int>(
-                            value: (branch['id'] as num).toInt(),
-                            child: Text(branch['name']?.toString() ?? 'Branch'),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: _canManageAttendance
-                        ? (value) => setState(() {
-                            _manualBranchId = value;
-                            _manualMemberId = null;
-                          })
-                        : null,
-                  ),
-                  const SizedBox(height: 14),
-                  DropdownButtonFormField<int>(
-                    initialValue: safeManualMemberId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Member'),
-                    items: manualMembers
-                        .where((m) => (m['id'] as num?)?.toInt() != null)
-                        .map(
-                          (member) => DropdownMenuItem<int>(
-                            value: (member['id'] as num).toInt(),
-                            child: Text(member['name']?.toString() ?? 'Member'),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: _canManageAttendance
-                        ? (value) => setState(() => _manualMemberId = value)
-                        : null,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _manualCheckedInAtController,
-                    readOnly: true,
-                    onTap: _canManageAttendance
-                        ? () => _pickDateTimeInto(
-                              context,
-                              _manualCheckedInAtController,
-                              onChanged: () => setState(() {}),
-                            )
-                        : null,
-                    decoration: InputDecoration(
-                      labelText: 'Check-in time (optional, defaults to now)',
-                      suffixIcon: _manualCheckedInAtController.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear_rounded, size: 18),
-                              onPressed: () => setState(
-                                () => _manualCheckedInAtController.clear(),
-                              ),
-                            )
-                          : const Icon(Icons.schedule_rounded, size: 18),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _manualNotesController,
-                    minLines: 2,
-                    maxLines: 3,
-                    decoration: const InputDecoration(labelText: 'Notes'),
-                  ),
-                  if (_error != null && !_isPermissionError(_error)) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _error!,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.bodySmall?.copyWith(color: AppColors.error),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  GradientButton(
-                    label: 'Record Manual Check-in',
-                    icon: Icons.how_to_reg_rounded,
-                    loading: _busy,
-                    expanded: true,
-                    onPressed: _canManageAttendance
-                        ? _submitManualAttendance
-                        : null,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        );
-      case _AttendanceWorkspaceTab.biometric:
-        final safeBioBranchId = _branches.any(
-          (b) => (b['id'] as num?)?.toInt() == _biometricBranchId,
-        )
-            ? _biometricBranchId
-            : null;
-        return ListView(
-          children: [
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Biometric Desk',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Use the identifier returned by your enrolled fingerprint, face, or access-control scanner. The member must have an active membership and biometric attendance enabled in their gym profile.',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 14),
-                  DropdownButtonFormField<int>(
-                    initialValue: safeBioBranchId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Branch'),
-                    items: _branches
-                        .where((b) => (b['id'] as num?)?.toInt() != null)
-                        .map(
-                          (branch) => DropdownMenuItem<int>(
-                            value: (branch['id'] as num).toInt(),
-                            child: Text(branch['name']?.toString() ?? 'Branch'),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: _canManageAttendance
-                        ? (value) => setState(() => _biometricBranchId = value)
-                        : null,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _biometricIdentifierController,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    textInputAction: TextInputAction.done,
-                    onFieldSubmitted: (_) {
-                      if (_canManageAttendance && !_busy) {
-                        _submitBiometricAttendance();
-                      }
-                    },
-                    decoration: const InputDecoration(
-                      labelText: 'Scanner identifier',
-                      hintText: 'Scan or enter the enrolled identifier',
-                      prefixIcon: Icon(Icons.fingerprint_rounded),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _biometricNotesController,
-                    minLines: 2,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Notes (optional)',
-                    ),
-                  ),
-                  if (_error != null && !_isPermissionError(_error)) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _error!,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.bodySmall?.copyWith(color: AppColors.error),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  GradientButton(
-                    label: 'Record Biometric Check-in',
-                    icon: Icons.fingerprint_rounded,
-                    loading: _busy,
-                    expanded: true,
-                    onPressed: _canManageAttendance
-                        ? _submitBiometricAttendance
-                        : null,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        );
-      case _AttendanceWorkspaceTab.history:
-        return Column(
-          children: [
-            _buildSharedFilters(showDateFilters: true),
-            const SizedBox(height: 16),
-            Expanded(
-              child: AsyncStateView(
-                isLoading: _loadingHistory,
-                error: _error,
-                onRetry: _loadHistory,
-                loadingChild: const _CollectionLoadingSkeleton(
-                  destinationTitle: 'Payments',
-                ),
-                isEmpty: _historyItems.isEmpty && !_loadingHistory,
-                emptyTitle: 'No attendance history',
-                emptyMessage:
-                    'Attendance history will appear here once the selected scope has recorded check-ins.',
-                emptyIcon: Icons.history_rounded,
-                child: RefreshIndicator(
-                  onRefresh: _loadHistory,
-                  child: ListView.separated(
-                    itemCount: _historyItems.length + (_historyHasMore ? 1 : 0),
-                    separatorBuilder: (_, __) => const SizedBox(height: 10),
-                    itemBuilder: (context, index) {
-                      if (index == _historyItems.length) {
-                        return Center(
-                          child: OutlinedButton.icon(
-                            onPressed: _loadingHistory
-                                ? null
-                                : () {
-                                    setState(() => _historyPage += 1);
-                                    _loadHistory(reset: false);
-                                  },
-                            icon: const Icon(Icons.expand_more_rounded),
-                            label: const Text('Load more'),
-                          ),
-                        );
-                      }
-                      return RevealOnBuild(
-                        delay: Duration(milliseconds: 40 * (index % 8)),
-                        child: _AttendanceLogCard(
-                          item: _historyItems[index],
-                          onTap: () => _openMemberDetail(_historyItems[index]),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      case _AttendanceWorkspaceTab.corrections:
-        return AttendanceCorrectionsView(
-          appUser: widget.appUser,
-          repository: widget.repository,
-          members: _members,
-          selectedBranchId: _selectedBranchId,
-          onChanged: () {
-            _loadToday();
-            _loadHistory();
-          },
-        );
-    }
-  }
+  Widget _buildWorkspace(BuildContext context) {
+    final header = _buildOverview(context);
+    final today = _selectedTab == _AttendanceWorkspaceTab.today;
+    final items = today ? _todayItems : _historyItems;
+    final loading = today ? _loadingToday : _loadingHistory;
+    final error = today ? _todayError : _historyError;
+    final hasMore = today ? _todayHasMore : _historyHasMore;
 
-  Widget _buildSharedFilters({required bool showDateFilters}) {
-    final safeBranchId = _branches.any(
-      (b) => (b['id'] as num?)?.toInt() == _selectedBranchId,
-    )
-        ? _selectedBranchId
-        : null;
-    final safeMemberId = _members.any(
-      (m) => (m['id'] as num?)?.toInt() == _selectedMemberId,
-    )
-        ? _selectedMemberId
-        : null;
-    const allowedMethods = <String>[
-      '',
-      'manual',
-      'biometric',
-      'smart_attendance',
-    ];
-    final safeMethod = allowedMethods.contains(_selectedMethod)
-        ? (_selectedMethod.isEmpty ? null : _selectedMethod)
-        : null;
-
-    return PremiumCard(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final narrow = constraints.maxWidth < 520;
-          final searchField = TextField(
-            controller: _historySearchController,
-            onSubmitted: (_) {
-              _loadToday();
-              _loadHistory();
-            },
-            decoration: const InputDecoration(
-              hintText: 'Search member name or email',
-              prefixIcon: Icon(Icons.search_rounded),
-            ),
-          );
-          final branchField = DropdownButtonFormField<int?>(
-            initialValue: safeBranchId,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Branch'),
-            items: [
-              const DropdownMenuItem<int?>(
-                value: null,
-                child: Text('All branches'),
-              ),
-              ..._branches
-                  .where((b) => (b['id'] as num?)?.toInt() != null)
-                  .map(
-                    (branch) => DropdownMenuItem<int?>(
-                      value: (branch['id'] as num).toInt(),
-                      child: Text(branch['name']?.toString() ?? 'Branch'),
-                    ),
-                  ),
-            ],
-            onChanged: (value) {
-              setState(() => _selectedBranchId = value);
-              _loadToday();
-              _loadHistory();
-            },
-          );
-          final memberField = DropdownButtonFormField<int?>(
-            initialValue: safeMemberId,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Member'),
-            items: [
-              const DropdownMenuItem<int?>(
-                value: null,
-                child: Text('All members'),
-              ),
-              ..._members
-                  .where((m) => (m['id'] as num?)?.toInt() != null)
-                  .map(
-                    (member) => DropdownMenuItem<int?>(
-                      value: (member['id'] as num).toInt(),
-                      child: Text(member['name']?.toString() ?? 'Member'),
-                    ),
-                  ),
-            ],
-            onChanged: (value) {
-              setState(() => _selectedMemberId = value);
-              _loadToday();
-              _loadHistory();
-            },
-          );
-          final methodField = DropdownButtonFormField<String>(
-            initialValue: safeMethod,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Method'),
-            items: const [
-              DropdownMenuItem<String>(
-                value: '',
-                child: Text('All methods'),
-              ),
-              DropdownMenuItem<String>(
-                value: 'manual',
-                child: Text('Manual'),
-              ),
-              DropdownMenuItem<String>(
-                value: 'biometric',
-                child: Text('Biometric'),
-              ),
-              DropdownMenuItem<String>(
-                value: 'smart_attendance',
-                child: Text('Smart Hub / BLE'),
-              ),
-            ],
-            onChanged: (value) {
-              setState(() => _selectedMethod = value ?? '');
-              _loadToday();
-              _loadHistory();
-            },
-          );
-          final startField = TextFormField(
-            controller: _startDateController,
-            readOnly: true,
-            onTap: () => _pickIsoDateInto(
-              context,
-              _startDateController,
-              onChanged: () => setState(() {}),
-            ),
-            decoration: InputDecoration(
-              labelText: 'Start date',
-              suffixIcon: _startDateController.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear_rounded, size: 18),
-                      onPressed: () {
-                        setState(() => _startDateController.clear());
-                        _loadHistory();
-                      },
-                    )
-                  : const Icon(Icons.calendar_today_rounded, size: 18),
-            ),
-          );
-          final endField = TextFormField(
-            controller: _endDateController,
-            readOnly: true,
-            onTap: () => _pickIsoDateInto(
-              context,
-              _endDateController,
-              onChanged: () => setState(() {}),
-            ),
-            decoration: InputDecoration(
-              labelText: 'End date',
-              suffixIcon: _endDateController.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear_rounded, size: 18),
-                      onPressed: () {
-                        setState(() => _endDateController.clear());
-                        _loadHistory();
-                      },
-                    )
-                  : const Icon(Icons.calendar_today_rounded, size: 18),
-            ),
-          );
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (narrow) ...[
-                searchField,
-                const SizedBox(height: 12),
-                branchField,
-              ] else
-                Row(
+    return RefreshIndicator(
+      onRefresh: _refreshActiveTab,
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(child: header),
+          if (_loadingOptions || _optionsError != null)
+            SliverToBoxAdapter(
+              child: _loadingOptions
+                  ? const LoadingState(label: 'Loading attendance workspace…')
+                  : ErrorState(message: _optionsError!, onRetry: _loadOptions),
+            )
+          else ...[
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(child: searchField),
-                    const SizedBox(width: 12),
-                    SizedBox(width: 190, child: branchField),
+                    Text(
+                      today ? 'Today’s check-ins' : 'Attendance history',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    _buildSearchBar(showDateFilters: !today),
                   ],
                 ),
-              const SizedBox(height: 14),
-              if (narrow) ...[
-                memberField,
-                const SizedBox(height: 12),
-                methodField,
-              ] else
-                Row(
-                  children: [
-                    Expanded(child: memberField),
-                    const SizedBox(width: 12),
-                    Expanded(child: methodField),
-                  ],
-                ),
-              if (showDateFilters) ...[
-                const SizedBox(height: 14),
-                if (narrow) ...[
-                  startField,
-                  const SizedBox(height: 12),
-                  endField,
-                ] else
-                  Row(
-                    children: [
-                      Expanded(child: startField),
-                      const SizedBox(width: 12),
-                      Expanded(child: endField),
-                    ],
+              ),
+            ),
+            if (loading && items.isEmpty)
+              const SliverToBoxAdapter(
+                child: LoadingState(label: 'Loading check-ins…'),
+              )
+            else if (loading)
+              const SliverToBoxAdapter(child: LinearProgressIndicator())
+            else if (error != null)
+              SliverToBoxAdapter(
+                child: ErrorState(message: error, onRetry: _refreshActiveTab),
+              )
+            else if (items.isEmpty)
+              SliverToBoxAdapter(child: _buildEmptyCheckIns(context, today)),
+            if (error == null)
+              SliverList.builder(
+                itemCount: items.length,
+                itemBuilder: (context, index) {
+                  final item = items[index];
+                  return _AttendanceLogCard(
+                    item: item,
+                    onCheckout: today && _canManageAttendance && _isOpenVisit(item)
+                        ? () => _checkoutVisit(item)
+                        : null,
+                    checkoutBusy: _busy,
+                  );
+                },
+              ),
+            if (hasMore && error == null)
+              SliverToBoxAdapter(
+                child: Center(
+                  child: GradientButton(
+                    label: 'Load more check-ins',
+                    icon: Icons.expand_more_rounded,
+                    variant: GradientButtonVariant.secondary,
+                    loading: today ? _loadingMoreToday : _loadingHistory,
+                    onPressed: today
+                        ? () => _loadToday(reset: false)
+                        : () => _loadHistory(reset: false),
                   ),
-                const SizedBox(height: 14),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: OutlinedButton.icon(
-                    onPressed: _loadHistory,
-                    icon: const Icon(Icons.filter_alt_rounded),
-                    label: const Text('Apply filters'),
-                  ),
                 ),
-              ],
-            ],
-          );
-        },
+              ),
+          ],
+          const SliverToBoxAdapter(child: SizedBox(height: 20)),
+        ],
       ),
     );
   }
 
-  String _tabLabel(_AttendanceWorkspaceTab tab) {
-    switch (tab) {
-      case _AttendanceWorkspaceTab.today:
-        return 'Today Check-ins';
-      case _AttendanceWorkspaceTab.manual:
-        return 'Manual Attendance';
-      case _AttendanceWorkspaceTab.biometric:
-        return 'Biometric Desk';
-      case _AttendanceWorkspaceTab.history:
-        return 'Attendance History';
-      case _AttendanceWorkspaceTab.corrections:
-        return 'Corrections';
-    }
+  Widget _buildOverview(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Today', style: theme.titleMedium),
+              const SizedBox(height: 8),
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildMetric(theme, 'Check-ins', _todayTotal),
+                    const VerticalDivider(width: 1, color: AppColors.stroke),
+                    _buildMetric(
+                      theme,
+                      'In gym now',
+                      _todayTotal == null ? null : _currentPresence.length,
+                    ),
+                    const VerticalDivider(width: 1, color: AppColors.stroke),
+                    _buildMetric(theme, 'Corrections', _pendingCorrectionsCount),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1, color: AppColors.stroke),
+        const SizedBox(height: 12),
+        if (_canManageAttendance) ...[
+          GradientButton(
+            label: 'Manual check-in',
+            icon: Icons.person_add_alt_1_rounded,
+            expanded: true,
+            onPressed: _loadingOptions || _optionsError != null
+                ? null
+                : _openManualCheckIn,
+          ),
+          const SizedBox(height: 8),
+        ],
+        GradientButton(
+          label: 'Corrections',
+          icon: Icons.fact_check_outlined,
+          variant: GradientButtonVariant.secondary,
+          expanded: true,
+          onPressed: _openCorrections,
+        ),
+        if (_successMessage != null || _error != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _error ?? _successMessage!,
+            style: theme.bodySmall?.copyWith(
+              color: _error == null ? AppColors.success : AppColors.error,
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        AtlasPillTabBar(
+          surface: AppColors.surfaceOverlay,
+          borderColor: AppColors.stroke,
+          expand: true,
+          children: [
+            _buildTab(
+              _AttendanceWorkspaceTab.today,
+              'Today',
+              Icons.today_rounded,
+            ),
+            _buildTab(
+              _AttendanceWorkspaceTab.history,
+              'History',
+              Icons.history_rounded,
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
+  }
+
+  Widget _buildMetric(TextTheme theme, String label, int? value) {
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(value?.toString() ?? '—', style: theme.headlineMedium),
+            Text(label, style: theme.bodySmall, textAlign: TextAlign.center),
+          ],
+        ),
+      ),
+    );
+  }
+
+  AtlasPillTab _buildTab(
+    _AttendanceWorkspaceTab tab,
+    String label,
+    IconData icon,
+  ) {
+    return AtlasPillTab(
+      label: label,
+      icon: icon,
+      active: _selectedTab == tab,
+      activeColor: AppColors.primary,
+      activeBorderColor: AppColors.primaryBright,
+      inactiveColor: AppColors.textSecondary,
+      compact: true,
+      onTap: () {
+        if (_selectedTab == tab) return;
+        setState(() => _selectedTab = tab);
+        if (!_loadingOptions && _optionsError == null) _refreshActiveTab();
+      },
+    );
+  }
+
+  Widget _attendanceIcon(IconData icon, {double size = 36}) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: AppColors.primary.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Icon(icon, size: 21, color: AppColors.primary),
+    );
+  }
+
+  Widget _buildEmptyCheckIns(BuildContext context, bool today) {
+    final filtering = _hasListFilters || (!today && _hasDateFilters);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 20),
+      child: Column(
+        children: [
+          _attendanceIcon(
+            today ? Icons.qr_code_scanner_rounded : Icons.history_rounded,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            filtering
+                ? 'No matching check-ins'
+                : today
+                ? 'No check-ins yet'
+                : 'No attendance history',
+            style: Theme.of(context).textTheme.titleSmall,
+            textAlign: TextAlign.center,
+          ),
+          Text(
+            filtering
+                ? 'Try another search or filter.'
+                : 'New entries will appear here.',
+            style: Theme.of(context).textTheme.bodySmall,
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openCorrections() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => AttendanceCorrectionsView(
+      appUser: widget.appUser,
+      repository: widget.repository,
+      members: _members,
+      selectedBranchId: _selectedBranchId,
+      showAsSheet: true,
+      onChanged: () {
+        if (!mounted) return;
+        _loadToday();
+        if (_selectedTab == _AttendanceWorkspaceTab.history) _loadHistory();
+      },
+    ),
+  );
+
+  Future<void> _openManualCheckIn() async {
+    final saved = await showManualCheckInSheet(
+      context,
+      repository: widget.repository,
+      branches: _branches,
+      members: _members,
+      fallbackGymId: widget.appUser.gyms.length == 1
+          ? attendanceRecordId(widget.appUser.gyms.first['id'])
+          : null,
+    );
+    if (saved != true || !mounted) return;
+    setState(() {
+      _error = null;
+      _successMessage = 'Manual check-in recorded.';
+    });
+    await Future.wait([_loadToday(), _loadHistory()]);
+  }
+
+  bool get _hasListFilters =>
+      _selectedMemberId != null ||
+      _selectedMethod.isNotEmpty ||
+      _historySearchController.text.trim().isNotEmpty;
+
+  bool get _hasDateFilters =>
+      _startDateController.text.isNotEmpty ||
+      _endDateController.text.isNotEmpty;
+
+  Map<String, dynamic> get _visitQuery => {
+    'branch_id': _selectedBranchId,
+    if (_selectedMemberId != null) 'member_id': _selectedMemberId,
+    if (_selectedMethod.isNotEmpty) 'check_in_method': _selectedMethod,
+    if (_historySearchController.text.trim().isNotEmpty)
+      'member_search': _historySearchController.text.trim(),
+  };
+
+  Widget _buildSearchBar({required bool showDateFilters}) {
+    final filtersApplied =
+        _selectedMemberId != null ||
+        _selectedMethod.isNotEmpty ||
+        (showDateFilters && _hasDateFilters);
+    return Row(
+      children: [
+        Expanded(
+          child: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _historySearchController,
+            builder: (context, value, _) => TextField(
+              controller: _historySearchController,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _refreshActiveTab(),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'Search name or email',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: value.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        onPressed: () {
+                          _historySearchController.clear();
+                          _refreshActiveTab();
+                        },
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        AdminHeaderActionButton(
+          icon: filtersApplied ? Icons.filter_alt_rounded : Icons.tune_rounded,
+          tooltip: filtersApplied
+              ? 'Attendance filters applied'
+              : 'Attendance filters',
+          onTap: () => _openFilters(showDateFilters: showDateFilters),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openFilters({required bool showDateFilters}) async {
+    final start = TextEditingController(text: _startDateController.text);
+    final end = TextEditingController(text: _endDateController.text);
+    var startDate = start.text;
+    var endDate = end.text;
+    var memberId = _selectedMemberId;
+    var method = _selectedMethod;
+    final applied = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => DisposableControllerScope(
+        controllers: [start, end],
+        child: StatefulBuilder(
+          builder: (context, updateSheet) {
+            final invalidRange =
+                start.text.isNotEmpty &&
+                end.text.isNotEmpty &&
+                start.text.compareTo(end.text) > 0;
+            final theme = Theme.of(context).textTheme;
+            return DecoratedBox(
+              decoration: const BoxDecoration(
+                color: AppColors.surfaceSoft,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    24, 24, 24, 24 + MediaQuery.viewInsetsOf(context).bottom,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 44,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: AppColors.textSecondary.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Attendance filters',
+                              style: theme.headlineSmall,
+                            ),
+                          ),
+                          const AdminSheetCloseButton(
+                            tooltip: 'Close attendance filters',
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Find check-ins in the current gym and branch.',
+                        style: theme.bodyMedium,
+                      ),
+                      const SizedBox(height: 20),
+                      AttendanceMemberField(
+                        member: memberId == null
+                            ? null
+                            : _members.where(
+                                (member) =>
+                                    attendanceRecordId(member['id']) == memberId,
+                              ).firstOrNull,
+                        placeholder: 'All members',
+                        onTap: () async {
+                          final selected = await showAttendanceMemberPicker(
+                            context,
+                            members: _members,
+                            selectedId: memberId,
+                            allowAll: true,
+                          );
+                          if (!context.mounted || selected == null) return;
+                          updateSheet(
+                            () => memberId = attendanceRecordId(selected['id']),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                      DropdownButtonFormField<String>(
+                        initialValue: method,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Check-in method',
+                          prefixIcon: Icon(Icons.how_to_reg_outlined),
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: '',
+                            child: Text('All methods'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'manual',
+                            child: Text('Manual'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'biometric',
+                            child: Text('Biometric'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'smart_attendance',
+                            child: Text('Smart Hub / BLE'),
+                          ),
+                        ],
+                        onChanged: (value) => method = value ?? '',
+                      ),
+                      if (showDateFilters) ...[
+                        const SizedBox(height: 20),
+                        Text('Date range', style: theme.titleMedium),
+                        const SizedBox(height: 12),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final startField = _buildFilterDate(
+                              context, 'Start date', start, updateSheet,
+                            );
+                            final endField = _buildFilterDate(
+                              context, 'End date', end, updateSheet,
+                            );
+                            final sideBySide = constraints.maxWidth >= 300 &&
+                                MediaQuery.textScalerOf(context).scale(14) <= 18;
+                            return sideBySide
+                                ? Row(
+                                    children: [
+                                      Expanded(child: startField),
+                                      const SizedBox(width: 12),
+                                      Expanded(child: endField),
+                                    ],
+                                  )
+                                : Column(
+                                    children: [
+                                      startField,
+                                      const SizedBox(height: 12),
+                                      endField,
+                                    ],
+                                  );
+                          },
+                        ),
+                        if (invalidRange) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'End date must be on or after start date.',
+                            style: theme.bodySmall?.copyWith(color: AppColors.error),
+                          ),
+                        ],
+                      ],
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(0, 44),
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              onPressed: () => Navigator.pop(sheetContext, false),
+                              child: const Text('Clear filters', textAlign: TextAlign.center),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: GradientButton(
+                              label: 'Apply filters',
+                              icon: Icons.check_rounded,
+                              expanded: true,
+                              onPressed: invalidRange && showDateFilters
+                                  ? null
+                                  : () {
+                                      startDate = start.text;
+                                      endDate = end.text;
+                                      Navigator.pop(sheetContext, true);
+                                    },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    if (!mounted || applied == null) return;
+    setState(() {
+      _selectedMemberId = applied ? memberId : null;
+      _selectedMethod = applied ? method : '';
+      if (showDateFilters) {
+        _startDateController.text = applied ? startDate : '';
+        _endDateController.text = applied ? endDate : '';
+      }
+    });
+    await _refreshActiveTab();
+  }
+
+  Widget _buildFilterDate(
+    BuildContext context,
+    String label,
+    TextEditingController controller,
+    StateSetter updateSheet,
+  ) {
+    return TextFormField(
+      controller: controller,
+      style: Theme.of(context).textTheme.bodyMedium,
+      readOnly: true,
+      onTap: () => _pickIsoDateInto(
+        context,
+        controller,
+        onChanged: () => updateSheet(() {}),
+      ),
+      decoration: InputDecoration(
+        labelText: label,
+        suffixIcon: controller.text.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Clear ${label.toLowerCase()}',
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: () => updateSheet(controller.clear),
+              ),
+      ),
+    );
   }
 }
 
 class _AttendanceLogCard extends StatelessWidget {
-  const _AttendanceLogCard({required this.item, required this.onTap});
+  const _AttendanceLogCard({
+    required this.item,
+    this.onCheckout,
+    this.checkoutBusy = false,
+  });
 
   final Map<String, dynamic> item;
-  final VoidCallback onTap;
+  final VoidCallback? onCheckout;
+  final bool checkoutBusy;
 
   @override
   Widget build(BuildContext context) {
     final member = _recordMap(item['member']);
+    final memberName = member['name']?.toString() ?? 'Member';
     final branch = _recordMap(item['branch']);
     final checkedInBy = _recordMap(item['checked_in_by_user']);
     final method =
@@ -14434,1387 +18127,80 @@ class _AttendanceLogCard extends StatelessWidget {
       ),
     };
 
-    return PremiumCard(
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      member['name']?.toString() ?? 'Attendance',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      branch['name']?.toString() ?? 'Branch not available',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ],
-                ),
-              ),
-              StatusBadge(
-                label: methodLabel,
-                color: methodColor,
-                icon: methodIcon,
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            children: [
-              _MiniMetric(
-                label: 'Check-in',
-                value: _formatDateTime(item['checked_in_at']),
-                icon: Icons.login_rounded,
-              ),
-              _MiniMetric(
-                label: 'Check-out',
-                value: checkedOutAt != null
-                    ? _formatDateTime(checkedOutAt)
-                    : 'Open visit',
-                icon: checkedOutAt != null
-                    ? Icons.logout_rounded
-                    : Icons.timelapse_rounded,
-              ),
-              _MiniMetric(
-                label: 'Checked by',
-                value: checkedInBy['name']?.toString() ?? 'System',
-                icon: Icons.badge_rounded,
-              ),
-            ],
-          ),
-          if (item['notes']?.toString().isNotEmpty == true) ...[
-            const SizedBox(height: 12),
-            Text(
-              item['notes'].toString(),
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-enum _TrialStatusFilter {
-  all,
-  pending,
-  accepted,
-  completed,
-  converted,
-  rejected,
-}
-
-class _TrialRequestsWorkspaceSection extends StatefulWidget {
-  const _TrialRequestsWorkspaceSection({
-    super.key,
-    required this.appUser,
-    required this.repository,
-    required this.onOpenMemberDetail,
-  });
-
-  final AppUser appUser;
-  final AdminRepository repository;
-  final Future<void> Function(Map<String, dynamic>) onOpenMemberDetail;
-
-  @override
-  State<_TrialRequestsWorkspaceSection> createState() =>
-      _TrialRequestsWorkspaceSectionState();
-}
-
-class _TrialRequestsWorkspaceSectionState
-    extends State<_TrialRequestsWorkspaceSection> {
-  final TextEditingController _searchController = TextEditingController();
-  List<Map<String, dynamic>> _trials = const [];
-  List<Map<String, dynamic>> _branches = const [];
-  List<Map<String, dynamic>> _trainers = const [];
-  bool _loading = true;
-  String? _error;
-  _TrialStatusFilter _status = _TrialStatusFilter.pending;
-  int? _branchId;
-  int? _trainerId;
-  int _page = 1;
-  int _lastPage = 1;
-
-  bool get _hasMore => _page < _lastPage;
-
-  @override
-  void initState() {
-    super.initState();
-    _branchId = widget.repository.activeBranchId;
-    _loadOptionsAndTrials();
-  }
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _loadOptionsAndTrials() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final results = await Future.wait([
-        widget.repository.fetchCollection('/gym/branches', perPage: 100),
-        widget.repository.fetchCollection('/gym/trainers', perPage: 100),
-        _fetchTrials(reset: true),
-      ]);
-      if (!mounted) {
-        return;
-      }
-      final branches =
-          (results[0] as PaginatedResponse<Map<String, dynamic>>).items;
-      final trainers =
-          (results[1] as PaginatedResponse<Map<String, dynamic>>).items;
-      setState(() {
-        _branches = branches;
-        _trainers = trainers;
-        if (_branchId != null &&
-            !branches.any((b) => (b['id'] as num?)?.toInt() == _branchId)) {
-          _branchId = null;
-        }
-      });
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _error = userFacingError(exception));
-    } finally {
-      if (mounted) {
-        setState(() => _loading = false);
-      }
-    }
-  }
-
-  Future<void> _fetchTrials({required bool reset}) async {
-    if (reset) {
-      _page = 1;
-      _lastPage = 1;
-    }
-    final response = await widget.repository.fetchGymTrialRequests(
-      page: _page,
-      perPage: 20,
-      queryParameters: {
-        if (_status != _TrialStatusFilter.all) 'status': _status.name,
-        'branch_id': _branchId,
-        if (_trainerId != null) 'assigned_trainer_id': _trainerId,
-        if (_searchController.text.trim().isNotEmpty)
-          'search': _searchController.text.trim(),
-      },
-    );
-    _trials = reset ? response.items : [..._trials, ...response.items];
-    _page = response.currentPage;
-    _lastPage = response.lastPage;
-  }
-
-  Future<void> _reloadTrials() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      await _fetchTrials(reset: true);
-      if (!mounted) {
-        return;
-      }
-      setState(() {});
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _error = userFacingError(exception));
-    } finally {
-      if (mounted) {
-        setState(() => _loading = false);
-      }
-    }
-  }
-
-  Future<void> _runStatusAction(
-    Map<String, dynamic> trial,
-    String action, {
-    String? notes,
-  }) async {
-    final trialId = (trial['id'] as num?)?.toInt();
-    if (trialId == null) {
-      return;
-    }
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      switch (action) {
-        case 'accept':
-          await widget.repository.acceptGymTrialRequest(trialId, notes: notes);
-          break;
-        case 'reject':
-          await widget.repository.rejectGymTrialRequest(trialId, notes: notes);
-          break;
-        case 'complete':
-          await widget.repository.completeGymTrialRequest(
-            trialId,
-            notes: notes,
-          );
-          break;
-      }
-      if (!mounted) {
-        return;
-      }
-      await _reloadTrials();
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Trial request ${_dashboardTitleCase(action)}ed successfully.',
-          ),
-        ),
-      );
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      messenger.showSnackBar(
-        SnackBar(content: Text(userFacingError(exception))),
-      );
-    }
-  }
-
-  Future<void> _confirmAndRun(Map<String, dynamic> trial, String action) async {
-    final actionLabel = _dashboardTitleCase(action);
-    final notesController = TextEditingController();
-    final notes = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => DisposableControllerScope(
-        controllers: [notesController],
-        child: AlertDialog(
-          title: Text('$actionLabel Trial Request'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('$actionLabel this trial request now?'),
-              const SizedBox(height: 12),
-              TextField(
-                controller: notesController,
-                minLines: 2,
-                maxLines: 4,
-                decoration: const InputDecoration(
-                  labelText: 'Notes (optional)',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(null),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(notesController.text.trim()),
-              child: Text(actionLabel),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (notes == null || !mounted) {
-      return;
-    }
-    await _runStatusAction(
-      trial,
-      action,
-      notes: notes.isEmpty ? null : notes,
-    );
-  }
-
-  Future<void> _openLinkedMember(Map<String, dynamic> trial) async {
-    final member = _recordMap(trial['member']);
-    final memberId =
-        (trial['member_id'] as num?)?.toInt() ??
-        (member['id'] as num?)?.toInt();
-    if (memberId == null) return;
-    await widget.onOpenMemberDetail({
-      'id': memberId,
-      'name': member['name'] ?? trial['name'] ?? 'Member',
-      'email': member['email'] ?? trial['email'] ?? '',
-      'phone': member['phone'] ?? trial['phone'] ?? '',
-    });
-  }
-
-  Future<void> _showAssignTrainerSheet(Map<String, dynamic> trial) async {
-    final trialId = (trial['id'] as num?)?.toInt();
-    if (trialId == null) {
-      return;
-    }
-    int? selectedTrainerId =
-        (_recordMap(trial['assigned_trainer'])['id'] as num?)?.toInt() ??
-        (trial['assigned_trainer_id'] as num?)?.toInt();
-    if (!_trainers.any((t) => (t['id'] as num?)?.toInt() == selectedTrainerId)) {
-      selectedTrainerId = null;
-    }
-    final notesController = TextEditingController();
-    var busy = false;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => DisposableControllerScope(
-        controllers: [notesController],
-        child: StatefulBuilder(
-          builder: (context, setModalState) => Padding(
-          padding: EdgeInsets.only(
-            left: 24,
-            right: 24,
-            top: 24,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Assign Trainer',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int?>(
-                initialValue: selectedTrainerId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Assigned trainer',
-                ),
-                items: [
-                  const DropdownMenuItem<int?>(
-                    value: null,
-                    child: Text('Unassigned'),
-                  ),
-                  ..._trainers
-                      .where((t) => (t['id'] as num?)?.toInt() != null)
-                      .map(
-                        (trainer) => DropdownMenuItem<int?>(
-                          value: (trainer['id'] as num).toInt(),
-                          child: Text(
-                            trainer['name']?.toString() ?? 'Trainer',
-                          ),
-                        ),
-                      ),
-                ],
-                onChanged: (value) =>
-                    setModalState(() => selectedTrainerId = value),
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: notesController,
-                minLines: 2,
-                maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Notes'),
-              ),
-              const SizedBox(height: 16),
-              GradientButton(
-                label: 'Save Assignment',
-                loading: busy,
-                expanded: true,
-                onPressed: () async {
-                  final navigator = Navigator.of(context);
-                  final messenger = ScaffoldMessenger.of(context);
-                  setModalState(() => busy = true);
-                  try {
-                    await widget.repository.assignGymTrialTrainer(
-                      trialId,
-                      assignedTrainerId: selectedTrainerId,
-                      notes: notesController.text.trim(),
-                    );
-                    if (!mounted) {
-                      return;
-                    }
-                    navigator.pop();
-                    await _reloadTrials();
-                    messenger.showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Trainer assignment updated successfully.',
-                        ),
-                      ),
-                    );
-                  } catch (exception) {
-                    if (mounted) {
-                      messenger.showSnackBar(
-                        SnackBar(content: Text(userFacingError(exception))),
-                      );
-                      setModalState(() => busy = false);
-                    }
-                  }
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-      ),
-    );
-  }
-
-  Future<void> _showConvertSheet(Map<String, dynamic> trial) async {
-    final trialId = (trial['id'] as num?)?.toInt();
-    if (trialId == null) {
-      return;
-    }
-    final branch = _recordMap(trial['branch']);
-    final assignedTrainer = _recordMap(trial['assigned_trainer']);
-    final nameController = TextEditingController(
-      text: trial['name']?.toString() ?? '',
-    );
-    final emailController = TextEditingController(
-      text: trial['email']?.toString() ?? '',
-    );
-    final phoneController = TextEditingController(
-      text: trial['phone']?.toString() ?? '',
-    );
-    final lookupEmailController = TextEditingController(
-      text: trial['email']?.toString() ?? '',
-    );
-    final notesController = TextEditingController();
-    Map<String, dynamic>? linkedExistingUser;
-    List<Map<String, dynamic>> lookupMatches = const [];
-    var lookupBusy = false;
-    String? lookupError;
-    int? selectedBranchId =
-        (trial['branch_id'] as num?)?.toInt() ??
-        (branch['id'] as num?)?.toInt();
-    if (!_branches.any((b) => (b['id'] as num?)?.toInt() == selectedBranchId)) {
-      selectedBranchId = (_branches.firstOrNull?['id'] as num?)?.toInt();
-    }
-    int? selectedTrainerId =
-        (trial['assigned_trainer_id'] as num?)?.toInt() ??
-        (assignedTrainer['id'] as num?)?.toInt();
-    if (!_trainers.any((t) => (t['id'] as num?)?.toInt() == selectedTrainerId)) {
-      selectedTrainerId = null;
-    }
-    var busy = false;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => DisposableControllerScope(
-        controllers: [
-          nameController,
-          emailController,
-          phoneController,
-          lookupEmailController,
-          notesController,
-        ],
-        child: StatefulBuilder(
-          builder: (context, setModalState) => Padding(
-          padding: EdgeInsets.only(
-            left: 24,
-            right: 24,
-            top: 24,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-          ),
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              Text(
-                'Convert to Member',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 12),
-              if (linkedExistingUser != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.primary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: AppColors.primaryBright.withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.verified_user_rounded,
-                        size: 18,
-                        color: AppColors.primaryBright,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Linked existing account: ${linkedExistingUser!['name'] ?? linkedExistingUser!['email'] ?? 'User'} (${linkedExistingUser!['email'] ?? ''})',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Clear linked user',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () =>
-                            setModalState(() => linkedExistingUser = null),
-                        icon: const Icon(Icons.close_rounded, size: 18),
-                      ),
-                    ],
-                  ),
-                )
-              else ...[
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: lookupEmailController,
-                        keyboardType: TextInputType.emailAddress,
-                        decoration: const InputDecoration(
-                          labelText: 'Link existing account by email (optional)',
-                          hintText: 'Enter exact email',
-                          helperText:
-                              'Leave unlinked to create or invite a new member account.',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: OutlinedButton(
-                        onPressed: lookupBusy
-                            ? null
-                            : () async {
-                                final q = lookupEmailController.text.trim();
-                                if (q.length < 2) {
-                                  setModalState(
-                                    () => lookupError =
-                                        'Enter an email address to search.',
-                                  );
-                                  return;
-                                }
-                                setModalState(() {
-                                  lookupBusy = true;
-                                  lookupError = null;
-                                });
-                                try {
-                                  final found = await widget.repository
-                                      .searchEligibleUsers(
-                                        targetType: 'member',
-                                        query: q,
-                                      );
-                                  setModalState(() {
-                                    lookupMatches = found;
-                                    if (found.isEmpty) {
-                                      lookupError =
-                                          'No matching account found. A new member invitation will be sent on convert.';
-                                    }
-                                  });
-                                } catch (e) {
-                                  setModalState(
-                                    () => lookupError = userFacingError(e),
-                                  );
-                                } finally {
-                                  setModalState(() => lookupBusy = false);
-                                }
-                              },
-                        child: Text(lookupBusy ? '...' : 'Lookup'),
-                      ),
-                    ),
-                  ],
-                ),
-                if (lookupError != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    lookupError!,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-                if (lookupMatches.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: lookupMatches.map((candidate) {
-                      return ActionChip(
-                        avatar: const Icon(Icons.person_search_rounded, size: 16),
-                        label: Text(
-                          '${candidate['name'] ?? 'User'} (${candidate['email'] ?? ''})',
-                        ),
-                        onPressed: () => setModalState(() {
-                          linkedExistingUser = candidate;
-                          lookupMatches = const [];
-                          if (nameController.text.trim().isEmpty &&
-                              candidate['name'] != null) {
-                            nameController.text = candidate['name'].toString();
-                          }
-                          if (emailController.text.trim().isEmpty &&
-                              candidate['email'] != null) {
-                            emailController.text = candidate['email'].toString();
-                          }
-                          if (phoneController.text.trim().isEmpty &&
-                              candidate['phone'] != null) {
-                            phoneController.text = candidate['phone'].toString();
-                          }
-                        }),
-                      );
-                    }).toList(),
-                  ),
-                ],
-              ],
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: nameController,
-                decoration: const InputDecoration(labelText: 'Name'),
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: emailController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(labelText: 'Email'),
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: phoneController,
-                decoration: const InputDecoration(labelText: 'Phone'),
-              ),
-              const SizedBox(height: 14),
-              DropdownButtonFormField<int?>(
-                initialValue: selectedBranchId,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Branch'),
-                items: _branches
-                    .where((b) => (b['id'] as num?)?.toInt() != null)
-                    .map(
-                      (branchItem) => DropdownMenuItem<int?>(
-                        value: (branchItem['id'] as num).toInt(),
-                        child: Text(branchItem['name']?.toString() ?? 'Branch'),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (value) =>
-                    setModalState(() => selectedBranchId = value),
-              ),
-              const SizedBox(height: 14),
-              DropdownButtonFormField<int?>(
-                initialValue: selectedTrainerId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Assigned trainer',
-                ),
-                items: [
-                  const DropdownMenuItem<int?>(
-                    value: null,
-                    child: Text('No trainer'),
-                  ),
-                  ..._trainers
-                      .where((t) => (t['id'] as num?)?.toInt() != null)
-                      .map(
-                        (trainer) => DropdownMenuItem<int?>(
-                          value: (trainer['id'] as num).toInt(),
-                          child: Text(
-                            trainer['name']?.toString() ?? 'Trainer',
-                          ),
-                        ),
-                      ),
-                ],
-                onChanged: (value) =>
-                    setModalState(() => selectedTrainerId = value),
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: notesController,
-                minLines: 2,
-                maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Notes'),
-              ),
-              const SizedBox(height: 16),
-              GradientButton(
-                label: 'Convert to Member',
-                icon: Icons.person_add_alt_1_rounded,
-                loading: busy,
-                expanded: true,
-                onPressed: () async {
-                  final navigator = Navigator.of(context);
-                  final messenger = ScaffoldMessenger.of(context);
-                  setModalState(() => busy = true);
-                  try {
-                    final response = await widget.repository
-                        .convertGymTrialRequest(trialId, {
-                          if (linkedExistingUser?['id'] != null)
-                            'existing_user_id':
-                                (linkedExistingUser!['id'] as num).toInt(),
-                          'name': nameController.text.trim(),
-                          'email': emailController.text.trim(),
-                          'phone': phoneController.text.trim(),
-                          'branch_id': selectedBranchId,
-                          'assigned_trainer_user_id': selectedTrainerId,
-                          'notes': notesController.text.trim(),
-                        });
-                    if (!mounted) {
-                      return;
-                    }
-                    navigator.pop();
-                    await _reloadTrials();
-                    final member = _recordMap(response['member']);
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Trial converted successfully${member['name'] != null ? ' for ${member['name']}' : ''}.',
-                        ),
-                      ),
-                    );
-                  } catch (exception) {
-                    if (mounted) {
-                      messenger.showSnackBar(
-                        SnackBar(content: Text(userFacingError(exception))),
-                      );
-                      setModalState(() => busy = false);
-                    }
-                  }
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-      ),
-    );
-  }
-
-  Future<void> _showTrialDetail(Map<String, dynamic> trial) async {
-    final trialId = (trial['id'] as num?)?.toInt();
-    if (trialId == null) {
-      return;
-    }
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => FutureBuilder<Map<String, dynamic>>(
-        future: widget.repository.fetchGymTrialRequestDetail(trialId),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return const SizedBox(
-              height: 360,
-              child: LoadingState(label: 'Loading trial detail...'),
-            );
-          }
-          if (snapshot.hasError) {
-            return SizedBox(
-              height: 360,
-              child: ErrorState(
-                message: userFacingError(snapshot.error!),
-                onRetry: () {
-                  Navigator.of(context).pop();
-                  _showTrialDetail(trial);
-                },
-              ),
-            );
-          }
-          final detail = snapshot.data ?? trial;
-          return _TrialRequestDetailSheet(
-            trial: detail,
-            onAccept: () {
-              Navigator.of(context).pop();
-              _confirmAndRun(detail, 'accept');
-            },
-            onReject: () {
-              Navigator.of(context).pop();
-              _confirmAndRun(detail, 'reject');
-            },
-            onComplete: () {
-              Navigator.of(context).pop();
-              _confirmAndRun(detail, 'complete');
-            },
-            onAssignTrainer: () {
-              Navigator.of(context).pop();
-              _showAssignTrainerSheet(detail);
-            },
-            onConvert: () {
-              Navigator.of(context).pop();
-              _showConvertSheet(detail);
-            },
-            onViewMember: detail['member_id'] != null
-                ? () {
-                    Navigator.of(context).pop();
-                    _openLinkedMember(detail);
-                  }
-                : null,
-          );
-        },
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final safeBranchId = _branches.any(
-      (b) => (b['id'] as num?)?.toInt() == _branchId,
-    )
-        ? _branchId
-        : null;
-    final safeTrainerId = _trainers.any(
-      (t) => (t['id'] as num?)?.toInt() == _trainerId,
-    )
-        ? _trainerId
-        : null;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Trial Requests',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Review gym leads, accept or reject trials, assign trainers, complete visits, and convert strong leads into members from one pipeline view.',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: _TrialStatusFilter.values.map((filter) {
-                  return ChoiceChip(
-                    label: Text(_dashboardTitleCase(filter.name)),
-                    selected: _status == filter,
-                    onSelected: (_) {
-                      setState(() => _status = filter);
-                      _reloadTrials();
-                    },
-                  );
-                }).toList(),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        PremiumCard(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final searchField = TextField(
-                controller: _searchController,
-                onSubmitted: (_) => _reloadTrials(),
-                decoration: const InputDecoration(
-                  hintText: 'Search lead name, email, or phone',
-                  prefixIcon: Icon(Icons.search_rounded),
-                ),
-              );
-              final branchField = DropdownButtonFormField<int?>(
-                initialValue: safeBranchId,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Branch'),
-                items: [
-                  const DropdownMenuItem<int?>(
-                    value: null,
-                    child: Text('All branches'),
-                  ),
-                  ..._branches
-                      .where((b) => (b['id'] as num?)?.toInt() != null)
-                      .map(
-                        (branch) => DropdownMenuItem<int?>(
-                          value: (branch['id'] as num).toInt(),
-                          child: Text(branch['name']?.toString() ?? 'Branch'),
-                        ),
-                      ),
-                ],
-                onChanged: (value) {
-                  setState(() => _branchId = value);
-                  _reloadTrials();
-                },
-              );
-              final trainerField = DropdownButtonFormField<int?>(
-                initialValue: safeTrainerId,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Trainer'),
-                items: [
-                  const DropdownMenuItem<int?>(
-                    value: null,
-                    child: Text('All trainers'),
-                  ),
-                  ..._trainers
-                      .where((t) => (t['id'] as num?)?.toInt() != null)
-                      .map(
-                        (trainer) => DropdownMenuItem<int?>(
-                          value: (trainer['id'] as num).toInt(),
-                          child: Text(
-                            trainer['name']?.toString() ?? 'Trainer',
-                          ),
-                        ),
-                      ),
-                ],
-                onChanged: (value) {
-                  setState(() => _trainerId = value);
-                  _reloadTrials();
-                },
-              );
-
-              if (constraints.maxWidth < 480) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    searchField,
-                    const SizedBox(height: 12),
-                    branchField,
-                    const SizedBox(height: 12),
-                    trainerField,
-                  ],
-                );
-              }
-              if (constraints.maxWidth < 680) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    searchField,
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(child: branchField),
-                        const SizedBox(width: 12),
-                        Expanded(child: trainerField),
-                      ],
-                    ),
-                  ],
-                );
-              }
-              return Row(
-                children: [
-                  Expanded(child: searchField),
-                  const SizedBox(width: 12),
-                  SizedBox(width: 180, child: branchField),
-                  const SizedBox(width: 12),
-                  SizedBox(width: 180, child: trainerField),
-                ],
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 16),
-        Expanded(
-          child: _isPermissionError(_error)
-              ? const EmptyState(
-                  title: 'Permission denied',
-                  message:
-                      'The current role needs trial request access to view and manage this lead pipeline.',
-                  icon: Icons.lock_outline_rounded,
-                )
-              : AsyncStateView(
-                  isLoading: _loading,
-                  error: _error,
-                  onRetry: _loadOptionsAndTrials,
-                  loadingChild: const _CollectionLoadingSkeleton(
-                    destinationTitle: 'Payments',
-                  ),
-                  isEmpty: _trials.isEmpty && !_loading,
-                  emptyTitle: 'No trial requests',
-                  emptyMessage:
-                      'No trial requests match the selected filters right now.',
-                  emptyIcon: Icons.flag_outlined,
-                  child: RefreshIndicator(
-                    onRefresh: _reloadTrials,
-                    child: ListView.separated(
-                      itemCount: _trials.length + (_hasMore ? 1 : 0),
-                      separatorBuilder: (_, __) => const SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        if (index == _trials.length) {
-                          return Center(
-                            child: OutlinedButton.icon(
-                              onPressed: _loading
-                                  ? null
-                                  : () async {
-                                      setState(() {
-                                        _page += 1;
-                                        _loading = true;
-                                      });
-                                      try {
-                                        await _fetchTrials(reset: false);
-                                      } catch (exception) {
-                                        _error = userFacingError(exception);
-                                      }
-                                      if (mounted) {
-                                        setState(() => _loading = false);
-                                      }
-                                    },
-                              icon: const Icon(Icons.expand_more_rounded),
-                              label: const Text('Load more'),
-                            ),
-                          );
-                        }
-                        final trial = _trials[index];
-                        return RevealOnBuild(
-                          delay: Duration(milliseconds: 40 * (index % 8)),
-                          child: _TrialRequestCard(
-                            trial: trial,
-                            onTap: () => _showTrialDetail(trial),
-                            onAccept: () => _confirmAndRun(trial, 'accept'),
-                            onReject: () => _confirmAndRun(trial, 'reject'),
-                            onComplete: () => _confirmAndRun(trial, 'complete'),
-                            onAssignTrainer: () =>
-                                _showAssignTrainerSheet(trial),
-                            onConvert: () => _showConvertSheet(trial),
-                            onViewMember: trial['member_id'] != null
-                                ? () => _openLinkedMember(trial)
-                                : null,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-        ),
-      ],
-    );
-  }
-}
-
-class _TrialRequestCard extends StatelessWidget {
-  const _TrialRequestCard({
-    required this.trial,
-    required this.onTap,
-    required this.onAccept,
-    required this.onReject,
-    required this.onComplete,
-    required this.onAssignTrainer,
-    required this.onConvert,
-    this.onViewMember,
-  });
-
-  final Map<String, dynamic> trial;
-  final VoidCallback onTap;
-  final VoidCallback onAccept;
-  final VoidCallback onReject;
-  final VoidCallback onComplete;
-  final VoidCallback onAssignTrainer;
-  final VoidCallback onConvert;
-  final VoidCallback? onViewMember;
-
-  @override
-  Widget build(BuildContext context) {
-    final branch = _recordMap(trial['branch']);
-    final trainer = _recordMap(trial['assigned_trainer']);
-    final status = trial['status']?.toString() ?? 'pending';
-    final canAccept = status == 'pending';
-    final canReject = status == 'pending' || status == 'accepted';
-    final canComplete = status == 'accepted';
-    final canAssignTrainer = status != 'converted' && status != 'rejected';
-    final canConvert = trial.containsKey('can_convert')
-        ? trial['can_convert'] == true
-        : status == 'accepted' || status == 'completed';
-    final conversionBlockReason = trial['conversion_block_reason']?.toString();
-
-    return PremiumCard(
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      trial['name']?.toString() ?? 'Trial request',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      trial['phone']?.toString().isNotEmpty == true
-                          ? trial['phone'].toString()
-                          : (trial['email']?.toString() ?? '--'),
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ],
-                ),
-              ),
-              _TrialStatusBadge(status: status),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            children: [
-              _MiniMetric(
-                label: 'Preferred date',
-                value: _formatDate(trial['preferred_date']),
-                icon: Icons.event_rounded,
-              ),
-              _MiniMetric(
-                label: 'Preferred time',
-                value: trial['preferred_time']?.toString() ?? '--',
-                icon: Icons.schedule_rounded,
-              ),
-              _MiniMetric(
-                label: 'Branch',
-                value: branch['name']?.toString() ?? '--',
-                icon: Icons.location_city_rounded,
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (trainer['name']?.toString().isNotEmpty == true)
-                _InlineBadge(label: 'Trainer ${trainer['name']}'),
-              if (trial['member_id'] != null)
-                const _InlineBadge(label: 'Linked member'),
-              if (trial['notes']?.toString().isNotEmpty == true)
-                const _InlineBadge(label: 'Follow-up notes'),
-            ],
-          ),
-          if (trial['notes']?.toString().isNotEmpty == true) ...[
-            const SizedBox(height: 12),
-            Text(
-              trial['notes'].toString(),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              if (canAccept)
-                QuickActionButton(
-                  label: 'Accept',
-                  icon: Icons.check_circle_outline_rounded,
-                  onPressed: onAccept,
-                ),
-              if (canReject)
-                QuickActionButton(
-                  label: 'Reject',
-                  icon: Icons.cancel_outlined,
-                  onPressed: onReject,
-                ),
-              if (canAssignTrainer)
-                QuickActionButton(
-                  label: 'Assign Trainer',
-                  icon: Icons.person_add_alt_1_rounded,
-                  onPressed: onAssignTrainer,
-                ),
-              if (canComplete)
-                QuickActionButton(
-                  label: 'Complete',
-                  icon: Icons.flag_circle_rounded,
-                  onPressed: onComplete,
-                ),
-              if (canConvert)
-                QuickActionButton(
-                  label: 'Convert',
-                  icon: Icons.person_add_rounded,
-                  onPressed: onConvert,
-                ),
-              if (onViewMember != null)
-                QuickActionButton(
-                  label: 'View Member',
-                  icon: Icons.person_rounded,
-                  onPressed: onViewMember!,
-                ),
-              if (!canConvert && conversionBlockReason?.isNotEmpty == true)
-                _InlineBadge(label: conversionBlockReason!),
-              QuickActionButton(
-                label: 'Detail',
-                icon: Icons.visibility_rounded,
-                onPressed: onTap,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TrialRequestDetailSheet extends StatelessWidget {
-  const _TrialRequestDetailSheet({
-    required this.trial,
-    required this.onAccept,
-    required this.onReject,
-    required this.onComplete,
-    required this.onAssignTrainer,
-    required this.onConvert,
-    this.onViewMember,
-  });
-
-  final Map<String, dynamic> trial;
-  final VoidCallback onAccept;
-  final VoidCallback onReject;
-  final VoidCallback onComplete;
-  final VoidCallback onAssignTrainer;
-  final VoidCallback onConvert;
-  final VoidCallback? onViewMember;
-
-  @override
-  Widget build(BuildContext context) {
-    final branch = _recordMap(trial['branch']);
-    final trainer = _recordMap(trial['assigned_trainer']);
-    final member = _recordMap(trial['member']);
-    final status = trial['status']?.toString() ?? 'pending';
-    final canAssignTrainer = status != 'converted' && status != 'rejected';
-    final canConvert = trial.containsKey('can_convert')
-        ? trial['can_convert'] == true
-        : status == 'accepted' || status == 'completed';
-    final conversionBlockReason = trial['conversion_block_reason']?.toString();
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: ListView(
-          shrinkWrap: true,
+    final theme = Theme.of(context).textTheme;
+    final notes = item['notes']?.toString().trim() ?? '';
+    final checkedBy = checkedInBy['name']?.toString() ?? 'System';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AttendanceEntryCard(
+        title: memberName,
+        subtitle: branch['name']?.toString() ?? 'Branch not available',
+        icon: methodIcon,
+        leading: AttendanceMemberAvatar(member: member, name: memberName),
+        badge: StatusBadge(label: methodLabel, color: methodColor),
+        details: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    trial['name']?.toString() ?? 'Trial request',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                ),
-                _TrialStatusBadge(status: status),
-              ],
-            ),
-            const SizedBox(height: 16),
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _InfoRow(
-                    label: 'Phone',
-                    value: trial['phone']?.toString() ?? '--',
+                  _visitMetric(
+                    theme,
+                    'Check-in',
+                    _formatDateTime(item['checked_in_at']),
                   ),
-                  _InfoRow(
-                    label: 'Email',
-                    value: trial['email']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Preferred date',
-                    value: _formatDate(trial['preferred_date']),
-                  ),
-                  _InfoRow(
-                    label: 'Preferred time',
-                    value: trial['preferred_time']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Branch',
-                    value: branch['name']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Assigned trainer',
-                    value: trainer['name']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Linked member',
-                    value: member['name']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Notes',
-                    value: trial['notes']?.toString().isNotEmpty == true
-                        ? trial['notes'].toString()
-                        : '--',
+                  const VerticalDivider(width: 1, color: AppColors.stroke),
+                  const SizedBox(width: 12),
+                  _visitMetric(
+                    theme,
+                    'Check-out',
+                    checkedOutAt == null
+                        ? 'Open visit'
+                        : _formatDateTime(checkedOutAt),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                if (status == 'pending')
-                  QuickActionButton(
-                    label: 'Accept',
-                    icon: Icons.check_circle_outline_rounded,
-                    onPressed: onAccept,
-                  ),
-                if (status == 'pending' || status == 'accepted')
-                  QuickActionButton(
-                    label: 'Reject',
-                    icon: Icons.cancel_outlined,
-                    onPressed: onReject,
-                  ),
-                if (canAssignTrainer)
-                  QuickActionButton(
-                    label: 'Assign Trainer',
-                    icon: Icons.person_add_alt_1_rounded,
-                    onPressed: onAssignTrainer,
-                  ),
-                if (status == 'accepted')
-                  QuickActionButton(
-                    label: 'Complete',
-                    icon: Icons.flag_circle_rounded,
-                    onPressed: onComplete,
-                  ),
-                if (canConvert)
-                  QuickActionButton(
-                    label: 'Convert',
-                    icon: Icons.person_add_rounded,
-                    onPressed: onConvert,
-                  ),
-                if (onViewMember != null)
-                  QuickActionButton(
-                    label: 'View Member',
-                    icon: Icons.person_rounded,
-                    onPressed: onViewMember!,
-                  ),
-                if (!canConvert && conversionBlockReason?.isNotEmpty == true)
-                  _InlineBadge(label: conversionBlockReason!),
-              ],
-            ),
+            const Divider(height: 16, color: AppColors.stroke),
+            Text('Checked by $checkedBy', style: theme.bodySmall),
+            if (item['last_presence_at'] != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Last seen: ${_formatDateTime(item['last_presence_at'])}',
+                style: theme.bodySmall,
+              ),
+            ],
+            if (notes.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(notes, style: theme.bodySmall),
+            ],
           ],
         ),
+        actions: onCheckout == null
+            ? null
+            : Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: checkoutBusy ? null : onCheckout,
+                  icon: const Icon(Icons.logout_rounded, size: 18),
+                  label: const Text('Check out'),
+                ),
+              ),
       ),
     );
   }
-}
 
-class _TrialStatusBadge extends StatelessWidget {
-  const _TrialStatusBadge({required this.status});
-
-  final String status;
-
-  @override
-  Widget build(BuildContext context) {
-    final normalized = status.toLowerCase();
-    Color color;
-    IconData icon;
-    switch (normalized) {
-      case 'accepted':
-        color = AppColors.info;
-        icon = Icons.check_circle_outline_rounded;
-        break;
-      case 'completed':
-        color = AppColors.success;
-        icon = Icons.flag_circle_rounded;
-        break;
-      case 'converted':
-        color = AppColors.success;
-        icon = Icons.person_add_alt_1_rounded;
-        break;
-      case 'rejected':
-        color = AppColors.error;
-        icon = Icons.cancel_outlined;
-        break;
-      default:
-        color = AppColors.warning;
-        icon = Icons.hourglass_top_rounded;
-    }
-
-    return StatusBadge(
-      label: _dashboardTitleCase(status),
-      color: color,
-      icon: icon,
+  Widget _visitMetric(TextTheme theme, String label, String value) {
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: theme.bodySmall),
+          const SizedBox(height: 4),
+          Text(value, style: theme.titleSmall),
+        ],
+      ),
     );
   }
 }
@@ -16143,28 +18529,139 @@ class _AnnouncementsWorkspaceSectionState
     }
   }
 
+  IconData _audienceIcon(_AnnouncementAudienceOption option) {
+    return switch (option) {
+      _AnnouncementAudienceOption.selectedMembers => Icons.how_to_reg_rounded,
+      _AnnouncementAudienceOption.branchSpecific => Icons.location_city_rounded,
+      _AnnouncementAudienceOption.gymWide => Icons.groups_rounded,
+    };
+  }
+
   Widget _buildComposerPane(
     BuildContext context,
     List<Map<String, dynamic>> selectedMembers,
   ) {
+    final theme = Theme.of(context).textTheme;
     final safeComposerBranchId = _branches.any(
       (b) => (b['id'] as num?)?.toInt() == _selectedBranchId,
     )
         ? _selectedBranchId
         : null;
+    final reachableCount = _audience == _AnnouncementAudienceOption.selectedMembers
+        ? _selectedMemberIds.length
+        : _filteredMembers().length;
+
     return ListView(
+      padding: const EdgeInsets.only(bottom: 24),
       children: [
+        if (_successMessage != null) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: AppColors.primary.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: AppColors.primary.withValues(alpha: 0.20),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.check_circle_rounded,
+                  color: AppColors.primary,
+                  size: 18,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _successMessage!,
+                    style: theme.bodySmall?.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                InkWell(
+                  onTap: () => setState(() => _successMessage = null),
+                  borderRadius: BorderRadius.circular(999),
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         PremiumCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Create announcement',
-                      style: Theme.of(context).textTheme.titleLarge,
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          AppColors.primary.withValues(alpha: 0.14),
+                          AppColors.primaryBright.withValues(alpha: 0.07),
+                        ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppColors.primary.withValues(alpha: 0.16),
+                      ),
                     ),
+                    child: const Icon(
+                      Icons.campaign_rounded,
+                      color: AppColors.primary,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Create announcement',
+                          style: theme.titleMedium?.copyWith(
+                            color: AppColors.textPrimary,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Delivered to member feeds & push alerts',
+                          style: theme.bodySmall?.copyWith(
+                            color: AppColors.textSecondary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  StatusBadge(
+                    label: '$reachableCount reachable',
+                    icon: Icons.groups_rounded,
+                    color: AppColors.primary,
                   ),
                   if (!_canSendAnnouncements)
                     const StatusBadge(
@@ -16174,37 +18671,78 @@ class _AnnouncementsWorkspaceSectionState
                     ),
                 ],
               ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: _titleController,
-                enabled: _canSendAnnouncements && !_sending,
-                decoration: const InputDecoration(labelText: 'Title'),
+              const SizedBox(height: 16),
+              Text(
+                'Audience',
+                style: theme.labelLarge?.copyWith(
+                  color: AppColors.textPrimary,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _messageController,
-                enabled: _canSendAnnouncements && !_sending,
-                minLines: 4,
-                maxLines: 6,
-                decoration: const InputDecoration(labelText: 'Message'),
-              ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 8),
               Wrap(
-                spacing: 10,
-                runSpacing: 10,
+                spacing: 8,
+                runSpacing: 8,
                 children: _availableAudiences.map((option) {
-                  return ChoiceChip(
-                    selected: _audience == option,
-                    label: Text(option.label),
-                    onSelected: !_canSendAnnouncements || _sending
+                  final active = _audience == option;
+                  final enabled = _canSendAnnouncements && !_sending;
+                  return InkWell(
+                    onTap: !enabled
                         ? null
-                        : (_) => setState(() {
+                        : () => setState(() {
                             _audience = option;
                             if (option !=
                                 _AnnouncementAudienceOption.selectedMembers) {
                               _selectedMemberIds = <int>{};
                             }
                           }),
+                    borderRadius: BorderRadius.circular(14),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? AppColors.primary.withValues(alpha: 0.10)
+                            : AppColors.surfaceMuted,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: active
+                              ? AppColors.primary.withValues(alpha: 0.45)
+                              : AppColors.stroke,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _audienceIcon(option),
+                            size: 16,
+                            color: active
+                                ? AppColors.primary
+                                : AppColors.textSecondary,
+                          ),
+                          const SizedBox(width: 7),
+                          Flexible(
+                            child: Text(
+                              option.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.labelMedium?.copyWith(
+                                color: active
+                                    ? AppColors.primary
+                                    : AppColors.textSecondary,
+                                fontWeight: active
+                                    ? FontWeight.w800
+                                    : FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   );
                 }).toList(),
               ),
@@ -16250,25 +18788,49 @@ class _AnnouncementsWorkspaceSectionState
                         }),
                 ),
               ],
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _titleController,
+                enabled: _canSendAnnouncements && !_sending,
+                decoration: const InputDecoration(
+                  labelText: 'Title',
+                  hintText: 'e.g. Holiday schedule this Sunday',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _messageController,
+                enabled: _canSendAnnouncements && !_sending,
+                minLines: 4,
+                maxLines: 6,
+                decoration: const InputDecoration(
+                  labelText: 'Message',
+                  hintText:
+                      'Share club updates, timing changes, or event reminders...',
+                ),
+              ),
               if (_audience ==
                   _AnnouncementAudienceOption.selectedMembers) ...[
                 const SizedBox(height: 14),
                 Text(
-                  'Selected members',
-                  style: Theme.of(context).textTheme.titleMedium,
+                  'Select members',
+                  style: theme.labelLarge?.copyWith(
+                    color: AppColors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 if (_filteredMembers().isEmpty)
                   const EmptyState(
                     title: 'No members available',
                     message:
-                        'There are no members in the current scope for a direct targeted announcement.',
+                        'There are no members in the current scope for a targeted announcement.',
                     icon: Icons.groups_outlined,
                   )
                 else
                   Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: _filteredMembers().map((member) {
                       final memberId = (member['id'] as num?)?.toInt();
                       if (memberId == null) {
@@ -16292,7 +18854,7 @@ class _AnnouncementsWorkspaceSectionState
                   ),
               ],
               if (selectedMembers.isNotEmpty) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -16331,84 +18893,88 @@ class _AnnouncementsWorkspaceSectionState
   }
 
   Widget _buildHistoryPane(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
     final safeHistoryBranchId = _branches.any(
       (b) => (b['id'] as num?)?.toInt() == _historyBranchId,
     )
         ? _historyBranchId
         : null;
+    final showBranchFilter = _branches.length > 1 || _historyBranchId != null;
+
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        PremiumCard(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final branchFilterField = DropdownButtonFormField<int?>(
-                initialValue: safeHistoryBranchId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'History branch filter',
-                ),
-                items: [
-                  if (!_isBranchManager)
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('All branches'),
-                    ),
-                  ..._branches
-                      .where((b) => (b['id'] as num?)?.toInt() != null)
-                      .map(
-                        (branch) => DropdownMenuItem<int?>(
-                          value: (branch['id'] as num).toInt(),
-                          child: Text(
-                            branch['name']?.toString() ?? 'Branch',
-                          ),
+        if (showBranchFilter) ...[
+          PremiumCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Sent broadcasts',
+                        style: theme.titleSmall?.copyWith(
+                          color: AppColors.textPrimary,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                ],
-                onChanged: (value) {
-                  setState(() => _historyBranchId = value);
-                  _reloadAnnouncements();
-                },
-              );
-              if (constraints.maxWidth < 520) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Announcement history',
-                      style: Theme.of(context).textTheme.titleLarge,
                     ),
-                    const SizedBox(height: 12),
-                    branchFilterField,
+                    StatusBadge(
+                      label: '${_announcements.length} sent',
+                      icon: Icons.history_rounded,
+                      color: AppColors.primary,
+                    ),
                   ],
-                );
-              }
-              return Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Announcement history',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int?>(
+                  initialValue: safeHistoryBranchId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'History branch filter',
                   ),
-                  const SizedBox(width: 12),
-                  SizedBox(width: 220, child: branchFilterField),
-                ],
-              );
-            },
+                  items: [
+                    if (!_isBranchManager)
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('All branches'),
+                      ),
+                    ..._branches
+                        .where((b) => (b['id'] as num?)?.toInt() != null)
+                        .map(
+                          (branch) => DropdownMenuItem<int?>(
+                            value: (branch['id'] as num).toInt(),
+                            child: Text(
+                              branch['name']?.toString() ?? 'Branch',
+                            ),
+                          ),
+                        ),
+                  ],
+                  onChanged: (value) {
+                    setState(() => _historyBranchId = value);
+                    _reloadAnnouncements();
+                  },
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 16),
+          const SizedBox(height: 12),
+        ],
         Expanded(
           child: _announcements.isEmpty
               ? const EmptyState(
                   title: 'No announcements yet',
                   message:
-                      'Send your first gym announcement to start this communication timeline.',
+                      'Send your first gym announcement to start your member broadcast timeline.',
                   icon: Icons.campaign_outlined,
                 )
               : RefreshIndicator(
                   onRefresh: _reloadAnnouncements,
+                  color: AppColors.primary,
                   child: ListView.separated(
+                    padding: const EdgeInsets.only(bottom: 24),
                     itemCount:
                         _announcements.length + (_historyHasMore ? 1 : 0),
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -16448,6 +19014,67 @@ class _AnnouncementsWorkspaceSectionState
     );
   }
 
+  Widget _buildPaneTabPill({
+    required BuildContext context,
+    required String label,
+    required IconData icon,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    final theme = Theme.of(context).textTheme;
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: active,
+        label: label,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            decoration: BoxDecoration(
+              color: active ? AppColors.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: active
+                  ? [
+                      BoxShadow(
+                        color: AppColors.primary.withValues(alpha: 0.22),
+                        blurRadius: 8,
+                        offset: const Offset(0, 3),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: active ? Colors.white : AppColors.textSecondary,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.labelLarge?.copyWith(
+                      color: active ? Colors.white : AppColors.textSecondary,
+                      fontWeight: active ? FontWeight.w800 : FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final selectedMembers = _filteredMembers()
@@ -16457,132 +19084,80 @@ class _AnnouncementsWorkspaceSectionState
         )
         .toList();
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Announcements',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Broadcast updates to your full gym, a single branch, or hand-picked members without leaving the operations shell.',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  _MiniHighlight(
-                    label: 'Sent broadcasts',
-                    value: '${_announcements.length}',
-                  ),
-                  _MiniHighlight(
-                    label: 'Branches in scope',
-                    value: '${_branches.length}',
-                  ),
-                  _MiniHighlight(
-                    label: 'Selectable members',
-                    value: '${_filteredMembers().length}',
-                  ),
-                ],
-              ),
-              if (_successMessage != null) ...[
-                const SizedBox(height: 16),
+    if (_isPermissionError(_error)) {
+      return const EmptyState(
+        title: 'Permission denied',
+        message:
+            'The current role needs announcement access to view or send gym broadcasts.',
+        icon: Icons.lock_outline_rounded,
+      );
+    }
+
+    return AsyncStateView(
+      isLoading: _loading,
+      error: _error,
+      onRetry: _loadWorkspace,
+      loadingChild: const _CollectionLoadingSkeleton(
+        destinationTitle: 'Announcements',
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 860) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
                 Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
-                    color: AppColors.success.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: AppColors.success.withValues(alpha: 0.22),
-                    ),
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.stroke),
                   ),
-                  child: Text(
-                    _successMessage!,
-                    style: Theme.of(context).textTheme.bodyMedium,
+                  child: Row(
+                    children: [
+                      _buildPaneTabPill(
+                        context: context,
+                        label: 'Compose',
+                        icon: Icons.edit_notifications_outlined,
+                        active: _mobilePaneIndex == 0,
+                        onTap: () => setState(() => _mobilePaneIndex = 0),
+                      ),
+                      const SizedBox(width: 4),
+                      _buildPaneTabPill(
+                        context: context,
+                        label: 'History (${_announcements.length})',
+                        icon: Icons.history_rounded,
+                        active: _mobilePaneIndex == 1,
+                        onTap: () => setState(() => _mobilePaneIndex = 1),
+                      ),
+                    ],
                   ),
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: _mobilePaneIndex == 0
+                      ? _buildComposerPane(context, selectedMembers)
+                      : _buildHistoryPane(context),
                 ),
               ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 5,
+                child: _buildComposerPane(context, selectedMembers),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                flex: 6,
+                child: _buildHistoryPane(context),
+              ),
             ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        Expanded(
-          child: _isPermissionError(_error)
-              ? const EmptyState(
-                  title: 'Permission denied',
-                  message:
-                      'The current role needs announcement access to view or send gym broadcasts.',
-                  icon: Icons.lock_outline_rounded,
-                )
-              : AsyncStateView(
-                  isLoading: _loading,
-                  error: _error,
-                  onRetry: _loadWorkspace,
-                  loadingChild: const _CollectionLoadingSkeleton(
-                    destinationTitle: 'Announcements',
-                  ),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      if (constraints.maxWidth < 860) {
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 10,
-                              children: [
-                                ChoiceChip(
-                                  label: const Text('Compose'),
-                                  selected: _mobilePaneIndex == 0,
-                                  onSelected: (_) =>
-                                      setState(() => _mobilePaneIndex = 0),
-                                ),
-                                ChoiceChip(
-                                  label: Text(
-                                    'History (${_announcements.length})',
-                                  ),
-                                  selected: _mobilePaneIndex == 1,
-                                  onSelected: (_) =>
-                                      setState(() => _mobilePaneIndex = 1),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 14),
-                            Expanded(
-                              child: _mobilePaneIndex == 0
-                                  ? _buildComposerPane(context, selectedMembers)
-                                  : _buildHistoryPane(context),
-                            ),
-                          ],
-                        );
-                      }
-                      return Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            flex: 5,
-                            child: _buildComposerPane(context, selectedMembers),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            flex: 6,
-                            child: _buildHistoryPane(context),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-        ),
-      ],
+          );
+        },
+      ),
     );
   }
 }
@@ -16600,33 +19175,59 @@ class _AnnouncementCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
     final audience = announcement['audience_type']?.toString() ?? 'gym_wide';
     final recipients = (announcement['recipient_count'] as num?)?.toInt() ?? 0;
 
     return PremiumCard(
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(
+                    color: AppColors.primary.withValues(alpha: 0.16),
+                  ),
+                ),
+                child: const Icon(
+                  Icons.campaign_rounded,
+                  color: AppColors.primary,
+                  size: 19,
+                ),
+              ),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       announcement['title']?.toString() ?? 'Announcement',
-                      style: Theme.of(context).textTheme.titleLarge,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.titleMedium?.copyWith(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 3),
                     Text(
                       _formatDateTime(announcement['created_at']),
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: theme.bodySmall?.copyWith(
+                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
               ),
-              _AudienceBadge(audience: audience),
               if (onDelete != null)
                 IconButton(
                   tooltip: 'Delete announcement',
@@ -16634,21 +19235,27 @@ class _AnnouncementCard extends StatelessWidget {
                   onPressed: onDelete,
                   icon: const Icon(
                     Icons.delete_outline_rounded,
-                    color: AppColors.error,
+                    color: AppColors.textSecondary,
+                    size: 20,
                   ),
                 ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Text(
             announcement['message']?.toString() ?? 'No announcement body.',
-            style: Theme.of(context).textTheme.bodyMedium,
+            style: theme.bodyMedium?.copyWith(
+              color: AppColors.textPrimary,
+              height: 1.4,
+            ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Wrap(
-            spacing: 10,
-            runSpacing: 10,
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              _AudienceBadge(audience: audience),
               _InlineBadge(label: branchLabel),
               _InlineBadge(label: '$recipients recipients'),
               if (announcement['status']?.toString().isNotEmpty == true)
@@ -16656,436 +19263,6 @@ class _AnnouncementCard extends StatelessWidget {
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-enum _NotificationFeedFilter { all, unread, read }
-
-class _NotificationsWorkspaceSection extends StatefulWidget {
-  const _NotificationsWorkspaceSection({
-    super.key,
-    required this.appUser,
-    required this.repository,
-  });
-
-  final AppUser appUser;
-  final AdminRepository repository;
-
-  @override
-  State<_NotificationsWorkspaceSection> createState() =>
-      _NotificationsWorkspaceSectionState();
-}
-
-class _NotificationsWorkspaceSectionState
-    extends State<_NotificationsWorkspaceSection> {
-  List<Map<String, dynamic>> _notifications = const [];
-  bool _loading = true;
-  bool _markingAll = false;
-  String? _error;
-  _NotificationFeedFilter _filter = _NotificationFeedFilter.all;
-  int _page = 1;
-  int _lastPage = 1;
-
-  bool get _hasMore => _page < _lastPage;
-
-  int? get _branchId =>
-      widget.repository.activeBranchId ??
-      (_recordMap(
-                widget.appUser.branches.isNotEmpty
-                    ? widget.appUser.branches.first
-                    : null,
-              )['id']
-              as num?)
-          ?.toInt();
-
-  @override
-  void initState() {
-    super.initState();
-    _loadNotifications();
-  }
-
-  Future<void> _loadNotifications({bool reset = true}) async {
-    setState(() {
-      _loading = true;
-      _error = null;
-      if (reset) {
-        _page = 1;
-        _lastPage = 1;
-      }
-    });
-    try {
-      final response = await widget.repository.fetchNotifications(
-        page: _page,
-        perPage: 20,
-        queryParameters: _filter == _NotificationFeedFilter.all
-            ? null
-            : {'read': _filter == _NotificationFeedFilter.read},
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _notifications = reset
-            ? response.items
-            : [..._notifications, ...response.items];
-        _page = response.currentPage;
-        _lastPage = response.lastPage;
-      });
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _error = userFacingError(exception));
-    } finally {
-      if (mounted) {
-        setState(() => _loading = false);
-      }
-    }
-  }
-
-  List<Map<String, dynamic>> _visibleNotifications() {
-    return switch (_filter) {
-      _NotificationFeedFilter.unread =>
-        _notifications.where((item) => item['read_at'] == null).toList(),
-      _NotificationFeedFilter.read =>
-        _notifications.where((item) => item['read_at'] != null).toList(),
-      _NotificationFeedFilter.all => _notifications,
-    };
-  }
-
-  int get _unreadCount =>
-      _notifications.where((item) => item['read_at'] == null).length;
-
-  Future<void> _markRead(Map<String, dynamic> notification) async {
-    final id = (notification['id'] as num?)?.toInt();
-    if (id == null || notification['read_at'] != null) {
-      return;
-    }
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await widget.repository.markNotificationRead(id);
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        final index = _notifications.indexWhere(
-          (item) => (item['id'] as num?)?.toInt() == id,
-        );
-        if (index >= 0) {
-          _notifications[index] = {
-            ..._notifications[index],
-            'read_at': DateTime.now().toIso8601String(),
-          };
-        }
-      });
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      messenger.showSnackBar(
-        SnackBar(content: Text(userFacingError(exception))),
-      );
-    }
-  }
-
-  Future<void> _markAllRead() async {
-    if (_unreadCount == 0) {
-      return;
-    }
-    setState(() => _markingAll = true);
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await widget.repository.markAllNotificationsRead(
-        gymId: widget.repository.activeGymId,
-        branchId: _branchId,
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        final timestamp = DateTime.now().toIso8601String();
-        _notifications = _notifications
-            .map((item) => {...item, 'read_at': item['read_at'] ?? timestamp})
-            .toList();
-      });
-      messenger.showSnackBar(
-        const SnackBar(content: Text('All notifications marked as read.')),
-      );
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      messenger.showSnackBar(
-        SnackBar(content: Text(userFacingError(exception))),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _markingAll = false);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final visibleItems = _visibleNotifications();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Notifications',
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                  ),
-                  if (_unreadCount > 0)
-                    StatusBadge(
-                      label: '$_unreadCount unread',
-                      icon: Icons.mark_email_unread_rounded,
-                      color: AppColors.primaryBright,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Track announcements, dues, trainer assignments, retention nudges, and member-facing alerts from one inbox.',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  _MiniHighlight(label: 'Unread', value: '$_unreadCount'),
-                  _MiniHighlight(
-                    label: 'Total feed',
-                    value: '${_notifications.length}',
-                  ),
-                  _MiniHighlight(
-                    label: 'Read',
-                    value: '${_notifications.length - _unreadCount}',
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        Expanded(
-          child: _isPermissionError(_error)
-              ? const EmptyState(
-                  title: 'Permission denied',
-                  message:
-                      'The current role does not have access to this notification feed.',
-                  icon: Icons.lock_outline_rounded,
-                )
-              : AsyncStateView(
-                  isLoading: _loading,
-                  error: _error,
-                  onRetry: _loadNotifications,
-                  loadingChild: const _CollectionLoadingSkeleton(
-                    destinationTitle: 'Notifications',
-                  ),
-                  child: Column(
-                    children: [
-                      PremiumCard(
-                        child: Wrap(
-                          spacing: 12,
-                          runSpacing: 10,
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 10,
-                              children: _NotificationFeedFilter.values.map((
-                                filter,
-                              ) {
-                                return ChoiceChip(
-                                  selected: _filter == filter,
-                                  label: Text(switch (filter) {
-                                    _NotificationFeedFilter.all => 'All',
-                                    _NotificationFeedFilter.unread => 'Unread',
-                                    _NotificationFeedFilter.read => 'Read',
-                                  }),
-                                  onSelected: (_) {
-                                    if (_filter == filter) return;
-                                    setState(() => _filter = filter);
-                                    _loadNotifications(reset: true);
-                                  },
-                                );
-                              }).toList(),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _markingAll || _unreadCount == 0
-                                  ? null
-                                  : _markAllRead,
-                              icon: const Icon(Icons.done_all_rounded),
-                              label: Text(
-                                _markingAll ? 'Updating...' : 'Read all',
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Expanded(
-                        child: visibleItems.isEmpty
-                            ? const EmptyState(
-                                title: 'No notifications',
-                                message:
-                                    'This inbox is clear for the selected filter right now.',
-                                icon: Icons.notifications_none_rounded,
-                              )
-                            : RefreshIndicator(
-                                onRefresh: _loadNotifications,
-                                child: ListView.separated(
-                                  itemCount:
-                                      visibleItems.length + (_hasMore ? 1 : 0),
-                                  separatorBuilder: (_, __) =>
-                                      const SizedBox(height: 10),
-                                  itemBuilder: (context, index) {
-                                    if (index == visibleItems.length) {
-                                      return Center(
-                                        child: OutlinedButton.icon(
-                                          onPressed: _loading
-                                              ? null
-                                              : () {
-                                                  setState(() => _page += 1);
-                                                  _loadNotifications(
-                                                    reset: false,
-                                                  );
-                                                },
-                                          icon: const Icon(
-                                            Icons.expand_more_rounded,
-                                          ),
-                                          label: const Text('Load more'),
-                                        ),
-                                      );
-                                    }
-                                    return RevealOnBuild(
-                                      delay: Duration(
-                                        milliseconds: 40 * (index % 8),
-                                      ),
-                                      child: _NotificationCard(
-                                        notification: visibleItems[index],
-                                        onMarkRead: () =>
-                                            _markRead(visibleItems[index]),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
-                      ),
-                    ],
-                  ),
-                ),
-        ),
-      ],
-    );
-  }
-}
-
-class _NotificationCard extends StatelessWidget {
-  const _NotificationCard({
-    required this.notification,
-    required this.onMarkRead,
-  });
-
-  final Map<String, dynamic> notification;
-  final VoidCallback onMarkRead;
-
-  @override
-  Widget build(BuildContext context) {
-    final unread = notification['read_at'] == null;
-    final type = notification['type']?.toString() ?? 'notification';
-
-    return PremiumCard(
-      onTap: unread ? onMarkRead : null,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        padding: EdgeInsets.zero,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: unread
-                ? AppColors.primaryBright.withValues(alpha: 0.42)
-                : AppColors.stroke,
-          ),
-          gradient: unread
-              ? LinearGradient(
-                  colors: [
-                    AppColors.primary.withValues(alpha: 0.18),
-                    AppColors.surfaceStrong.withValues(alpha: 0.92),
-                  ],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                )
-              : null,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        notification['title']?.toString() ?? 'Notification',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        _formatDateTime(notification['created_at']),
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                _NotificationTypeBadge(type: type),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Text(
-              notification['body']?.toString() ?? 'No notification body.',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                if (unread)
-                  const StatusBadge(
-                    label: 'Unread',
-                    color: AppColors.primaryBright,
-                    icon: Icons.circle_notifications_rounded,
-                  )
-                else
-                  const StatusBadge(
-                    label: 'Read',
-                    color: AppColors.success,
-                    icon: Icons.done_rounded,
-                  ),
-                const Spacer(),
-                if (unread)
-                  QuickActionButton(
-                    label: 'Mark read',
-                    icon: Icons.done_rounded,
-                    onPressed: onMarkRead,
-                  ),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -17107,44 +19284,7 @@ class _AudienceBadge extends StatelessWidget {
       },
       color: switch (audience) {
         'selected_members' => AppColors.primaryBright,
-        'branch_specific' => AppColors.warning,
-        _ => AppColors.info,
-      },
-    );
-  }
-}
-
-class _NotificationTypeBadge extends StatelessWidget {
-  const _NotificationTypeBadge({required this.type});
-
-  final String type;
-
-  @override
-  Widget build(BuildContext context) {
-    final normalized = type.toLowerCase();
-    return StatusBadge(
-      label: _dashboardTitleCase(normalized),
-      icon: switch (normalized) {
-        'gym_announcement' => Icons.campaign_rounded,
-        'payment_due' || 'custom_due' => Icons.payments_rounded,
-        'membership_expiry' => Icons.event_busy_rounded,
-        'trainer_assignment' => Icons.person_add_alt_1_rounded,
-        'attendance_inactivity' => Icons.qr_code_scanner_rounded,
-        'trial_booking' || 'trial_request_update' => Icons.flag_rounded,
-        'workout_reminder' => Icons.fitness_center_rounded,
-        'pr_achievement' => Icons.emoji_events_rounded,
-        _ => Icons.notifications_active_rounded,
-      },
-      color: switch (normalized) {
-        'gym_announcement' => AppColors.primaryBright,
-        'payment_due' || 'custom_due' => AppColors.warning,
-        'membership_expiry' => AppColors.error,
-        'trainer_assignment' => AppColors.info,
-        'attendance_inactivity' => AppColors.warning,
-        'trial_booking' => AppColors.info,
-        'trial_request_update' => AppColors.primary,
-        'workout_reminder' => AppColors.success,
-        'pr_achievement' => const Color(0xFFA78BFA),
+        'branch_specific' => AppColors.primary,
         _ => AppColors.primary,
       },
     );
@@ -17430,6 +19570,49 @@ class _GymReportsWorkspaceSectionState
     final overviewAttendancePoints = _parseChartPoints(
       reportCharts['attendance'],
     );
+    final overviewReportSeries = <_AdminTrendSeriesConfig>[
+      if (singleSeriesPoints.isEmpty && overviewAttendancePoints.isNotEmpty)
+        () {
+          final totalVisits = overviewAttendancePoints.fold<int>(
+            0,
+            (sum, point) => sum + point.value.round(),
+          );
+          return _AdminTrendSeriesConfig(
+            id: 'attendance',
+            tabLabel: 'Attendance',
+            tabIcon: Icons.how_to_reg_rounded,
+            chartTitle: 'Attendance Trend',
+            chartSubtitle: 'Member check-ins across selected period',
+            summaryBadgeLabel:
+                '$totalVisits check-in${totalVisits == 1 ? '' : 's'}',
+            summaryBadgeColor: AppColors.primary,
+            accentColor: AppColors.primaryBright,
+            points: overviewAttendancePoints,
+            unit: ' check-ins',
+            emptyMessage: 'No check-ins recorded in the selected period.',
+          );
+        }(),
+      if (singleSeriesPoints.isEmpty && overviewRevenuePoints.isNotEmpty)
+        () {
+          final totalRevenue = overviewRevenuePoints.fold<double>(
+            0,
+            (sum, point) => sum + point.value,
+          );
+          return _AdminTrendSeriesConfig(
+            id: 'revenue',
+            tabLabel: 'Collections',
+            tabIcon: Icons.payments_rounded,
+            chartTitle: 'Revenue Trend',
+            chartSubtitle: 'Recorded collections across selected period',
+            summaryBadgeLabel: '${_formatCurrency(totalRevenue)} collected',
+            summaryBadgeColor: AppColors.accentPurple,
+            accentColor: AppColors.accentPurple,
+            points: overviewRevenuePoints,
+            unitPrefix: '₹',
+            emptyMessage: 'No collections recorded in the selected period.',
+          );
+        }(),
+    ];
     final trendCharts = <Widget>[
       if (singleSeriesPoints.isNotEmpty)
         MetricTrendChart(
@@ -17441,23 +19624,18 @@ class _GymReportsWorkspaceSectionState
           accentColor: _reportKey == 'revenue'
               ? AppColors.success
               : AppColors.primaryBright,
-          unit: _report['chart_unit']?.toString() ?? '',
+          unitPrefix: _reportKey == 'revenue' ? '₹' : '',
+          unit: _reportKey == 'revenue'
+              ? ''
+              : (_report['chart_unit']?.toString().trim().isNotEmpty == true
+                    ? ' ${_report['chart_unit']!.toString().trim()}'
+                    : ''),
         ),
-      if (singleSeriesPoints.isEmpty && overviewRevenuePoints.isNotEmpty)
-        MetricTrendChart(
-          title: 'Revenue Trend',
-          subtitle: 'Recorded collections across selected period',
-          points: overviewRevenuePoints,
-          accentColor: AppColors.success,
-          unit: 'Rs',
-        ),
-      if (singleSeriesPoints.isEmpty && overviewAttendancePoints.isNotEmpty)
-        MetricTrendChart(
-          title: 'Attendance Trend',
-          subtitle: 'Member check-ins across selected period',
-          points: overviewAttendancePoints,
-          accentColor: AppColors.primaryBright,
-          unit: 'visits',
+      if (overviewReportSeries.isNotEmpty)
+        _AdminTabbedTrendCard(
+          key: const ValueKey('admin-reports-trend-card'),
+          periodLabel: 'Selected period total',
+          series: overviewReportSeries,
         ),
     ];
     final rows = (_report['rows'] as List<dynamic>? ?? const [])
@@ -18933,7 +21111,7 @@ class _GymAuditLogsWorkspaceSectionState
                   error: _error,
                   onRetry: () => _load(reset: true),
                   loadingChild: const _CollectionLoadingSkeleton(
-                    destinationTitle: 'Notifications',
+                    destinationTitle: 'Announcements',
                   ),
                   isEmpty: _logs.isEmpty && !_loading,
                   emptyTitle: 'No audit logs',
@@ -19140,7 +21318,6 @@ class _CollectionLoadingSkeleton extends StatelessWidget {
           ],
         );
         break;
-      case 'Notifications':
       case 'Announcements':
         content = const SkeletonNotificationsList(items: 5);
         break;
@@ -19177,6 +21354,8 @@ class _CollectionRecordCard extends StatelessWidget {
     required this.item,
     required this.title,
     required this.subtitle,
+    this.memberBranchName,
+    this.memberTrainerName,
     required this.onOpenMemberDetail,
     required this.onCollectPayment,
     required this.onSetCustomFee,
@@ -19184,10 +21363,6 @@ class _CollectionRecordCard extends StatelessWidget {
     required this.onAssignTrainer,
     required this.onRenewMembership,
     required this.onSendReminder,
-    required this.onAssignMembers,
-    required this.onViewTrainerPerformance,
-    required this.onDeactivateTrainer,
-    this.onDeleteTrainer,
     required this.onPlatformApprove,
     required this.onPlatformReject,
     required this.onPlatformVerify,
@@ -19223,6 +21398,8 @@ class _CollectionRecordCard extends StatelessWidget {
   final Map<String, dynamic> item;
   final String title;
   final String subtitle;
+  final String? memberBranchName;
+  final String? memberTrainerName;
   final VoidCallback onOpenMemberDetail;
   final VoidCallback onCollectPayment;
   final VoidCallback onSetCustomFee;
@@ -19230,10 +21407,6 @@ class _CollectionRecordCard extends StatelessWidget {
   final VoidCallback onAssignTrainer;
   final VoidCallback onRenewMembership;
   final VoidCallback onSendReminder;
-  final VoidCallback onAssignMembers;
-  final VoidCallback onViewTrainerPerformance;
-  final VoidCallback onDeactivateTrainer;
-  final VoidCallback? onDeleteTrainer;
   final VoidCallback onPlatformApprove;
   final VoidCallback onPlatformReject;
   final VoidCallback onPlatformVerify;
@@ -19286,6 +21459,8 @@ class _CollectionRecordCard extends StatelessWidget {
         memberProfile: memberProfile,
         title: title,
         subtitle: subtitle,
+        branchName: memberProfile['branch_name']?.toString() ?? memberBranchName,
+        trainerName: memberProfile['assigned_trainer_name']?.toString() ?? memberTrainerName,
         onOpenProfile: onOpenMemberDetail,
         onCollectPayment: onCollectPayment,
         onSetCustomFee: onSetCustomFee,
@@ -19332,18 +21507,6 @@ class _CollectionRecordCard extends StatelessWidget {
       );
     }
 
-    if (destinationTitle == 'Trainers') {
-      return _AdminTrainerSmartCard(
-        appUser: appUser,
-        item: item,
-        title: title,
-        subtitle: subtitle,
-        onAssignMembers: onAssignMembers,
-        onViewPerformance: onViewTrainerPerformance,
-        onDeactivateTrainer: onDeactivateTrainer,
-        onDeleteTrainer: onDeleteTrainer,
-      );
-    }
 
     if (destinationTitle == 'Membership Plans') {
       return _MembershipPlanSmartCard(
@@ -19656,6 +21819,8 @@ class _AdminMemberSmartCard extends StatelessWidget {
     required this.memberProfile,
     required this.title,
     required this.subtitle,
+    this.branchName,
+    this.trainerName,
     required this.onOpenProfile,
     required this.onCollectPayment,
     required this.onSetCustomFee,
@@ -19670,6 +21835,8 @@ class _AdminMemberSmartCard extends StatelessWidget {
   final Map<String, dynamic> memberProfile;
   final String title;
   final String subtitle;
+  final String? branchName;
+  final String? trainerName;
   final VoidCallback onOpenProfile;
   final VoidCallback onCollectPayment;
   final VoidCallback onSetCustomFee;
@@ -19684,169 +21851,224 @@ class _AdminMemberSmartCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final dueAmount = _toDouble(
       memberProfile['due_amount'] ?? item['due_amount'],
     );
-    final assignedTrainerId = memberProfile['assigned_trainer_user_id'];
-    final membershipStatus =
-        memberProfile['membership_status']?.toString() ?? 'active';
-    final engagement = Map<String, dynamic>.from(
-      item['engagement_score'] as Map? ?? const {},
+    final trainerAssigned = memberProfile['assigned_trainer_user_id'] != null;
+    final membershipStatus = _dashboardTitleCase(
+      memberProfile['membership_status']?.toString() ?? 'Unknown',
     );
-    final engagementCategory = engagement['category']?.toString();
-    final engagementScore = (engagement['score'] as num?)?.toInt();
+    final expiry = DateTime.tryParse(
+      memberProfile['membership_expires_on']?.toString() ?? '',
+    );
+    final engagement = _recordMap(item['engagement_score']);
+    final category = engagement['category']?.toString();
+    final score = (engagement['score'] as num?)?.toInt();
+    final lastCheckIn = (engagement['days_since_last_check_in'] as num?)
+        ?.toInt();
+    final canCollect = _canAny(['payment.manage', 'collect_payment']);
+    final canCheckIn = _canAny(['attendance.manage', 'manage_attendance']);
+    final showCollect = canCollect && dueAmount > 0;
+    final actions = <({String label, IconData icon, VoidCallback run})>[
+      if (canCollect && !showCollect)
+        (
+          label: 'Collect payment',
+          icon: Icons.payments_outlined,
+          run: onCollectPayment,
+        ),
+      if (_canAny(['member.manage', 'manage_members']))
+        (
+          label: 'Assign trainer',
+          icon: Icons.person_add_alt_1_rounded,
+          run: onAssignTrainer,
+        ),
+      if (_canAny(['membership.manage']))
+        (
+          label: 'Assign membership',
+          icon: Icons.autorenew_rounded,
+          run: onRenewMembership,
+        ),
+      if (_canAny(['edit_custom_fee']))
+        (
+          label: 'Set custom fee',
+          icon: Icons.tune_rounded,
+          run: onSetCustomFee,
+        ),
+      if (canCheckIn && showCollect)
+        (
+          label: 'Manual check-in',
+          icon: Icons.how_to_reg_outlined,
+          run: onMarkAttendance,
+        ),
+      if (_canAny([
+        'announcement.manage',
+        'notification.manage',
+        'send_announcements',
+      ]))
+        (
+          label: 'Send reminder',
+          icon: Icons.notifications_outlined,
+          run: onSendReminder,
+        ),
+    ];
 
-    return PremiumCard(
+    return AttendanceEntryCard(
+      title: title,
+      subtitle: [
+        subtitle,
+        item['phone']?.toString() ?? '',
+      ].where((value) => value.trim().isNotEmpty).join(' · '),
+      icon: Icons.person_outline_rounded,
+      leading: AttendanceMemberAvatar(member: item, name: title),
+      badge: StatusBadge(
+        label: membershipStatus,
+        color: Color.lerp(
+          AppColors.statusColor(membershipStatus),
+          colors.onSurface,
+          0.30,
+        ),
+      ),
       onTap: onOpenProfile,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      details: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              CircleAvatar(
-                radius: 28,
-                backgroundImage: item['avatar']?.toString().isNotEmpty == true
-                    ? NetworkImage(item['avatar'].toString())
-                    : null,
-                child: item['avatar']?.toString().isNotEmpty == true
-                    ? null
-                    : const Icon(Icons.person_outline_rounded),
+              Expanded(
+                child: _MemberRosterFact(
+                  label: expiry == null ? 'Trainer' : 'Membership ends',
+                  value: expiry == null
+                      ? trainerName ??
+                            (trainerAssigned ? 'Assigned' : 'Unassigned')
+                      : DateFormat('d MMM yyyy').format(expiry),
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(height: 4),
-                    Text(
-                      item['email']?.toString().isNotEmpty == true
-                          ? item['email'].toString()
-                          : subtitle,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _InlineBadge(
-                          label: membershipStatus.replaceAll('_', ' '),
-                        ),
-                        if (engagementCategory != null)
-                          _InlineBadge(
-                            label:
-                                '$engagementCategory ${engagementScore ?? '--'}/100',
-                          ),
-                        if (dueAmount > 0)
-                          _InlineBadge(
-                            label: 'Due ${_formatCurrency(dueAmount)}',
-                          ),
-                        _InlineBadge(
-                          label: assignedTrainerId != null
-                              ? 'Trainer assigned'
-                              : 'Trainer pending',
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: _MiniMetric(
-                  label: 'Engagement',
-                  value: engagementCategory ?? 'Pending',
-                  icon: Icons.qr_code_scanner_rounded,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _MiniMetric(
+                child: _MemberRosterFact(
                   label: 'Last check-in',
-                  value:
-                      ((engagement['days_since_last_check_in'] as num?)
-                              ?.toInt()) !=
-                          null
-                      ? '${(engagement['days_since_last_check_in'] as num).toInt()}d ago'
-                      : 'No check-in',
-                  icon: Icons.history_toggle_off_rounded,
+                  value: switch (lastCheckIn) {
+                    null => '—',
+                    0 => 'Today',
+                    1 => 'Yesterday',
+                    _ => '$lastCheckIn days ago',
+                  },
                 ),
               ),
             ],
           ),
-          if (engagement['summary']?.toString().isNotEmpty == true) ...[
-            const SizedBox(height: 12),
-            Text(
-              engagement['summary'].toString(),
-              style: Theme.of(context).textTheme.bodySmall,
+          if (expiry != null ||
+              category != null ||
+              dueAmount > 0 ||
+              branchName != null) ...[
+            const Divider(height: 16, color: AppColors.stroke),
+            Wrap(
+              spacing: 12,
+              runSpacing: 6,
+              children: [
+                if (branchName != null)
+                  _detail(context, Icons.location_on_outlined, branchName!),
+                if (expiry != null)
+                  _detail(
+                    context,
+                    Icons.fitness_center_outlined,
+                    trainerName ??
+                        (trainerAssigned ? 'Trainer assigned' : 'No trainer'),
+                  ),
+                if (category != null)
+                  _detail(
+                    context,
+                    Icons.insights_outlined,
+                    score == null ? category : '$category · $score/100',
+                  ),
+                if (dueAmount > 0)
+                  _detail(
+                    context,
+                    Icons.receipt_long_outlined,
+                    'Due ${_formatCurrency(dueAmount)}',
+                  ),
+              ],
             ),
           ],
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              if (_canAny([
-                'payment.manage',
-                'payment.view',
-                'collect_payment',
-                'view_billing',
-              ]))
-                QuickActionButton(
-                  label: 'Collect',
-                  icon: Icons.payments_rounded,
-                  onPressed: onCollectPayment,
-                ),
-              if (_canAny(['member.manage', 'manage_members']))
-                QuickActionButton(
-                  label: 'Assign Trainer',
-                  icon: Icons.person_add_alt_1_rounded,
-                  onPressed: onAssignTrainer,
-                ),
-              if (_canAny(['membership.manage']))
-                QuickActionButton(
-                  label: 'Assign Membership',
-                  icon: Icons.autorenew_rounded,
-                  onPressed: onRenewMembership,
-                ),
-              if (_canAny(['edit_custom_fee']))
-                QuickActionButton(
-                  label: 'Custom Fee',
-                  icon: Icons.tune_rounded,
-                  onPressed: onSetCustomFee,
-                ),
-              if (_canAny(['attendance.manage', 'manage_attendance']))
-                QuickActionButton(
-                  label: 'Attendance',
-                  icon: Icons.how_to_reg_rounded,
-                  onPressed: onMarkAttendance,
-                ),
-              if (_canAny([
-                'announcement.manage',
-                'announcement.view',
-                'notification.manage',
-                'send_announcements',
-              ]))
-                QuickActionButton(
-                  label: 'Reminder',
-                  icon: Icons.notifications_active_rounded,
-                  onPressed: onSendReminder,
-                ),
-              QuickActionButton(
-                label: 'Profile',
-                icon: Icons.visibility_rounded,
-                onPressed: onOpenProfile,
-              ),
-            ],
-          ),
         ],
       ),
+      actions: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 4,
+        children: [
+          TextButton(
+            onPressed: onOpenProfile,
+            child: const Text('View profile'),
+          ),
+          if (showCollect)
+            TextButton.icon(
+              onPressed: onCollectPayment,
+              icon: const Icon(Icons.payments_outlined, size: 17),
+              label: const Text('Collect'),
+            )
+          else if (canCheckIn)
+            TextButton.icon(
+              onPressed: onMarkAttendance,
+              icon: const Icon(Icons.how_to_reg_outlined, size: 17),
+              label: const Text('Check in'),
+            ),
+          if (actions.isNotEmpty)
+            PopupMenuButton<int>(
+              tooltip: 'Actions for $title',
+              onSelected: (index) => actions[index].run(),
+              itemBuilder: (_) => [
+                for (var i = 0; i < actions.length; i++)
+                  PopupMenuItem(
+                    value: i,
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(actions[i].icon, size: 19),
+                      title: Text(actions[i].label),
+                    ),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detail(BuildContext context, IconData icon, String text) => Text.rich(
+    TextSpan(
+      children: [
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: Icon(icon, size: 15, color: AppColors.textSecondary),
+          ),
+        ),
+        TextSpan(text: text),
+      ],
+    ),
+    style: Theme.of(context).textTheme.bodySmall,
+  );
+}
+
+class _MemberRosterFact extends StatelessWidget {
+  const _MemberRosterFact({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 3,
+      children: [
+        Text(label, style: theme.bodySmall),
+        Text(value, style: theme.titleSmall),
+      ],
     );
   }
 }
@@ -20185,594 +22407,6 @@ class _GymMembershipSmartCard extends StatelessWidget {
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _AdminTrainerSmartCard extends StatelessWidget {
-  const _AdminTrainerSmartCard({
-    required this.appUser,
-    required this.item,
-    required this.title,
-    required this.subtitle,
-    required this.onAssignMembers,
-    required this.onViewPerformance,
-    required this.onDeactivateTrainer,
-    this.onDeleteTrainer,
-  });
-
-  final AppUser appUser;
-  final Map<String, dynamic> item;
-  final String title;
-  final String subtitle;
-  final VoidCallback onAssignMembers;
-  final VoidCallback onViewPerformance;
-  final VoidCallback onDeactivateTrainer;
-  final VoidCallback? onDeleteTrainer;
-
-  bool _canAny(List<String> permissions) {
-    return _hasAnyAdminPermission(appUser, permissions);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final profile = _recordMap(
-      item['trainer_profile'] ?? item['managed_trainer_profile'],
-    );
-    final branch = _recordMap(profile['assigned_branch'] ?? profile['branch']);
-    final isActive = item['is_active'] == true || profile['is_active'] == true;
-    final certifications =
-        (profile['certifications'] as List<dynamic>? ?? const [])
-            .map((entry) => entry.toString())
-            .where((entry) => entry.isNotEmpty)
-            .take(2)
-            .toList();
-    final memberCountLabel =
-        profile['client_count_placeholder']?['label']?.toString() ??
-        '${profile['client_count'] ?? item['assigned_members_count'] ?? 0} active Members';
-    final photoUrl = profile['profile_photo_url']?.toString().isNotEmpty == true
-        ? profile['profile_photo_url'].toString()
-        : (item['avatar']?.toString() ?? '');
-
-    return PremiumCard(
-      onTap: onViewPerformance,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              CircleAvatar(
-                radius: 28,
-                backgroundImage: photoUrl.isNotEmpty
-                    ? NetworkImage(photoUrl)
-                    : null,
-                child: photoUrl.isNotEmpty
-                    ? null
-                    : const Icon(Icons.fitness_center_rounded),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(height: 4),
-                    Text(
-                      profile['primary_specialization']?.toString() ??
-                          profile['specialization']?.toString() ??
-                          subtitle,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _InlineBadge(label: memberCountLabel),
-                        if (branch.isNotEmpty)
-                          _InlineBadge(
-                            label: branch['name']?.toString() ?? 'Branch',
-                          ),
-                        _InlineBadge(
-                          label:
-                              '${profile['profile_completion_percentage'] ?? 0}% complete',
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              StatusBadge(
-                label: isActive ? 'Active' : 'Inactive',
-                color: isActive ? AppColors.success : AppColors.warning,
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          if (certifications.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 16),
-              child: Text(
-                certifications.join(' • '),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              if (_canAny(['trainer.manage', 'manage_trainers']))
-                QuickActionButton(
-                  label: 'Assign Members',
-                  icon: Icons.group_add_rounded,
-                  onPressed: onAssignMembers,
-                ),
-              QuickActionButton(
-                label: 'Profile',
-                icon: Icons.visibility_rounded,
-                onPressed: onViewPerformance,
-              ),
-              if (_canAny(['trainer.manage', 'manage_trainers']))
-                QuickActionButton(
-                  label: isActive ? 'Release' : 'Activate',
-                  icon: isActive
-                      ? Icons.person_off_rounded
-                      : Icons.person_add_alt_1_rounded,
-                  onPressed: onDeactivateTrainer,
-                ),
-              if (_canAny(['trainer.manage', 'manage_trainers']) &&
-                  onDeleteTrainer != null)
-                QuickActionButton(
-                  label: 'Delete',
-                  icon: Icons.delete_outline_rounded,
-                  onPressed: onDeleteTrainer,
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _GymTrainerDetailSheet extends StatelessWidget {
-  const _GymTrainerDetailSheet({
-    required this.trainer,
-    this.onEdit,
-    this.onAssignMembers,
-    this.onActivateOrDeactivate,
-    this.onDelete,
-  });
-
-  final Map<String, dynamic> trainer;
-  final VoidCallback? onEdit;
-  final VoidCallback? onAssignMembers;
-  final VoidCallback? onActivateOrDeactivate;
-  final VoidCallback? onDelete;
-
-  Widget _responsiveMetrics(BuildContext context, List<Widget> metrics) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < 480) {
-          return Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: metrics
-                .map(
-                  (child) => SizedBox(
-                    width: (constraints.maxWidth - 10) / 2,
-                    child: child,
-                  ),
-                )
-                .toList(),
-          );
-        }
-        return Row(
-          children: [
-            for (var i = 0; i < metrics.length; i++) ...[
-              if (i > 0) const SizedBox(width: 10),
-              Expanded(child: metrics[i]),
-            ],
-          ],
-        );
-      },
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final profile = _recordMap(
-      trainer['trainer_profile'] ?? trainer['managed_trainer_profile'],
-    );
-    final gym = _recordMap(profile['assigned_gym'] ?? profile['gym']);
-    final branch = _recordMap(profile['assigned_branch'] ?? profile['branch']);
-    final assignedMembers =
-        (trainer['assigned_members'] as List<dynamic>? ??
-                trainer['assignedMembers'] as List<dynamic>? ??
-                const [])
-            .map((entry) => _recordMap(entry))
-            .toList();
-    final specializations =
-        (profile['specializations'] as List<dynamic>? ?? const [])
-            .map((entry) => entry.toString())
-            .where((entry) => entry.isNotEmpty)
-            .toList();
-    final certifications =
-        (profile['certifications'] as List<dynamic>? ?? const [])
-            .map((entry) => entry.toString())
-            .where((entry) => entry.isNotEmpty)
-            .toList();
-    final availability =
-        (profile['availability_slots'] as List<dynamic>? ?? const [])
-            .map((entry) => _recordMap(entry))
-            .where((slot) => slot.isNotEmpty)
-            .take(3)
-            .toList();
-    final assignedMemberCount =
-        (trainer['assigned_members_count'] as num?)?.toInt() ??
-        (profile['assigned_members_count'] as num?)?.toInt() ??
-        (profile['client_count'] as num?)?.toInt() ??
-        assignedMembers.length;
-    final isActive =
-        trainer['is_active'] == true || profile['is_active'] == true;
-    final photoUrl = profile['profile_photo_url']?.toString().isNotEmpty == true
-        ? profile['profile_photo_url']?.toString()
-        : trainer['avatar']?.toString();
-
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                CircleAvatar(
-                  radius: 34,
-                  backgroundImage: photoUrl != null && photoUrl.isNotEmpty
-                      ? NetworkImage(photoUrl)
-                      : null,
-                  child: photoUrl != null && photoUrl.isNotEmpty
-                      ? null
-                      : const Icon(Icons.fitness_center_rounded),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        trainer['name']?.toString() ?? 'Trainer detail',
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        profile['experience_label']?.toString() ??
-                            profile['primary_specialization']?.toString() ??
-                            trainer['email']?.toString() ??
-                            '--',
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          StatusBadge(
-                            label: isActive ? 'Active' : 'Inactive',
-                            color: isActive
-                                ? AppColors.success
-                                : AppColors.warning,
-                          ),
-                          _InlineBadge(
-                            label: '$assignedMemberCount assigned members',
-                          ),
-                          _InlineBadge(
-                            label:
-                                '${profile['profile_completion_percentage'] ?? 0}% profile complete',
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _responsiveMetrics(context, [
-              _MiniMetric(
-                label: 'Branch',
-                value: branch['name']?.toString() ?? '--',
-                icon: Icons.location_city_rounded,
-              ),
-              _MiniMetric(
-                label: 'Gym',
-                value: gym['name']?.toString() ?? '--',
-                icon: Icons.store_mall_directory_rounded,
-              ),
-              _MiniMetric(
-                label: 'Experience',
-                value: '${profile['experience_years'] ?? 0} yrs',
-                icon: Icons.workspace_premium_rounded,
-              ),
-            ]),
-            const SizedBox(height: 16),
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Profile',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  _InfoRow(
-                    label: 'Email',
-                    value: trainer['email']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Phone',
-                    value: trainer['phone']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Specialization',
-                    value:
-                        profile['primary_specialization']?.toString() ??
-                        profile['specialization']?.toString() ??
-                        '--',
-                  ),
-                  _InfoRow(
-                    label: 'Bio',
-                    value: profile['bio']?.toString() ?? '--',
-                  ),
-                  if (specializations.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: specializations
-                          .map(
-                            (specialization) =>
-                                _InlineBadge(label: specialization),
-                          )
-                          .toList(),
-                    ),
-                  ],
-                  if (certifications.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      'Certifications',
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: certifications
-                          .map(
-                            (certification) =>
-                                _InlineBadge(label: certification),
-                          )
-                          .toList(),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Workload Summary',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _MiniMetric(
-                          label: 'Assigned Members',
-                          value: '$assignedMemberCount',
-                          icon: Icons.groups_rounded,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _MiniMetric(
-                          label: 'Availability',
-                          value: availability.isEmpty
-                              ? 'Pending'
-                              : '${availability.length} slots',
-                          icon: Icons.schedule_rounded,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (availability.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: availability.map((slot) {
-                        final dayLabel =
-                            slot['day']?.toString() ??
-                            slot['label']?.toString() ??
-                            'Slot';
-                        final start = slot['start_time']?.toString() ?? '';
-                        final end = slot['end_time']?.toString() ?? '';
-                        final timeLabel = start.isNotEmpty || end.isNotEmpty
-                            ? ' $start-$end'
-                            : '';
-                        return _InlineBadge(
-                          label: '$dayLabel$timeLabel'.trim(),
-                        );
-                      }).toList(),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Assigned Members',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  if (assignedMembers.isEmpty)
-                    const EmptyState(
-                      title: 'No members assigned',
-                      message:
-                          'This trainer does not have assigned members yet.',
-                      icon: Icons.group_off_rounded,
-                    )
-                  else
-                    ...assignedMembers.map((member) {
-                      final memberProfile = _recordMap(
-                        member['member_profile'],
-                      );
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface.withValues(alpha: 0.5),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: AppColors.strokeStrong),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                member['name']?.toString() ?? 'Member',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                memberProfile['fitness_goal']?.toString() ??
-                                    member['email']?.toString() ??
-                                    '--',
-                                style: Theme.of(context).textTheme.bodyMedium,
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            Builder(
-              builder: (context) {
-                final perf = _recordMap(trainer['performance_snapshot']);
-                final timeline =
-                    (trainer['activity_timeline'] as List<dynamic>? ?? const [])
-                        .whereType<Map>()
-                        .map((entry) => Map<String, dynamic>.from(entry))
-                        .toList();
-                return PremiumCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Performance Snapshot',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 12),
-                      if (perf.isNotEmpty) ...[
-                        _responsiveMetrics(context, [
-                          _MiniMetric(
-                            label: 'Monthly Member Check-ins',
-                            value:
-                                '${perf['monthly_attendance_count'] ?? perf['monthly_member_checkins'] ?? 0}',
-                            icon: Icons.how_to_reg_rounded,
-                          ),
-                          _MiniMetric(
-                            label: 'Active Attending Clients',
-                            value:
-                                '${perf['members_with_attendance'] ?? perf['active_attending_clients'] ?? 0}',
-                            icon: Icons.groups_rounded,
-                          ),
-                          _MiniMetric(
-                            label: 'Recent Coaching Actions',
-                            value:
-                                '${perf['recent_activity_count'] ?? perf['recent_coaching_actions'] ?? 0}',
-                            icon: Icons.bolt_rounded,
-                          ),
-                        ]),
-                      ] else
-                        const Text(
-                          'Monthly member attendance and coaching metrics will populate once member sessions are logged.',
-                        ),
-                      if (timeline.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        Text(
-                          'Recent Coaching Activity',
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 8),
-                        ...timeline.take(5).map(
-                          (event) => Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: _InfoRow(
-                              label:
-                                  event['title']?.toString() ??
-                                  event['action']?.toString() ??
-                                  'Activity',
-                              value:
-                                  event['date']?.toString() ??
-                                  prettyDateTime(event['occurred_at']),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                );
-              },
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                if (onEdit != null)
-                  QuickActionButton(
-                    label: 'Edit',
-                    icon: Icons.edit_rounded,
-                    onPressed: onEdit,
-                  ),
-                if (onAssignMembers != null)
-                  QuickActionButton(
-                    label: 'Assign Members',
-                    icon: Icons.group_add_rounded,
-                    onPressed: onAssignMembers,
-                  ),
-                if (onActivateOrDeactivate != null)
-                  QuickActionButton(
-                    label: isActive ? 'Release' : 'Activate',
-                    icon: Icons.power_settings_new_rounded,
-                    onPressed: onActivateOrDeactivate,
-                  ),
-                if (onDelete != null)
-                  QuickActionButton(
-                    label: 'Delete',
-                    icon: Icons.delete_outline_rounded,
-                    onPressed: onDelete,
-                  ),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -24265,13 +25899,97 @@ class _GymMembershipDetailSheet extends StatelessWidget {
   }
 }
 
-class _MemberDetailSheet extends StatelessWidget {
+class _MemberProfileRoute extends StatefulWidget {
+  const _MemberProfileRoute({
+    required this.memberId,
+    required this.repository,
+    required this.builder,
+  });
+
+  final int memberId;
+  final AdminRepository repository;
+  final Widget Function(Map<String, dynamic>, VoidCallback) builder;
+
+  @override
+  State<_MemberProfileRoute> createState() => _MemberProfileRouteState();
+}
+
+class _MemberProfileRouteState extends State<_MemberProfileRoute> {
+  late Future<Map<String, dynamic>> _detail = _load();
+
+  Future<Map<String, dynamic>> _load() async {
+    final detail = await widget.repository.fetchMemberDetail(widget.memberId);
+    final member = detail['member'] is Map
+        ? _recordMap(detail['member'])
+        : detail;
+    if (attendanceRecordId(member['id']) != widget.memberId) {
+      throw StateError('The member profile is unavailable.');
+    }
+    return {
+      ...detail,
+      'member': {...member, 'id': widget.memberId},
+    };
+  }
+
+  void _reload() {
+    if (!mounted) return;
+    final request = _load();
+    setState(() {
+      _detail = request;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AttendanceSheetFrame(
+    title: 'Member profile',
+    dividerColor: AppColors.stroke,
+    child: FutureBuilder<Map<String, dynamic>>(
+      future: _detail,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              if (_isPermissionError(snapshot.error!))
+                const EmptyState(
+                  title: 'Permission denied',
+                  message:
+                      'Your role does not have access to this member profile.',
+                  icon: Icons.lock_outline_rounded,
+                )
+              else
+                ErrorState(
+                  message: userFacingError(snapshot.error!),
+                  onRetry: _reload,
+                ),
+            ],
+          );
+        }
+        if (snapshot.data case final detail?) {
+          return widget.builder(detail, _reload);
+        }
+        return const Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 16,
+            children: [
+              CircularProgressIndicator(),
+              Text('Loading member profile…'),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _MemberDetailSheet extends StatefulWidget {
   const _MemberDetailSheet({
     required this.appUser,
     required this.detail,
     required this.repository,
     required this.onOpenForm,
-    this.scrollController,
+    required this.onRefresh,
     this.onMutated,
     this.onNavigateSection,
   });
@@ -24284,9 +26002,20 @@ class _MemberDetailSheet extends StatelessWidget {
     Map<String, dynamic>? prefill,
   })
   onOpenForm;
-  final ScrollController? scrollController;
+  final VoidCallback onRefresh;
   final VoidCallback? onMutated;
   final ValueChanged<String>? onNavigateSection;
+
+  @override
+  State<_MemberDetailSheet> createState() => _MemberDetailSheetState();
+}
+
+class _MemberDetailSheetState extends State<_MemberDetailSheet> {
+  int _tab = 0;
+  AppUser get appUser => widget.appUser;
+  AdminRepository get repository => widget.repository;
+  VoidCallback? get onMutated => widget.onMutated;
+  ValueChanged<String>? get onNavigateSection => widget.onNavigateSection;
 
   bool _canAny(List<String> permissions) {
     return _hasAnyAdminPermission(appUser, permissions);
@@ -24295,140 +26024,19 @@ class _MemberDetailSheet extends StatelessWidget {
   Future<void> _assignTrainer(
     BuildContext context,
     int memberId,
+    Map<String, dynamic> member,
     Map<String, dynamic> profile,
   ) async {
-    final branchId = (profile['branch_id'] as num?)?.toInt();
-    int? selectedTrainerId = (profile['assigned_trainer_user_id'] as num?)
-        ?.toInt();
-    List<Map<String, dynamic>> trainers = const [];
-    String? loadError;
-    var busy = false;
-
-    try {
-      final response = await repository.fetchCollection(
-        '/gym/trainers',
-        perPage: 100,
-        queryParameters: {
-          if (branchId != null) 'branch_id': branchId,
-          'status': 'active',
-        },
-      );
-      trainers = response.items;
-    } catch (exception) {
-      loadError = userFacingError(exception);
-    }
-
-    if (!context.mounted) {
-      return;
-    }
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, setModalState) => Padding(
-          padding: EdgeInsets.only(
-            left: 24,
-            right: 24,
-            top: 24,
-            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Assign Trainer',
-                style: Theme.of(sheetContext).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 12),
-              if (loadError != null)
-                ErrorState(
-                  message: loadError,
-                  onRetry: () => Navigator.of(sheetContext).pop(),
-                )
-              else
-                DropdownButtonFormField<int?>(
-                  initialValue: trainers.any(
-                    (t) => (t['id'] as num?)?.toInt() == selectedTrainerId,
-                  )
-                      ? selectedTrainerId
-                      : null,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Trainer'),
-                  items: [
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('No trainer assigned'),
-                    ),
-                    ...trainers.map(
-                      (trainer) => DropdownMenuItem<int?>(
-                        value: (trainer['id'] as num?)?.toInt(),
-                        child: Text(
-                          trainer['name']?.toString() ?? 'Trainer',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                  ],
-                  onChanged: (value) =>
-                      setModalState(() => selectedTrainerId = value),
-                ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: busy
-                          ? null
-                          : () => Navigator.of(sheetContext).pop(),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: GradientButton(
-                      label: 'Save Assignment',
-                      loading: busy,
-                      onPressed: () async {
-                        setModalState(() => busy = true);
-                        try {
-                          await repository.assignMemberTrainer(
-                            memberId,
-                            assignedTrainerUserId: selectedTrainerId,
-                          );
-                          onMutated?.call();
-                          if (sheetContext.mounted) {
-                            Navigator.of(sheetContext).pop();
-                          }
-                          if (context.mounted) {
-                            Navigator.of(context).pop();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Trainer assignment updated.'),
-                              ),
-                            );
-                          }
-                        } catch (exception) {
-                          setModalState(() => busy = false);
-                          if (sheetContext.mounted) {
-                            ScaffoldMessenger.of(sheetContext).showSnackBar(
-                              SnackBar(
-                                content: Text(userFacingError(exception)),
-                              ),
-                            );
-                          }
-                        }
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
+    final saved = await showMemberTrainerSheet(
+      context,
+      repository: repository,
+      memberId: memberId,
+      member: member,
+      profile: profile,
     );
+    if (!mounted || !saved) return;
+    onMutated?.call();
+    widget.onRefresh();
   }
 
   Future<void> _setMemberActive(
@@ -24525,198 +26133,191 @@ class _MemberDetailSheet extends StatelessWidget {
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Theme.of(context).colorScheme.surface,
         builder: (sheetContext) => StatefulBuilder(
-          builder: (context, setSheetState) => SafeArea(
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.all(20),
-              children: [
-                Text(
-                  'Member biometrics',
-                  style: Theme.of(context).textTheme.headlineSmall,
+          builder: (context, setSheetState) => MemberTaskSheet(
+            title: 'Member biometrics',
+            sections: [
+              if (topLevelInstructions.isNotEmpty) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: AppColors.primary.withValues(alpha: 0.25),
+                    ),
+                  ),
+                  child: Text(
+                    topLevelInstructions,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ),
                 const SizedBox(height: 12),
-                if (topLevelInstructions.isNotEmpty) ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: AppColors.primary.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Text(
-                      topLevelInstructions,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                if (links.isEmpty)
-                  const Text(
-                    'No biometric links have been created for this member.',
-                  ),
-                ...links.map((link) {
-                  final rawModalities = link['modalities'];
-                  final modalitiesText = rawModalities is List
-                      ? rawModalities
-                            .map((e) => e.toString().trim())
-                            .where((e) => e.isNotEmpty)
-                            .join(', ')
-                      : (rawModalities?.toString().trim() ?? '');
-                  final externalUserId =
-                      link['external_user_id']?.toString().trim() ?? '';
-                  final deviceInstructions =
-                      link['device_instructions']?.toString().trim() ?? '';
-                  final subtitleLines = <String>[
-                    [
-                      link['status']?.toString() ?? 'unknown',
-                      if (modalitiesText.isNotEmpty) modalitiesText,
-                      if (externalUserId.isNotEmpty)
-                        'Device ID: $externalUserId',
-                    ].join(' · '),
-                    if (deviceInstructions.isNotEmpty) deviceInstructions,
-                  ];
-                  return ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(link['device_name']?.toString() ?? 'Device'),
-                    subtitle: Text(subtitleLines.join('\n')),
-                    isThreeLine: deviceInstructions.isNotEmpty,
-                    trailing: Wrap(
-                      children: [
-                        if (link['status'] == 'pending')
-                          IconButton(
-                            tooltip: 'Confirm',
-                            icon: const Icon(Icons.check_circle_outline),
-                            onPressed: () async {
-                              try {
-                                await repository.confirmBiometricEnrollment(
-                                  (link['id'] as num).toInt(),
-                                );
-                                onMutated?.call();
-                                if (sheetContext.mounted) {
-                                  Navigator.pop(sheetContext);
-                                }
-                                if (!context.mounted) return;
-                                await _manageBiometrics(context, memberId);
-                              } catch (e) {
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text(userFacingError(e))),
-                                  );
-                                }
-                              }
-                            },
-                          ),
-                        if (link['status'] != 'revoked')
-                          IconButton(
-                            tooltip: 'Revoke',
-                            icon: const Icon(Icons.block_rounded),
-                            onPressed: () async {
-                              try {
-                                await repository.revokeBiometricEnrollment(
-                                  (link['id'] as num).toInt(),
-                                );
-                                onMutated?.call();
-                                if (sheetContext.mounted) {
-                                  Navigator.pop(sheetContext);
-                                }
-                                if (!context.mounted) return;
-                                await _manageBiometrics(context, memberId);
-                              } catch (e) {
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text(userFacingError(e))),
-                                  );
-                                }
-                              }
-                            },
-                          ),
-                      ],
-                    ),
-                  );
-                }),
-                const Divider(),
-                Text(
-                  'Prepare enrollment',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                if (devices.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      'Add a biometric device before preparing an enrollment.',
-                    ),
-                  ),
-                ...devices.map((device) {
-                  final id = (device['id'] as num).toInt();
-                  return CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(device['name']?.toString() ?? 'Device'),
-                    subtitle: Text(device['branch_name']?.toString() ?? ''),
-                    value: selectedDevices.contains(id),
-                    onChanged: (checked) => setSheetState(
-                      () => checked == true
-                          ? selectedDevices.add(id)
-                          : selectedDevices.remove(id),
-                    ),
-                  );
-                }),
-                Wrap(
-                  spacing: 6,
-                  children: ['face', 'fingerprint', 'palm', 'card']
-                      .map(
-                        (modality) => FilterChip(
-                          label: Text(modality),
-                          selected: modalities.contains(modality),
-                          onSelected: (selected) => setSheetState(
-                            () => selected
-                                ? modalities.add(modality)
-                                : modalities.remove(modality),
-                          ),
-                        ),
-                      )
-                      .toList(),
-                ),
-                const SizedBox(height: 12),
-                FilledButton(
-                  onPressed: selectedDevices.isEmpty || modalities.isEmpty
-                      ? null
-                      : () async {
-                          try {
-                            await repository.requestMemberBiometricEnrollment(
-                              memberId,
-                              deviceIds: selectedDevices.toList(),
-                              modalities: modalities.toList(),
-                            );
-                            onMutated?.call();
-                            if (sheetContext.mounted) {
-                              Navigator.pop(sheetContext);
-                            }
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Enrollment request prepared. Confirm it after setup on the device.',
-                                  ),
-                                ),
-                              );
-                            }
-                            if (!context.mounted) return;
-                            await _manageBiometrics(context, memberId);
-                          } catch (e) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(userFacingError(e))),
-                              );
-                            }
-                          }
-                        },
-                  child: const Text('Prepare enrollment'),
-                ),
               ],
-            ),
+              if (links.isEmpty)
+                const Text(
+                  'No biometric links have been created for this member.',
+                ),
+              ...links.map((link) {
+                final rawModalities = link['modalities'];
+                final modalitiesText = rawModalities is List
+                    ? rawModalities
+                          .map((e) => e.toString().trim())
+                          .where((e) => e.isNotEmpty)
+                          .join(', ')
+                    : (rawModalities?.toString().trim() ?? '');
+                final externalUserId =
+                    link['external_user_id']?.toString().trim() ?? '';
+                final deviceInstructions =
+                    link['device_instructions']?.toString().trim() ?? '';
+                final subtitleLines = <String>[
+                  [
+                    link['status']?.toString() ?? 'unknown',
+                    if (modalitiesText.isNotEmpty) modalitiesText,
+                    if (externalUserId.isNotEmpty) 'Device ID: $externalUserId',
+                  ].join(' · '),
+                  if (deviceInstructions.isNotEmpty) deviceInstructions,
+                ];
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(link['device_name']?.toString() ?? 'Device'),
+                  subtitle: Text(subtitleLines.join('\n')),
+                  isThreeLine: deviceInstructions.isNotEmpty,
+                  trailing: Wrap(
+                    children: [
+                      if (link['status'] == 'pending')
+                        IconButton(
+                          tooltip: 'Confirm',
+                          icon: const Icon(Icons.check_circle_outline),
+                          onPressed: () async {
+                            try {
+                              await repository.confirmBiometricEnrollment(
+                                (link['id'] as num).toInt(),
+                              );
+                              onMutated?.call();
+                              if (sheetContext.mounted) {
+                                Navigator.pop(sheetContext);
+                              }
+                              if (!context.mounted) return;
+                              await _manageBiometrics(context, memberId);
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(userFacingError(e))),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                      if (link['status'] != 'revoked')
+                        IconButton(
+                          tooltip: 'Revoke',
+                          icon: const Icon(Icons.block_rounded),
+                          onPressed: () async {
+                            try {
+                              await repository.revokeBiometricEnrollment(
+                                (link['id'] as num).toInt(),
+                              );
+                              onMutated?.call();
+                              if (sheetContext.mounted) {
+                                Navigator.pop(sheetContext);
+                              }
+                              if (!context.mounted) return;
+                              await _manageBiometrics(context, memberId);
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(userFacingError(e))),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                    ],
+                  ),
+                );
+              }),
+              const Divider(),
+              Text(
+                'Prepare enrollment',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              if (devices.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    'Add a biometric device before preparing an enrollment.',
+                  ),
+                ),
+              ...devices.map((device) {
+                final id = (device['id'] as num).toInt();
+                return CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(device['name']?.toString() ?? 'Device'),
+                  subtitle: Text(device['branch_name']?.toString() ?? ''),
+                  value: selectedDevices.contains(id),
+                  onChanged: (checked) => setSheetState(
+                    () => checked == true
+                        ? selectedDevices.add(id)
+                        : selectedDevices.remove(id),
+                  ),
+                );
+              }),
+              Wrap(
+                spacing: 6,
+                children: ['face', 'fingerprint', 'palm', 'card']
+                    .map(
+                      (modality) => FilterChip(
+                        label: Text(modality),
+                        selected: modalities.contains(modality),
+                        onSelected: (selected) => setSheetState(
+                          () => selected
+                              ? modalities.add(modality)
+                              : modalities.remove(modality),
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: selectedDevices.isEmpty || modalities.isEmpty
+                    ? null
+                    : () async {
+                        try {
+                          await repository.requestMemberBiometricEnrollment(
+                            memberId,
+                            deviceIds: selectedDevices.toList(),
+                            modalities: modalities.toList(),
+                          );
+                          onMutated?.call();
+                          if (sheetContext.mounted) {
+                            Navigator.pop(sheetContext);
+                          }
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Enrollment request prepared. Confirm it after setup on the device.',
+                                ),
+                              ),
+                            );
+                          }
+                          if (!context.mounted) return;
+                          await _manageBiometrics(context, memberId);
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(userFacingError(e))),
+                            );
+                          }
+                        }
+                      },
+                child: const Text('Prepare enrollment'),
+              ),
+            ],
           ),
         ),
       );
@@ -24731,6 +26332,7 @@ class _MemberDetailSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final detail = widget.detail;
     final member = Map<String, dynamic>.from(
       detail['member'] as Map? ?? detail,
     );
@@ -24746,14 +26348,16 @@ class _MemberDetailSheet extends StatelessWidget {
     );
     final memberTimeline =
         (detail['member_timeline'] as List<dynamic>? ?? const [])
-            .map((item) => Map<String, dynamic>.from(item as Map))
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
             .toList();
     final activityTimeline =
         (detail['activity_timeline'] as List<dynamic>? ?? const [])
-            .map((item) => Map<String, dynamic>.from(item as Map))
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
             .toList();
 
-    final memberId = (member['id'] as num?)?.toInt() ?? 0;
+    final memberId = attendanceRecordId(member['id'])!;
     final assignedTrainerId = (profile['assigned_trainer_user_id'] as num?)
         ?.toInt();
     final membershipStatus = profile['membership_status']?.toString() ?? '--';
@@ -24763,577 +26367,731 @@ class _MemberDetailSheet extends StatelessWidget {
     final appPresence = _recordMap(detail['member_app_presence']);
     final bluetoothPermission = _recordMap(appPresence['bluetooth_permission']);
     final consentItems =
-        (detail['consent_state']?['items'] as List<dynamic>? ?? const [])
+        (_recordMap(detail['consent_state'])['items'] as List<dynamic>? ??
+                const [])
             .whereType<Map>()
             .map((item) => Map<String, dynamic>.from(item))
             .toList();
-    final emergencyContactDisplay = [
-      profile['emergency_contact_name'],
-      profile['emergency_contact_phone'],
-    ]
-        .map((v) => v?.toString().trim() ?? '')
-        .where((v) => v.isNotEmpty)
-        .join(' • ');
+    final emergencyContactDisplay =
+        [profile['emergency_contact_name'], profile['emergency_contact_phone']]
+            .map((v) => v?.toString().trim() ?? '')
+            .where((v) => v.isNotEmpty)
+            .join(' • ');
     final lastSeenDisplay =
         appPresence['last_seen_at']?.toString().trim().isNotEmpty == true
         ? _formatDateTime(appPresence['last_seen_at'])
         : 'Never';
 
-    return ListView(
-      controller: scrollController,
-      padding: const EdgeInsets.all(24),
-      children: [
-        Text(
-          member['name']?.toString() ?? 'Member Detail',
-          style: Theme.of(
-            context,
-          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          member['email']?.toString() ?? 'No email available',
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-        const SizedBox(height: 20),
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Profile Snapshot',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 12),
-              _InfoRow(
-                label: 'Branch',
-                value:
-                    detail['branch_name']?.toString() ??
-                    _recordMap(detail['branch'])['name']?.toString() ??
-                    _recordMap(profile['branch'])['name']?.toString() ??
-                    profile['branch_name']?.toString() ??
-                    (profile['branch_id'] != null
-                        ? 'Branch #${profile['branch_id']}'
-                        : '--'),
-              ),
-              _InfoRow(
-                label: 'Assigned trainer',
-                value:
-                    detail['assigned_trainer_name']?.toString() ??
-                    _recordMap(
-                      detail['assigned_trainer'],
-                    )['name']?.toString() ??
-                    _recordMap(
-                      profile['assigned_trainer'],
-                    )['name']?.toString() ??
-                    profile['assigned_trainer_name']?.toString() ??
-                    (assignedTrainerId != null
-                        ? 'Trainer #$assignedTrainerId'
-                        : 'Not assigned'),
-              ),
-              _InfoRow(
-                label: 'Fitness goal',
-                value: profile['fitness_goal']?.toString() ?? 'Not set',
-              ),
-              _InfoRow(
-                label: 'Experience',
-                value: profile['experience_level']?.toString() ?? 'Unknown',
-              ),
-              _InfoRow(
-                label: 'Height',
-                value: profile['height_cm']?.toString().isNotEmpty == true
-                    ? '${profile['height_cm']} cm'
-                    : '--',
-              ),
-              _InfoRow(
-                label: 'Weight',
-                value: profile['weight_kg']?.toString().isNotEmpty == true
-                    ? '${profile['weight_kg']} kg'
-                    : '--',
-              ),
-              _InfoRow(
-                label: 'Medical notes',
-                value: profile['medical_notes']?.toString() ?? 'None recorded',
-              ),
-              _InfoRow(
-                label: 'Injury notes',
-                value: profile['injury_notes']?.toString() ?? 'None recorded',
-              ),
-              _InfoRow(
-                label: 'Emergency contact',
-                value: emergencyContactDisplay.isNotEmpty
-                    ? emergencyContactDisplay
-                    : 'Not provided',
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Consent & App Access',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 10),
-              _InfoRow(
-                label: 'Gym Atlas app',
-                value: appPresence['label']?.toString() ?? 'Not reported',
-              ),
-              _InfoRow(label: 'Last app open', value: lastSeenDisplay),
-              _InfoRow(
-                label: 'Known devices',
-                value: appPresence['device_count']?.toString() ?? '0',
-              ),
-              _InfoRow(
-                label: 'Bluetooth permission',
-                value:
-                    bluetoothPermission['label']?.toString() ??
-                    'Awaiting app report',
-              ),
-              if (consentItems.isNotEmpty) ...[
-                const Divider(height: 22),
-                ...consentItems.map(
-                  (consent) => _InfoRow(
-                    label:
-                        consent['title']?.toString() ??
-                        consent['purpose']?.toString() ??
-                        'Consent',
-                    value: consent['granted'] == true
-                        ? 'Enabled'
-                        : 'Not enabled',
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Membership Summary',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 12),
-              _InfoRow(
-                label: 'Status',
-                value: membershipStatus.replaceAll('_', ' '),
-              ),
-              _InfoRow(label: 'Expiry date', value: membershipExpiry),
-              _InfoRow(
-                label: 'Current membership',
-                value: currentMembershipId != null
-                    ? '#$currentMembershipId'
-                    : 'No active membership',
-              ),
-            ],
-          ),
-        ),
-        if (engagement.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          PremiumCard(
+    final theme = Theme.of(context);
+    final memberName = member['name']?.toString() ?? 'Member';
+    return DefaultTabController(
+      length: 3,
+      child: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Engagement Score',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    _MiniHighlight(
-                      label: 'Score',
-                      value: '${engagement['score'] ?? '--'}/100',
-                    ),
-                    _MiniHighlight(
-                      label: 'Category',
-                      value: engagement['category']?.toString() ?? '--',
-                    ),
-                    _MiniHighlight(
-                      label: 'Attendance 30d',
-                      value: '${engagement['attendance_last_30_days'] ?? 0}',
-                    ),
-                    _MiniHighlight(
-                      label: 'Workouts this week',
-                      value:
-                          '${engagement['workouts_completed_this_week'] ?? 0}',
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  engagement['summary']?.toString() ??
-                      'No engagement summary available yet.',
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-              ],
-            ),
-          ),
-        ],
-        if (memberTimeline.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          _SectionHeader(
-            title: 'Membership Timeline',
-            subtitle:
-                'Member lifecycle, billing, attendance, coaching, and progress history.',
-          ),
-          const SizedBox(height: 12),
-          _TimelineCard(
-            items: memberTimeline
-                .map(
-                  (item) => _TimelineEntry(
-                    title: item['title']?.toString() ?? 'Audit event',
-                    subtitle:
-                        item['change_summary']?.toString().isNotEmpty == true
-                        ? item['change_summary'].toString()
-                        : (item['reason']?.toString().isNotEmpty == true
-                              ? item['reason'].toString()
-                              : 'Activity recorded in the gym timeline'),
-                    valueLabel:
-                        item['amount_label']?.toString().isNotEmpty == true
-                        ? item['amount_label'].toString()
-                        : 'When',
-                    value: item['amount_value']?.toString().isNotEmpty == true
-                        ? item['amount_value'].toString()
-                        : item['date']?.toString() ?? '--',
-                    meta:
-                        '${item['changed_by'] ?? 'System'} • ${item['date'] ?? '--'}',
-                    iconName: item['icon']?.toString(),
-                  ),
-                )
-                .toList(),
-          ),
-        ],
-        const SizedBox(height: 16),
-        _MemberDetailAsyncHistorySection(
-          memberId: memberId,
-          repository: repository,
-        ),
-        if (activityTimeline.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          _SectionHeader(
-            title: 'Attendance and Payment Activity',
-            subtitle: 'Recent operational events tracked against this member.',
-          ),
-          const SizedBox(height: 12),
-          _TimelineCard(
-            items: activityTimeline
-                .take(8)
-                .map(
-                  (item) => _TimelineEntry(
-                    title: item['title']?.toString() ?? 'Activity',
-                    subtitle:
-                        item['description']?.toString() ??
-                        'Recorded in member history',
-                    valueLabel: 'When',
-                    value: item['date']?.toString() ?? '--',
-                    meta: item['changed_by']?.toString() ?? 'System',
-                    iconName: item['icon']?.toString(),
-                  ),
-                )
-                .toList(),
-          ),
-        ],
-        const SizedBox(height: 16),
-        Builder(
-          builder: (context) {
-            final workoutSummary = _recordMap(detail['workout_summary']);
-            final recentSessions =
-                (detail['recent_workout_sessions'] as List<dynamic>? ??
-                        const [])
-                    .whereType<Map>()
-                    .map((item) => Map<String, dynamic>.from(item))
-                    .toList();
-            return PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Workout Summary & Recent Sessions',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  if (workoutSummary.isEmpty && recentSessions.isEmpty)
-                    const Text(
-                      'No logged workout sessions yet. Assigned routines and completed member sessions will appear here.',
-                    )
-                  else ...[
-                    if (workoutSummary.isNotEmpty) ...[
-                      Wrap(
-                        spacing: 12,
-                        runSpacing: 12,
-                        children: [
-                          _MiniHighlight(
-                            label: 'Total Sessions',
-                            value:
-                                '${workoutSummary['total_sessions'] ?? workoutSummary['completed_sessions'] ?? 0}',
-                          ),
-                          _MiniHighlight(
-                            label: 'Last 30 Days',
-                            value:
-                                '${workoutSummary['sessions_last_30_days'] ?? workoutSummary['this_month_sessions'] ?? 0}',
-                          ),
-                          if (workoutSummary['workouts_this_week'] != null)
-                            _MiniHighlight(
-                              label: 'This Week',
-                              value: '${workoutSummary['workouts_this_week']}',
-                            ),
-                          if (workoutSummary['active_plan_name']
-                                  ?.toString()
-                                  .isNotEmpty ==
-                              true)
-                            _MiniHighlight(
-                              label: 'Active Plan',
-                              value: workoutSummary['active_plan_name']
-                                  .toString(),
-                            ),
-                        ],
-                      ),
-                      if (workoutSummary['last_workout_at'] != null) ...[
-                        const SizedBox(height: 10),
-                        _InfoRow(
-                          label: 'Last workout',
-                          value: prettyDateTime(
-                            workoutSummary['last_workout_at'],
+                ColoredBox(
+                  color: AppColors.surfaceMuted,
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Row(
+                      children: [
+                        AttendanceMemberAvatar(
+                          member: member,
+                          name: memberName,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 4,
+                            children: [
+                              Text(
+                                memberName,
+                                style: theme.textTheme.headlineSmall,
+                              ),
+                              if (member['email'] case final String email)
+                                Text(email, style: theme.textTheme.bodySmall),
+                              StatusBadge(
+                                label: _dashboardTitleCase(membershipStatus),
+                                color: Color.lerp(
+                                  AppColors.statusColor(membershipStatus),
+                                  theme.colorScheme.onSurface,
+                                  0.30,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
+                        if (_canAny(['member.manage', 'manage_members']))
+                          IconButton(
+                            tooltip: 'Edit member',
+                            icon: const Icon(Icons.edit_outlined),
+                            onPressed: () async {
+                              await widget.onOpenForm(
+                                _AdminFormType.member,
+                                prefill: member,
+                              );
+                            },
+                          ),
                       ],
-                    ],
-                    if (recentSessions.isNotEmpty) ...[
-                      const SizedBox(height: 14),
-                      Text(
-                        'Recent Sessions',
-                        style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: TabBar(
+                    dividerColor: AppColors.stroke,
+                    indicatorSize: TabBarIndicatorSize.label,
+                    indicator: const UnderlineTabIndicator(
+                      borderSide: BorderSide(
+                        width: 2,
+                        color: AppColors.primary,
                       ),
-                      const SizedBox(height: 8),
-                      ...recentSessions.take(6).map((session) {
-                        final sessionTitle =
-                            session['title']?.toString() ??
-                            session['workout_name']?.toString() ??
-                            session['day_name']?.toString() ??
-                            session['plan_name']?.toString() ??
-                            _recordMap(session['plan'])['name']?.toString() ??
-                            'Workout session';
-                        final whenLabel =
-                            session['completed_at'] ??
-                            session['session_date'] ??
-                            session['started_at'];
-                        final duration = session['duration_minutes'];
-                        final status = session['status']?.toString();
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: AppColors.surface.withValues(alpha: 0.5),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: AppColors.strokeStrong),
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        sessionTitle,
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.titleSmall,
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '${prettyDateTime(whenLabel)}'
-                                        '${duration != null ? ' • ${duration}m' : ''}',
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.bodySmall,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (status != null && status.isNotEmpty)
-                                  _InlineBadge(
-                                    label: status.replaceAll('_', ' '),
-                                  ),
-                              ],
+                    ),
+                    labelColor: AppColors.primary,
+                    unselectedLabelColor: AppColors.textSecondary,
+                    onTap: (index) => setState(() => _tab = index),
+                    tabs: const [
+                      Tab(text: 'Profile'),
+                      Tab(text: 'Activity'),
+                      Tab(text: 'Manage'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.all(20),
+            sliver: SliverList.list(
+              children: [
+                if (_tab == 0) ...[
+                  MemberSheetPanel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Membership',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 12),
+                        _MemberProfileFact(label: 'Expiry date', value: membershipExpiry),
+                        _MemberProfileFact(
+                          label: 'Current membership',
+                          value: currentMembershipId != null
+                              ? '#$currentMembershipId'
+                              : 'No active membership',
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  MemberSheetPanel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Profile Snapshot',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 12),
+                        _MemberProfileFact(
+                          label: 'Branch',
+                          value:
+                              detail['branch_name']?.toString() ??
+                              _recordMap(
+                                detail['branch'],
+                              )['name']?.toString() ??
+                              _recordMap(
+                                profile['branch'],
+                              )['name']?.toString() ??
+                              profile['branch_name']?.toString() ??
+                              (profile['branch_id'] != null
+                                  ? 'Branch #${profile['branch_id']}'
+                                  : '--'),
+                        ),
+                        _MemberProfileFact(
+                          label: 'Assigned trainer',
+                          value:
+                              detail['assigned_trainer_name']?.toString() ??
+                              _recordMap(
+                                detail['assigned_trainer'],
+                              )['name']?.toString() ??
+                              _recordMap(
+                                profile['assigned_trainer'],
+                              )['name']?.toString() ??
+                              profile['assigned_trainer_name']?.toString() ??
+                              (assignedTrainerId != null
+                                  ? 'Trainer #$assignedTrainerId'
+                                  : 'Not assigned'),
+                        ),
+                        for (final field in {
+                          'Fitness goal': profile['fitness_goal']?.toString(),
+                          'Experience': profile['experience_level']?.toString(),
+                          'Height': profile['height_cm'] == null
+                              ? null
+                              : '${profile['height_cm']} cm',
+                          'Weight': profile['weight_kg'] == null
+                              ? null
+                              : '${profile['weight_kg']} kg',
+                          'Medical notes': profile['medical_notes']?.toString(),
+                          'Injury notes': profile['injury_notes']?.toString(),
+                          'Emergency contact': emergencyContactDisplay,
+                        }.entries)
+                          if (field.value?.trim().isNotEmpty == true)
+                            _MemberProfileFact(label: field.key, value: field.value!),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  MemberSheetPanel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Consent and app access',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 10),
+                        _MemberProfileFact(
+                          label: 'Gym Atlas app',
+                          value:
+                              appPresence['label']?.toString() ??
+                              'Not reported',
+                        ),
+                        _MemberProfileFact(
+                          label: 'Last app open',
+                          value: lastSeenDisplay,
+                        ),
+                        _MemberProfileFact(
+                          label: 'Known devices',
+                          value: appPresence['device_count']?.toString() ?? '0',
+                        ),
+                        _MemberProfileFact(
+                          label: 'Bluetooth permission',
+                          value:
+                              bluetoothPermission['label']?.toString() ??
+                              'Awaiting app report',
+                        ),
+                        if (consentItems.isNotEmpty) ...[
+                          const Divider(height: 22),
+                          ...consentItems.map(
+                            (consent) => _MemberProfileFact(
+                              label:
+                                  consent['title']?.toString() ??
+                                  consent['purpose']?.toString() ??
+                                  'Consent',
+                              value: consent['granted'] == true
+                                  ? 'Enabled'
+                                  : 'Not enabled',
                             ),
                           ),
-                        );
-                      }),
-                    ],
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  if (engagement.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    MemberSheetPanel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Engagement Score',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 12,
+                            runSpacing: 12,
+                            children: [
+                              _MiniHighlight(
+                                label: 'Score',
+                                value: '${engagement['score'] ?? '--'}/100',
+                              ),
+                              _MiniHighlight(
+                                label: 'Category',
+                                value:
+                                    engagement['category']?.toString() ?? '--',
+                              ),
+                              _MiniHighlight(
+                                label: 'Attendance 30d',
+                                value:
+                                    '${engagement['attendance_last_30_days'] ?? 0}',
+                              ),
+                              _MiniHighlight(
+                                label: 'Workouts this week',
+                                value:
+                                    '${engagement['workouts_completed_this_week'] ?? 0}',
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            engagement['summary']?.toString() ??
+                                'No engagement summary available yet.',
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ],
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 16),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            if (_canAny(['member.manage', 'manage_members']))
-              QuickActionButton(
-                label: member['is_active'] == true
-                    ? 'Deactivate Member'
-                    : 'Activate Member',
-                icon: member['is_active'] == true
-                    ? Icons.person_off_rounded
-                    : Icons.person_add_alt_1_rounded,
-                onPressed: () => _setMemberActive(
-                  context,
-                  memberId,
-                  member['is_active'] != true,
-                ),
-              ),
-            if (appUser.activeRole == 'gym_owner')
-              QuickActionButton(
-                label: 'Remove from Gym',
-                icon: Icons.person_remove_rounded,
-                onPressed: () => _removeMember(context, memberId),
-              ),
-            if (_canAny(['attendance.manage', 'manage_attendance']))
-              QuickActionButton(
-                label: 'Manage Biometrics',
-                icon: Icons.fingerprint_rounded,
-                onPressed: () => _manageBiometrics(context, memberId),
-              ),
-            if (_canAny(['member.manage', 'manage_members']))
-              QuickActionButton(
-                label: 'Edit',
-                icon: Icons.edit_rounded,
-                onPressed: () async {
-                  await onOpenForm(_AdminFormType.member, prefill: member);
-                  onMutated?.call();
-                },
-              ),
-            if (_canAny(['member.manage', 'manage_members']))
-              QuickActionButton(
-                label: 'Assign Trainer',
-                icon: Icons.person_add_alt_1_rounded,
-                onPressed: () => _assignTrainer(context, memberId, profile),
-              ),
-            if (_canAny(['membership.manage']))
-              QuickActionButton(
-                label: 'Assign Membership',
-                icon: Icons.autorenew_rounded,
-                onPressed: () async {
-                  await onOpenForm(
-                    _AdminFormType.membershipAssign,
-                    prefill: {'member_id': memberId},
-                  );
-                  onMutated?.call();
-                },
-              ),
-            if (_canAny([
-              'payment.manage',
-              'payment.view',
-              'collect_payment',
-              'view_billing',
-            ]))
-              QuickActionButton(
-                label: 'Collect',
-                icon: Icons.payments_rounded,
-                onPressed: () async {
-                  await onOpenForm(
-                    _AdminFormType.payment,
-                    prefill: {
-                      'member_id': memberId,
-                      if (currentMembershipId != null)
-                        'member_membership_id': currentMembershipId,
+                if (_tab == 1) ...[
+                  if (memberTimeline.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    _SectionHeader(
+                      title: 'Membership Timeline',
+                      subtitle:
+                          'Member lifecycle, billing, attendance, coaching, and progress history.',
+                    ),
+                    const SizedBox(height: 12),
+                    _TimelineCard(
+                      items: memberTimeline
+                          .map(
+                            (item) => _TimelineEntry(
+                              title: item['title']?.toString() ?? 'Audit event',
+                              subtitle:
+                                  item['change_summary']
+                                          ?.toString()
+                                          .isNotEmpty ==
+                                      true
+                                  ? item['change_summary'].toString()
+                                  : (item['reason']?.toString().isNotEmpty ==
+                                            true
+                                        ? item['reason'].toString()
+                                        : 'Activity recorded in the gym timeline'),
+                              valueLabel:
+                                  item['amount_label']?.toString().isNotEmpty ==
+                                      true
+                                  ? item['amount_label'].toString()
+                                  : 'When',
+                              value:
+                                  item['amount_value']?.toString().isNotEmpty ==
+                                      true
+                                  ? item['amount_value'].toString()
+                                  : item['date']?.toString() ?? '--',
+                              meta:
+                                  '${item['changed_by'] ?? 'System'} • ${item['date'] ?? '--'}',
+                              iconName: item['icon']?.toString(),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  _MemberDetailAsyncHistorySection(
+                    memberId: memberId,
+                    repository: repository,
+                  ),
+                  if (activityTimeline.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    _SectionHeader(
+                      title: 'Attendance and Payment Activity',
+                      subtitle:
+                          'Recent operational events tracked against this member.',
+                    ),
+                    const SizedBox(height: 12),
+                    _TimelineCard(
+                      items: activityTimeline
+                          .take(8)
+                          .map(
+                            (item) => _TimelineEntry(
+                              title: item['title']?.toString() ?? 'Activity',
+                              subtitle:
+                                  item['description']?.toString() ??
+                                  'Recorded in member history',
+                              valueLabel: 'When',
+                              value: item['date']?.toString() ?? '--',
+                              meta: item['changed_by']?.toString() ?? 'System',
+                              iconName: item['icon']?.toString(),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Builder(
+                    builder: (context) {
+                      final workoutSummary = _recordMap(
+                        detail['workout_summary'],
+                      );
+                      final recentSessions =
+                          (detail['recent_workout_sessions']
+                                      as List<dynamic>? ??
+                                  const [])
+                              .whereType<Map>()
+                              .map((item) => Map<String, dynamic>.from(item))
+                              .toList();
+                      return MemberSheetPanel(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Workout Summary & Recent Sessions',
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                            const SizedBox(height: 12),
+                            if (workoutSummary.isEmpty &&
+                                recentSessions.isEmpty)
+                              const Text(
+                                'No logged workout sessions yet. Assigned routines and completed member sessions will appear here.',
+                              )
+                            else ...[
+                              if (workoutSummary.isNotEmpty) ...[
+                                Wrap(
+                                  spacing: 12,
+                                  runSpacing: 12,
+                                  children: [
+                                    _MiniHighlight(
+                                      label: 'Total Sessions',
+                                      value:
+                                          '${workoutSummary['total_sessions'] ?? workoutSummary['completed_sessions'] ?? 0}',
+                                    ),
+                                    _MiniHighlight(
+                                      label: 'Last 30 Days',
+                                      value:
+                                          '${workoutSummary['sessions_last_30_days'] ?? workoutSummary['this_month_sessions'] ?? 0}',
+                                    ),
+                                    if (workoutSummary['workouts_this_week'] !=
+                                        null)
+                                      _MiniHighlight(
+                                        label: 'This Week',
+                                        value:
+                                            '${workoutSummary['workouts_this_week']}',
+                                      ),
+                                    if (workoutSummary['active_plan_name']
+                                            ?.toString()
+                                            .isNotEmpty ==
+                                        true)
+                                      _MiniHighlight(
+                                        label: 'Active Plan',
+                                        value:
+                                            workoutSummary['active_plan_name']
+                                                .toString(),
+                                      ),
+                                  ],
+                                ),
+                                if (workoutSummary['last_workout_at'] !=
+                                    null) ...[
+                                  const SizedBox(height: 10),
+                                  _InfoRow(
+                                    label: 'Last workout',
+                                    value: prettyDateTime(
+                                      workoutSummary['last_workout_at'],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                              if (recentSessions.isNotEmpty) ...[
+                                const SizedBox(height: 14),
+                                Text(
+                                  'Recent Sessions',
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                                const SizedBox(height: 8),
+                                ...recentSessions.take(6).map((session) {
+                                  final sessionTitle =
+                                      session['title']?.toString() ??
+                                      session['workout_name']?.toString() ??
+                                      session['day_name']?.toString() ??
+                                      session['plan_name']?.toString() ??
+                                      _recordMap(
+                                        session['plan'],
+                                      )['name']?.toString() ??
+                                      'Workout session';
+                                  final whenLabel =
+                                      session['completed_at'] ??
+                                      session['session_date'] ??
+                                      session['started_at'];
+                                  final duration = session['duration_minutes'];
+                                  final status = session['status']?.toString();
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.surface.withValues(
+                                          alpha: 0.5,
+                                        ),
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: AppColors.strokeStrong,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  sessionTitle,
+                                                  style: Theme.of(
+                                                    context,
+                                                  ).textTheme.titleSmall,
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  '${prettyDateTime(whenLabel)}'
+                                                  '${duration != null ? ' • ${duration}m' : ''}',
+                                                  style: Theme.of(
+                                                    context,
+                                                  ).textTheme.bodySmall,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          if (status != null &&
+                                              status.isNotEmpty)
+                                            _InlineBadge(
+                                              label: status.replaceAll(
+                                                '_',
+                                                ' ',
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ],
+                            ],
+                          ],
+                        ),
+                      );
                     },
-                  );
-                  onMutated?.call();
-                },
-              ),
-            if (_canAny(['edit_custom_fee']))
-              QuickActionButton(
-                label: 'Custom Fee',
-                icon: Icons.tune_rounded,
-                onPressed: () async {
-                  await onOpenForm(
-                    _AdminFormType.customFee,
-                    prefill: {
-                      'member_id': memberId,
-                      if (currentMembershipId != null)
-                        'member_membership_id': currentMembershipId,
-                    },
-                  );
-                  onMutated?.call();
-                },
-              ),
-            if (_canAny(['attendance.manage', 'manage_attendance']))
-              QuickActionButton(
-                label: 'Attendance',
-                icon: Icons.how_to_reg_rounded,
-                onPressed: () async {
-                  await onOpenForm(
-                    _AdminFormType.manualAttendance,
-                    prefill: {
-                      'gym_id':
-                          (profile['gym_id'] as num?)?.toInt() ??
-                          (member['gym_id'] as num?)?.toInt() ??
-                          repository.activeGymId,
-                      'branch_id':
-                          (profile['branch_id'] as num?)?.toInt() ??
-                          (member['branch_id'] as num?)?.toInt() ??
-                          repository.activeBranchId,
-                      'member_id': memberId,
-                      'checked_in_at': DateTime.now().toIso8601String(),
-                      'notes': 'Front-desk manual check-in',
-                    },
-                  );
-                  onMutated?.call();
-                },
-              ),
-            if (_canAny([
-              'announcement.manage',
-              'announcement.view',
-              'notification.manage',
-              'send_announcements',
-            ]))
-              QuickActionButton(
-                label: 'Reminder',
-                icon: Icons.notifications_active_rounded,
-                onPressed: () => onOpenForm(
-                  _AdminFormType.announcement,
-                  prefill: {
-                    'audience_type': 'selected_members',
-                    'gym_id':
-                        (profile['gym_id'] as num?)?.toInt() ??
-                        (member['gym_id'] as num?)?.toInt() ??
-                        repository.activeGymId,
-                    'branch_id':
-                        (profile['branch_id'] as num?)?.toInt() ??
-                        (member['branch_id'] as num?)?.toInt() ??
-                        repository.activeBranchId,
-                    'member_ids': '$memberId',
-                    'title': 'Friendly reminder',
-                  },
-                ),
-              ),
-            QuickActionButton(
-              label: 'Audit Log',
-              icon: Icons.history_rounded,
-              onPressed: () {
-                Navigator.of(context).pop();
-                onNavigateSection?.call('Audit Logs');
-              },
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                if (_tab == 2)
+                  MemberSheetPanel(
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_canAny(['member.manage', 'manage_members']))
+                            _MemberManageAction(
+                              label: member['is_active'] == true
+                                  ? 'Deactivate Member'
+                                  : 'Activate Member',
+                              icon: member['is_active'] == true
+                                  ? Icons.person_off_rounded
+                                  : Icons.person_add_alt_1_rounded,
+                              onPressed: () => _setMemberActive(
+                                context,
+                                memberId,
+                                member['is_active'] != true,
+                              ),
+                            ),
+                          if (appUser.activeRole == 'gym_owner')
+                            _MemberManageAction(
+                              label: 'Remove from Gym',
+                              icon: Icons.person_remove_rounded,
+                              onPressed: () => _removeMember(context, memberId),
+                            ),
+                          if (_canAny([
+                            'attendance.manage',
+                            'manage_attendance',
+                          ]))
+                            _MemberManageAction(
+                              label: 'Manage Biometrics',
+                              icon: Icons.fingerprint_rounded,
+                              onPressed: () =>
+                                  _manageBiometrics(context, memberId),
+                            ),
+                          if (_canAny(['member.manage', 'manage_members']))
+                            _MemberManageAction(
+                              label: 'Assign Trainer',
+                              icon: Icons.person_add_alt_1_rounded,
+                              onPressed: () => _assignTrainer(
+                                context,
+                                memberId,
+                                member,
+                                profile,
+                              ),
+                            ),
+                          if (_canAny(['membership.manage']))
+                            _MemberManageAction(
+                              label: 'Assign Membership',
+                              icon: Icons.autorenew_rounded,
+                              onPressed: () async {
+                                await widget.onOpenForm(
+                                  _AdminFormType.membershipAssign,
+                                  prefill: {'member_id': memberId},
+                                );
+                              },
+                            ),
+                          if (_canAny([
+                            'payment.manage',
+                            'payment.view',
+                            'collect_payment',
+                            'view_billing',
+                          ]))
+                            _MemberManageAction(
+                              label: 'Collect',
+                              icon: Icons.payments_rounded,
+                              onPressed: () async {
+                                await widget.onOpenForm(
+                                  _AdminFormType.payment,
+                                  prefill: {
+                                    'member_id': memberId,
+                                    if (currentMembershipId != null)
+                                      'member_membership_id':
+                                          currentMembershipId,
+                                  },
+                                );
+                              },
+                            ),
+                          if (_canAny(['edit_custom_fee']))
+                            _MemberManageAction(
+                              label: 'Custom Fee',
+                              icon: Icons.tune_rounded,
+                              onPressed: () async {
+                                await widget.onOpenForm(
+                                  _AdminFormType.customFee,
+                                  prefill: {
+                                    'member_id': memberId,
+                                    if (currentMembershipId != null)
+                                      'member_membership_id':
+                                          currentMembershipId,
+                                  },
+                                );
+                              },
+                            ),
+                          if (_canAny([
+                            'attendance.manage',
+                            'manage_attendance',
+                          ]))
+                            _MemberManageAction(
+                              label: 'Attendance',
+                              icon: Icons.how_to_reg_rounded,
+                              onPressed: () async {
+                                await widget.onOpenForm(
+                                  _AdminFormType.manualAttendance,
+                                  prefill: {
+                                    'gym_id':
+                                        (profile['gym_id'] as num?)?.toInt() ??
+                                        (member['gym_id'] as num?)?.toInt() ??
+                                        repository.activeGymId,
+                                    'branch_id':
+                                        (profile['branch_id'] as num?)
+                                            ?.toInt() ??
+                                        (member['branch_id'] as num?)
+                                            ?.toInt() ??
+                                        repository.activeBranchId,
+                                    'member_id': memberId,
+                                    'notes': 'Front-desk manual check-in',
+                                  },
+                                );
+                              },
+                            ),
+                          if (_canAny([
+                            'announcement.manage',
+                            'announcement.view',
+                            'notification.manage',
+                            'send_announcements',
+                          ]))
+                            _MemberManageAction(
+                              label: 'Reminder',
+                              icon: Icons.notifications_active_rounded,
+                              onPressed: () => widget.onOpenForm(
+                                _AdminFormType.announcement,
+                                prefill: {
+                                  'audience_type': 'selected_members',
+                                  'gym_id':
+                                      (profile['gym_id'] as num?)?.toInt() ??
+                                      (member['gym_id'] as num?)?.toInt() ??
+                                      repository.activeGymId,
+                                  'branch_id':
+                                      (profile['branch_id'] as num?)?.toInt() ??
+                                      (member['branch_id'] as num?)?.toInt() ??
+                                      repository.activeBranchId,
+                                  'member_ids': '$memberId',
+                                  'title': 'Friendly reminder',
+                                },
+                              ),
+                            ),
+                          _MemberManageAction(
+                            label: 'Audit Log',
+                            icon: Icons.history_rounded,
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              onNavigateSection?.call('Audit Logs');
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
             ),
-          ],
-        ),
-      ],
+          ),
+        ],
+      ),
     );
   }
+}
+
+class _MemberProfileFact extends StatelessWidget {
+  const _MemberProfileFact({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final field = Text(label, style: theme.bodySmall);
+    final data = Text(value, style: theme.bodyMedium);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 246 || MediaQuery.textScalerOf(context).scale(14) > 18) {
+            return Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 3, children: [field, data]);
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 2, child: field),
+              const SizedBox(width: 12),
+              Expanded(flex: 3, child: data),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _MemberManageAction extends StatelessWidget {
+  const _MemberManageAction({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+    leading: Icon(icon, size: 20, color: AppColors.textSecondary),
+    title: Text(label),
+    trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+    onTap: onPressed,
+  );
 }
 
 class _MemberDetailAsyncHistorySection extends StatefulWidget {
@@ -25387,16 +27145,21 @@ class _MemberDetailAsyncHistorySectionState
       future: _future,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return const PremiumCard(
+          return const MemberSheetPanel(
             child: LoadingState(label: 'Loading member activity...'),
           );
         }
 
         if (snapshot.hasError) {
-          return PremiumCard(
+          return MemberSheetPanel(
             child: ErrorState(
               message: userFacingError(snapshot.error!),
-              onRetry: () => setState(() => _future = _fetch()),
+              onRetry: () {
+                final request = _fetch();
+                setState(() {
+                  _future = request;
+                });
+              },
             ),
           );
         }
@@ -25406,7 +27169,7 @@ class _MemberDetailAsyncHistorySectionState
 
         return Column(
           children: [
-            PremiumCard(
+            MemberSheetPanel(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -25440,7 +27203,7 @@ class _MemberDetailAsyncHistorySectionState
               ),
             ),
             const SizedBox(height: 16),
-            PremiumCard(
+            MemberSheetPanel(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -25645,15 +27408,28 @@ class _MiniHighlight extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        color: AppColors.surfaceSoft,
+        borderRadius: BorderRadius.circular(20),
+        color: Colors.white.withValues(alpha: 0.86),
+        border: Border.all(color: AppColors.stroke.withValues(alpha: 0.72)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: Theme.of(context).textTheme.bodySmall),
-          const SizedBox(height: 4),
-          Text(value, style: Theme.of(context).textTheme.titleMedium),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: AppColors.textSecondary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: AppColors.textPrimary,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
         ],
       ),
     );
@@ -25865,7 +27641,7 @@ Color _badgeColorForLabel(String label) {
   }
 
   if (normalized == 'featured') {
-    return const Color(0xFFA78BFA);
+    return AppColors.primaryBright;
   }
 
   if (normalized == 'promoted') {

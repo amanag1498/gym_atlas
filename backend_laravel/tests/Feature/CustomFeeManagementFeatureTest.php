@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Enums\RoleName;
 use App\Models\Branch;
+use App\Models\CustomFeeAuditLog;
 use App\Models\Gym;
 use App\Models\MemberMembership;
 use App\Models\MemberProfile;
@@ -160,6 +161,53 @@ class CustomFeeManagementFeatureTest extends TestCase
             ->assertJsonPath('success', true)
             ->assertJsonPath('data.member.id', $member->id)
             ->assertJsonPath('data.memberships.0.id', $membership->id);
+    }
+
+    public function test_member_profile_scopes_custom_fee_audits_through_the_membership_branch(): void
+    {
+        $owner = $this->makeRoleUser(RoleName::GymOwner->value);
+        $member = $this->makeRoleUser(RoleName::Member->value);
+        [$gym, $branch, , $membership] = $this->makeScopedMembership($owner, $member);
+        $otherBranch = Branch::query()->create([
+            'gym_id' => $gym->id,
+            'name' => 'Other Branch',
+            'slug' => 'custom-fee-other-branch',
+            'status' => 'active',
+            'is_active' => true,
+        ]);
+        $otherMembership = $membership->replicate()->forceFill(['branch_id' => $otherBranch->id]);
+        $otherMembership->save();
+        $this->attachToGym($owner, $gym, [$branch, $otherBranch], []);
+        $this->attachToGym($member, $gym, [$branch], []);
+
+        foreach ([
+            $membership->id => 'Fee at the selected branch',
+            $otherMembership->id => 'Fee at the other branch',
+        ] as $membershipId => $reason) {
+            CustomFeeAuditLog::query()->create([
+                'gym_id' => $gym->id,
+                'member_id' => $member->id,
+                'member_membership_id' => $membershipId,
+                'new_values' => ['custom_fee_amount' => 1600],
+                'changed_by' => $owner->id,
+                'reason' => $reason,
+                'changed_at' => now(),
+            ]);
+        }
+
+        $timeline = $this->actingAs($owner, 'sanctum')
+            ->getJson('/api/gym/members/'.$member->id, [
+                'X-Gym-Id' => (string) $gym->id,
+                'X-Branch-Id' => (string) $branch->id,
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.member.id', $member->id)
+            ->json('data.member_timeline');
+
+        $this->assertSame(
+            ['Fee at the selected branch'],
+            collect($timeline)->where('event', 'membership.custom_fee.audit')->pluck('reason')->values()->all(),
+        );
     }
 
     private function makeScopedMembership(User $owner, User $member): array

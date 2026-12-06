@@ -20,11 +20,11 @@ class AppColors {
   static const textMuted = Color(0xFF64748B);
   static const primary = Color(0xFF465FFF);
   static const primaryBright = Color(0xFF3641F5);
-  static const accentPurple = Color(0xFF7C3AED);
+  static const accentPurple = Color(0xFF465FFF);
   static const accentNeon = Color(0xFFF43F5E);
   static const accentRose = accentNeon;
   static const accentAmber = Color(0xFFF59E0B);
-  static const accent = accentPurple;
+  static const accent = primary;
   static const success = Color(0xFF059669);
   static const warning = Color(0xFFD97706);
   static const error = Color(0xFFE11D48);

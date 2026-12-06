@@ -1,9 +1,11 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_admin_app/core/models/session_models.dart';
 import 'package:flutter_admin_app/core/network/api_client.dart';
+import 'package:flutter_admin_app/core/theme/app_theme.dart';
 import 'package:flutter_admin_app/features/admin/admin_repository.dart';
 import 'package:flutter_admin_app/features/admin/admin_shell_screen.dart';
 import 'package:flutter_admin_app/features/admin/attendance_corrections_sheet.dart';
@@ -11,7 +13,7 @@ import 'package:flutter_admin_app/features/admin/compensation_workspace.dart';
 import 'package:flutter_admin_app/features/admin/gym_media_manager.dart';
 import 'package:flutter_admin_app/features/admin/gym_rewards_workspace.dart';
 import 'package:flutter_admin_app/features/admin/member_import_sheet.dart';
-import 'package:flutter_admin_app/features/admin/self_enrollment_workspace.dart';
+import 'package:flutter_admin_app/features/admin/self_enrollment_qr_renderer.dart';
 import 'package:flutter_admin_app/features/auth/session_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -297,6 +299,21 @@ class _FakeAdminRepository extends AdminRepository {
   }
 
   @override
+  Future<Uint8List> fetchSelfEnrollmentQrSvgBytes(
+    int linkId, {
+    bool download = false,
+  }) async {
+    const sampleSvg = '''
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400">
+  <rect x="0" y="0" width="400" height="400" fill="#ffffff"/>
+  <path fill="#065f46" d="M40,40L120,40L120,120L40,120ZM280,40L360,40L360,120L280,120ZM40,280L120,280L120,360L40,360Z"/>
+</svg>
+''';
+    return Uint8List.fromList(sampleSvg.codeUnits);
+  }
+
+  @override
   Future<Map<String, dynamic>> toggleSelfEnrollmentLink(int linkId) async {
     toggledLinkId = linkId;
     return {'id': linkId, 'is_active': false};
@@ -515,6 +532,213 @@ class _StaffScopeRepository extends _FakeAdminRepository {
   };
 }
 
+class _OnboardingPendingRepository extends _FakeAdminRepository {
+  @override
+  Future<Map<String, dynamic>> fetchDashboard(String role) async {
+    final base = await super.fetchDashboard(role);
+    return {
+      ...base,
+      'onboarding': {
+        'completed': false,
+        'completed_count': 2,
+        'total_steps': 4,
+        'progress_percent': 50,
+        'steps': [
+          {'key': 'gym_profile', 'label': 'Complete gym profile', 'completed': true},
+          {'key': 'branches', 'label': 'Add first branch', 'completed': true},
+          {'key': 'plans', 'label': 'Create membership plan', 'completed': false},
+          {'key': 'members', 'label': 'Add first member', 'completed': false},
+        ],
+      },
+    };
+  }
+}
+
+class _AnnouncementsWorkspaceRepository extends _FakeAdminRepository {
+  Map<String, dynamic>? lastPublishedAnnouncement;
+  final List<Map<String, dynamic>> _items = <Map<String, dynamic>>[
+    {
+      'id': 401,
+      'title': 'Sunday recovery stretch session',
+      'message': 'Join Coach Vikram at 8:00 AM in Studio B.',
+      'audience_type': 'gym_wide',
+      'recipient_count': 118,
+      'created_at': '2026-12-05T10:30:00Z',
+    },
+  ];
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path == '/gym/branches') {
+      return const PaginatedResponse(
+        items: [
+          {'id': 20, 'name': 'Downtown Branch'},
+          {'id': 21, 'name': 'Westside Branch'},
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 2,
+      );
+    }
+    if (path == '/gym/members') {
+      return const PaginatedResponse(
+        items: [
+          {'id': 501, 'name': 'Priya Nair'},
+          {'id': 502, 'name': 'Aman Agarwal'},
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 2,
+      );
+    }
+    if (path == '/gym/announcements') {
+      return PaginatedResponse(
+        items: List<Map<String, dynamic>>.from(_items),
+        currentPage: 1,
+        lastPage: 1,
+        total: _items.length,
+      );
+    }
+    return super.fetchCollection(
+      path,
+      page: page,
+      perPage: perPage,
+      search: search,
+      queryParameters: queryParameters,
+    );
+  }
+
+  @override
+  Future<void> publishAnnouncement(
+    String role,
+    Map<String, dynamic> payload,
+  ) async {
+    lastPublishedAnnouncement = payload;
+    _items.insert(0, {
+      'id': 402,
+      'title': payload['title'],
+      'message': payload['message'],
+      'audience_type': payload['audience_type'] ?? 'gym_wide',
+      'branch_id': payload['branch_id'],
+      'recipient_count': 118,
+      'created_at': '2026-12-06T11:00:00Z',
+    });
+  }
+}
+
+class _AttendanceTestRepository extends _FakeAdminRepository {
+  _AttendanceTestRepository({this.showCheckIn = false});
+
+  final bool showCheckIn;
+  static const _checkIn = {
+    'id': 77,
+    'member': {
+      'id': 31,
+      'name': 'Vikram Singh',
+      'avatar': 'https://example.test/vikram.jpg',
+    },
+    'branch': {'id': 20, 'name': 'Downtown Branch'},
+    'check_in_method': 'manual',
+    'checked_in_at': '2026-12-06T09:30:00+05:30',
+    'notes': 'Checked in at front desk',
+  };
+
+  final todayQueries = <Map<String, dynamic>>[];
+  Map<String, dynamic> historyQuery = {};
+  Map<String, dynamic>? manualPayload;
+  DioException? manualError;
+
+  @override
+  Future<void> manualAttendance(Map<String, dynamic> payload) async {
+    manualPayload = payload;
+    final error = manualError;
+    if (error != null) throw error;
+  }
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async => switch (path) {
+    '/gym/branches' => const PaginatedResponse(
+      items: [
+        {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+      ],
+      currentPage: 1,
+      lastPage: 1,
+      total: 1,
+    ),
+    '/gym/members' => PaginatedResponse(
+      items: [
+        for (var i = 0; i < 240; i++)
+          {'id': 1000 + i, 'name': 'Gym Member $i', 'branch_id': 20},
+        {
+          'id': 31,
+          'name': 'Vikram Singh',
+          'branch_id': 20,
+          'phone': '+91 98765 43210',
+          'email': 'vikram@example.test',
+          'avatar': 'https://example.test/vikram.jpg',
+          'member_profile': {'membership_status': 'active'},
+        },
+      ],
+      currentPage: 1,
+      lastPage: 1,
+      total: 241,
+    ),
+    _ => super.fetchCollection(
+      path,
+      page: page,
+      perPage: perPage,
+      search: search,
+      queryParameters: queryParameters,
+    ),
+  };
+
+  @override
+  Future<Map<String, dynamic>> fetchGymAttendanceTodayOverview({
+    int page = 1,
+    int perPage = 20,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    todayQueries.add({...?queryParameters});
+    return {
+      'page': PaginatedResponse<Map<String, dynamic>>(
+        items: [if (showCheckIn) _checkIn],
+        currentPage: 1,
+        lastPage: 1,
+        total: queryParameters?['check_in_method'] == null ? 12 : 0,
+      ),
+      'current_presence': <Map<String, dynamic>>[],
+      'pending_corrections_count': 1,
+    };
+  }
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchGymAttendance({
+    int page = 1,
+    int perPage = 20,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    historyQuery = {...?queryParameters};
+    return PaginatedResponse(
+      items: [if (showCheckIn) _checkIn],
+      currentPage: 1,
+      lastPage: 1,
+      total: showCheckIn ? 1 : 0,
+    );
+  }
+}
+
 AppUser _ownerUser() => AppUser.fromJson({
   'id': 1,
   'name': 'Gym Owner',
@@ -549,6 +773,275 @@ void _setPhoneViewport(WidgetTester tester) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets(
+    'Attendance keeps summary totals when filtering and opens corrections in a sheet',
+    (tester) async {
+      _setPhoneViewport(tester);
+      final repo = _AttendanceTestRepository();
+      final session = SessionController()..user = _ownerUser();
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(
+              repository: repo,
+              initialDestinationTitle: 'Attendance',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Iron Temple · All branches'), findsNothing);
+      expect(find.text('1 branch · 6 members'), findsNothing);
+      expect(find.byTooltip('Admin actions'), findsNothing);
+      expect(find.byTooltip('Refresh workspace'), findsNothing);
+      expect(find.text('Today’s check-ins'), findsOneWidget);
+      expect(find.text('No check-ins yet'), findsOneWidget);
+      expect(find.text('Biometric Desk'), findsNothing);
+      await tester.tap(find.byTooltip('Attendance filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('Start date'), findsNothing);
+      await tester.tap(find.text('All members'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'vikram@example');
+      await tester.pumpAndSettle();
+      expect(find.text('1 member'), findsOneWidget);
+      await tester.tap(find.text('Vikram Singh'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All methods'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Manual').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply filters'));
+      await tester.pumpAndSettle();
+      expect(
+        repo.todayQueries,
+        contains(containsPair('check_in_method', 'manual')),
+      );
+      expect(repo.todayQueries, contains(containsPair('member_id', 31)));
+      expect(find.text('No matching check-ins'), findsOneWidget);
+      expect(find.text('12'), findsOneWidget);
+
+      await tester.tap(find.text('History'));
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance history'), findsOneWidget);
+      expect(repo.historyQuery['check_in_method'], 'manual');
+      await tester.tap(find.byTooltip('Attendance filters applied'));
+      await tester.pumpAndSettle();
+      expect(find.text('Start date'), findsOneWidget);
+      expect(find.text('End date'), findsOneWidget);
+      await tester.tap(find.text('Clear filters'));
+      await tester.pumpAndSettle();
+      expect(repo.historyQuery.containsKey('check_in_method'), isFalse);
+      expect(repo.historyQuery.containsKey('member_id'), isFalse);
+
+      await tester.tap(find.text('Corrections').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      await tester.tap(find.text('New Correction Request'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Select member'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '#31');
+      await tester.pumpAndSettle();
+      expect(find.text('Active'), findsOneWidget);
+      final selectedMemberName = find.descendant(
+        of: find.byType(BottomSheet).last,
+        matching: find.text('Vikram Singh'),
+      );
+      await tester.tap(selectedMemberName);
+      await tester.pumpAndSettle();
+      expect(selectedMemberName, findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Close corrections'));
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance history'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Today and History cards use the member photo and fall back to initials', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    final session = SessionController()..user = _ownerUser();
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: session,
+        child: MaterialApp(
+          theme: AppTheme.build(),
+          home: AdminShellScreen(
+            repository: _AttendanceTestRepository(showCheckIn: true),
+            initialDestinationTitle: 'Attendance',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    void expectMemberPhoto() {
+      final photo = find.byWidgetPredicate(
+        (widget) => widget is Image &&
+            widget.image is ResizeImage &&
+            (widget.image as ResizeImage).imageProvider ==
+                const NetworkImage('https://example.test/vikram.jpg'),
+      );
+      expect(find.text('Vikram Singh'), findsOneWidget);
+      expect(photo, findsOneWidget);
+      // Unmocked image requests fail in widget tests, exercising the initials fallback.
+      expect(find.text('VS'), findsOneWidget);
+    }
+
+    expectMemberPhoto();
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    expectMemberPhoto();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Attendance check-in details and actions stay reachable with large text',
+    (tester) async {
+      _setPhoneViewport(tester);
+      tester.view.physicalSize = const Size(800, 375);
+      final session = SessionController()..user = _ownerUser();
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(1.6),
+                disableAnimations: true,
+              ),
+              child: child!,
+            ),
+            home: AdminShellScreen(
+              repository: _AttendanceTestRepository(showCheckIn: true),
+              initialDestinationTitle: 'Attendance',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final verticalScroll = find.byWidgetPredicate(
+        (widget) =>
+            widget is Scrollable && widget.axisDirection == AxisDirection.down,
+      );
+      await tester.scrollUntilVisible(
+        find.text('Open visit').hitTestable(),
+        80,
+        scrollable: verticalScroll,
+      );
+      expect(find.text('Checked by System'), findsOneWidget);
+      await tester.tap(find.text('Open visit').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.text('Check-in details'), findsNothing);
+      await tester.drag(verticalScroll, const Offset(0, 600));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Manual check-in').hitTestable(),
+        80,
+        scrollable: verticalScroll,
+      );
+      await tester.tap(find.text('Manual check-in'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(find.byTooltip('Close manual check-in'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close manual check-in'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Corrections').last.hitTestable(),
+        80,
+        scrollable: verticalScroll,
+      );
+      await tester.tap(find.text('Corrections').last);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Close corrections').hitTestable(), findsOneWidget);
+      expect(find.text('New Correction Request').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Manual attendance finds and checks in a member from a large roster', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    tester.view.physicalSize = const Size(375, 812);
+    final repository = _AttendanceTestRepository();
+    final session = SessionController()..user = _ownerUser();
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: session,
+        child: MaterialApp(
+          theme: AppTheme.build(),
+          home: AdminShellScreen(
+            repository: repository,
+            initialDestinationTitle: 'Attendance',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Manual check-in'));
+    await tester.pumpAndSettle();
+    final sheet = find.byType(BottomSheet);
+    final search = find.descendant(of: sheet, matching: find.byType(TextField));
+    expect(find.text('241 members'), findsOneWidget);
+    await tester.enterText(search, '9876543210');
+    await tester.pumpAndSettle();
+    expect(find.text('1 member'), findsOneWidget);
+    expect(find.text('Active'), findsOneWidget);
+    expect(
+      find.descendant(of: sheet, matching: find.byType(Image)),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Vikram Singh'));
+    await tester.pumpAndSettle();
+    expect(find.text('Active'), findsOneWidget);
+    expect(find.text('Now'), findsOneWidget);
+    final request = RequestOptions(path: '/gym/attendance/manual');
+    repository.manualError = DioException.badResponse(
+      statusCode: 422,
+      requestOptions: request,
+      response: Response<Map<String, dynamic>>(
+        requestOptions: request,
+        statusCode: 422,
+        data: {
+          'message': 'Validation failed.',
+          'errors': {
+            'member_id': ['This member has already checked in today.'],
+          },
+        },
+      ),
+    );
+    await tester.tap(find.text('Record check-in'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('This member has already checked in today.'),
+      findsOneWidget,
+    );
+    expect(find.byType(BottomSheet), findsOneWidget);
+
+    repository.manualError = null;
+    await tester.ensureVisible(find.text('Record check-in'));
+    await tester.tap(find.text('Record check-in'));
+    await tester.pumpAndSettle();
+
+    expect(repository.manualPayload, containsPair('member_id', 31));
+    expect(repository.manualPayload, containsPair('branch_id', 20));
+    expect(repository.manualPayload, isNot(contains('checked_in_at')));
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('Manual check-in recorded.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('payment picker does not offer another member’s dues', (tester) async {
     _setPhoneViewport(tester);
@@ -598,10 +1091,19 @@ void main() {
     await tester.pump();
     expect(repo.requests.single.branchId, isNull);
 
-    await tester.tap(find.byTooltip('Switch branch'));
+    await tester.tap(find.byTooltip('Open navigation menu'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Active gym & branch'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('WORKSPACE PREVIEW'), findsNothing);
+    expect(find.text('Active gym'), findsOneWidget);
+    await tester.ensureVisible(find.text('Westside Branch'));
+    await tester.pump();
     await tester.tap(find.text('Westside Branch'));
+    await tester.pump();
+    await tester.tap(find.text('Save scope'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(repo.requests.last.branchId, 21);
@@ -630,28 +1132,43 @@ void main() {
       child: MaterialApp(home: AdminShellScreen(repository: repo)),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('More'));
+    expect(find.byKey(const ValueKey('admin-bottom-nav')), findsNothing);
+    await tester.tap(find.byTooltip('Open navigation menu'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Workspaces'), findsOneWidget);
+    expect(find.byKey(const ValueKey('admin-side-nav')), findsOneWidget);
     expect(find.text('People'), findsOneWidget);
     expect(find.text('Gym operations'), findsNothing);
     expect(find.text('Staff'), findsNothing);
     expect(find.text('Reports'), findsNothing);
     expect(find.text('Rewards'), findsNothing);
-    await tester.tapAt(const Offset(180, 50));
+
+    await tester.tap(find.text('Active gym & branch'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Switch branch'));
+    await tester.ensureVisible(find.text('Westside Branch').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Westside Branch').first);
     await tester.pumpAndSettle();
-    expect(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Attendance'),
-      ),
-      findsOneWidget,
+    await tester.tap(find.text('Save scope'));
+    await tester.pumpAndSettle();
+
+    // After switching to Westside Branch, Attendance becomes permitted in the side nav.
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
+    final sideNavAttendance = find.descendant(
+      of: find.byKey(const ValueKey('admin-side-nav')),
+      matching: find.text('Attendance'),
     );
+    await tester.scrollUntilVisible(
+      sideNavAttendance,
+      160,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('admin-side-nav-scroll')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(sideNavAttendance, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -730,17 +1247,22 @@ void main() {
   );
 
   testWidgets(
-    'SelfEnrollmentWorkspace renders submitted_name, outcome, and confirms before disabling link',
+    'SelfEnrollmentWorkspace uses 2-tab layout without filters/search, puts link actions in three-dots menu, and renders submissions',
     (tester) async {
       _setPhoneViewport(tester);
 
       final repo = _FakeAdminRepository();
+      final session = SessionController(
+        apiClient: ApiClient(token: 'test-token', onUnauthorized: () async {}),
+      )..user = _ownerUser();
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SelfEnrollmentWorkspace(
-              appUser: _ownerUser(),
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(
               repository: repo,
+              initialDestinationTitle: 'Self-Enrollment QR',
             ),
           ),
         ),
@@ -748,14 +1270,110 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      await tester.scrollUntilVisible(
-        find.text('Karan Verma'),
-        250,
-        scrollable: find.byType(Scrollable).first,
+      // Summary strip, primary desk CTAs, and 2-tab AtlasPillTabBar (no All tab, search, or filter).
+      expect(find.text('Self-enrollment'), findsOneWidget);
+      expect(find.text('QR links'), findsWidgets);
+      expect(find.text('Submissions'), findsWidgets);
+      expect(find.text('All'), findsNothing);
+      expect(find.byTooltip('Enrollment filters'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('Share desk poster'), findsOneWidget);
+      expect(find.text('Copy primary link'), findsOneWidget);
+      expect(find.text('Main Desk Enrollment'), findsOneWidget);
+
+      // Actions are inside the three-dots menu instead of inline card footer buttons.
+      expect(find.text('Disable'), findsNothing);
+      expect(find.byTooltip('Link actions'), findsOneWidget);
+      await tester.tap(find.byTooltip('Link actions'));
+      await tester.pumpAndSettle();
+      expect(find.text('Display QR'), findsOneWidget);
+      expect(find.text('Display Poster'), findsOneWidget);
+      expect(find.text('Copy Link'), findsOneWidget);
+      expect(find.text('Share QR'), findsOneWidget);
+      expect(find.text('Share Poster'), findsOneWidget);
+      expect(find.text('Disable'), findsOneWidget);
+      expect(find.text('Rotate Link'), findsOneWidget);
+
+      // Open Display QR sheet and switch to Desk Poster preview.
+      await tester.tap(find.text('Display QR'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(find.text('QR Code'), findsOneWidget);
+      expect(find.text('Desk Poster'), findsOneWidget);
+      expect(find.text('Point camera to enroll'), findsOneWidget);
+
+      await tester.tap(find.text('Desk Poster'));
+      await tester.pumpAndSettle();
+      expect(find.text('GYMATLAS · WALK-IN ENROLLMENT'), findsOneWidget);
+      expect(
+        find.text('1. Scan QR  ·  2. Fill profile  ·  3. Start training'),
+        findsOneWidget,
       );
+      await tester.tap(find.byTooltip('Close display qr'));
+      await tester.pumpAndSettle();
+
+      // Open Display Poster directly from three-dots menu.
+      await tester.tap(find.byTooltip('Link actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Display Poster'));
+      await tester.pumpAndSettle();
+      expect(find.text('GYMATLAS · WALK-IN ENROLLMENT'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close display qr'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Link actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Disable'));
+      await tester.pumpAndSettle();
+      expect(find.text('Disable enrollment link?'), findsOneWidget);
+      await tester.tap(find.text('Disable Link'));
+      await tester.pumpAndSettle();
+      expect(repo.toggledLinkId, 7);
+
+      // Switch to Submissions tab to inspect walk-in sign-ups.
+      await tester.tap(find.text('Submissions').last);
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      expect(find.text('Main Desk Enrollment'), findsNothing);
       expect(find.text('Karan Verma'), findsOneWidget);
       expect(find.textContaining('karan@example.com'), findsOneWidget);
+      expect(find.text('enrolled'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'renderSelfEnrollmentQrPng rasterizes backend SVG into PNG bytes for QR and poster',
+    (tester) async {
+      const sampleSvg = '''
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400">
+  <rect x="0" y="0" width="400" height="400" fill="#ffffff"/>
+  <path fill="#065f46" d="M40,40L120,40L120,120L40,120ZM280,40L360,40L360,120L280,120ZM40,280L120,280L120,360L40,360Z"/>
+</svg>
+''';
+      final svgBytes = Uint8List.fromList(sampleSvg.codeUnits);
+
+      final qrPng = await tester.runAsync(
+        () => renderSelfEnrollmentQrPng(
+          svgBytes: svgBytes,
+          poster: false,
+          title: 'Iron Temple',
+          subtitle: 'Downtown Branch',
+        ),
+      );
+      final posterPng = await tester.runAsync(
+        () => renderSelfEnrollmentQrPng(
+          svgBytes: svgBytes,
+          poster: true,
+          title: 'Iron Temple',
+          subtitle: 'Downtown Branch',
+        ),
+      );
+
+      expect(qrPng, isNotNull);
+      expect(qrPng!.sublist(0, 4), equals([0x89, 0x50, 0x4E, 0x47]));
+      expect(posterPng, isNotNull);
+      expect(posterPng!.sublist(0, 4), equals([0x89, 0x50, 0x4E, 0x47]));
     },
   );
 
@@ -934,16 +1552,111 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('admin-bottom-nav')), findsNothing);
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('admin-side-nav')), findsOneWidget);
+      await tester.tap(find.text('Overview'));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('admin-unified-hero')), findsOneWidget);
+      expect(find.text('ACTIVE GYM'), findsOneWidget);
       expect(find.text('Gym overview'), findsOneWidget);
+      expect(find.text('Your next best move'), findsOneWidget);
+
+      // Quick desk actions are exposed via the expandable FAB instead of taking inline space.
+      expect(
+        find.byKey(const ValueKey('admin-quick-actions-fab')),
+        findsOneWidget,
+      );
+      expect(find.text('QUICK DESK ACTIONS'), findsNothing);
+
+      final quickActionsButton = find.byKey(
+        const ValueKey('admin-quick-actions-fab'),
+      );
+      await tester.tap(quickActionsButton);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('QUICK DESK ACTIONS'), findsOneWidget);
+      expect(find.text('Add Member'), findsOneWidget);
+      expect(find.text('Enroll new profile'), findsOneWidget);
+      expect(find.text('Record Payment'), findsOneWidget);
+      expect(find.text('Mark Attendance'), findsOneWidget);
+
+      tester.view.padding = const FakeViewPadding(bottom: 34);
+      tester.view.physicalSize = const Size(800, 360);
+      addTearDown(tester.view.resetPadding);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getRect(quickActionsButton).bottom,
+        lessThanOrEqualTo(360 - 34),
+      );
+      final quickActionsList = find.ancestor(
+        of: find.text('Add Member'),
+        matching: find.byType(SingleChildScrollView),
+      );
+      await tester.drag(quickActionsList, const Offset(0, -500));
+      await tester.pumpAndSettle();
+      expect(find.text('Create Plan').hitTestable(), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('QUICK DESK ACTIONS'), findsNothing);
+
+      tester.view.resetPadding();
+      tester.view.physicalSize = const Size(360, 800);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('admin-operational-snapshot')),
+        240,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Operational snapshot'), findsOneWidget);
+      expect(find.text('Active Members'), findsOneWidget);
+      expect(find.text('Today Check-ins'), findsOneWidget);
+      expect(find.text('Monthly Collection'), findsOneWidget);
+      expect(find.text('Pending Dues'), findsOneWidget);
 
       await tester.scrollUntilVisible(
-        find.text('Collections Trend'),
+        find.text('Live desk & floor queues'),
+        240,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('4 need action'), findsOneWidget);
+      expect(find.text('Membership Renewals'), findsOneWidget);
+      expect(find.text('Overdue & Custom Pricing'), findsOneWidget);
+      expect(find.text('Floor & Punch Corrections'), findsOneWidget);
+      expect(find.text('Trial Leads & Coaching'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('admin-30d-trend-card')),
         300,
         scrollable: find.descendant(
           of: find.byType(ListView),
           matching: find.byType(Scrollable),
         ).first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Attendance Trend'), findsOneWidget);
+      expect(find.text('169 check-ins'), findsOneWidget);
+      expect(find.text('Collections Trend'), findsNothing);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('admin-30d-trend-card')),
+          matching: find.text('Collections'),
+        ),
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -1007,12 +1720,22 @@ void main() {
       expect(find.text('Gym Reports'), findsOneWidget);
 
       await tester.scrollUntilVisible(
-        find.text('Revenue Trend'),
+        find.byKey(const ValueKey('admin-reports-trend-card')),
         300,
         scrollable: find.descendant(
           of: find.byType(ListView),
           matching: find.byType(Scrollable),
         ).first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Attendance Trend'), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('admin-reports-trend-card')),
+          matching: find.text('Collections'),
+        ),
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -1030,8 +1753,20 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('Period Highlights'), findsOneWidget);
 
-      // Open header overflow menu and trigger Data & account deletion dialog
-      await tester.tap(find.byTooltip('Admin actions'));
+      // Open Side Navigation Drawer and trigger Data & account deletion and Privacy & consent dialogs
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      final sideNavScroll = find
+          .descendant(
+            of: find.byKey(const ValueKey('admin-side-nav-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Data & account deletion'),
+        220,
+        scrollable: sideNavScroll,
+      );
       await tester.pumpAndSettle();
       expect(find.text('Privacy & consent'), findsOneWidget);
       expect(find.text('Data & account deletion'), findsOneWidget);
@@ -1043,7 +1778,18 @@ void main() {
       await tester.tap(find.byTooltip('Close privacy requests'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('Admin actions'));
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Privacy & consent'),
+        220,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('admin-side-nav-scroll')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('Privacy & consent'));
       await tester.pumpAndSettle();
@@ -1052,9 +1798,1183 @@ void main() {
       expect(find.text('1 of 1 on'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'AdminShellScreen shows slim dismissible setup pill on Overview and omits checklist from Side Nav',
+    (tester) async {
+      _setPhoneViewport(tester);
+
+      final repo = _OnboardingPendingRepository();
+      final session = SessionController(
+        apiClient: ApiClient(token: 'test-token', onUnauthorized: () async {}),
+      )..user = _ownerUser();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(home: AdminShellScreen(repository: repo)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Slim 1-line pill is shown on Overview and opens the full checklist sheet on tap.
+      expect(
+        find.text('Setup 2/4 · Continue: Create membership plan'),
+        findsOneWidget,
+      );
+      expect(find.text('Gym Setup Onboarding'), findsNothing);
+
+      await tester.tap(
+        find.text('Setup 2/4 · Continue: Create membership plan'),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Checklist progress'), findsOneWidget);
+      expect(find.text('2/4 done'), findsOneWidget);
+      expect(find.text('Create membership plan'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      // Dismissing the pill hides it on Overview.
+      await tester.tap(find.byTooltip('Dismiss setup reminder'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Setup 2/4 · Continue: Create membership plan'),
+        findsNothing,
+      );
+
+      // Side Navigation Drawer omits Gym Setup Checklist and top header omits Refresh/Admin actions.
+      expect(find.byTooltip('Refresh workspace'), findsNothing);
+      expect(find.byTooltip('Admin actions'), findsNothing);
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Gym Setup Checklist'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'AdminShellScreen replaces Notifications with Announcements in header and Side Nav without filter clutter',
+    (tester) async {
+      _setPhoneViewport(tester);
+
+      final repo = _AnnouncementsWorkspaceRepository();
+      final session = SessionController(
+        apiClient: ApiClient(token: 'test-token', onUnauthorized: () async {}),
+      )..user = _ownerUser();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(home: AdminShellScreen(repository: repo)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.byTooltip('Notifications'), findsNothing);
+      expect(find.byTooltip('Announcements'), findsOneWidget);
+
+      // Tap campaign icon on Overview header to open Announcements.
+      await tester.tap(find.byTooltip('Announcements'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('Announcements'), findsOneWidget);
+      expect(find.text('Compose'), findsOneWidget);
+      expect(find.text('History (1)'), findsOneWidget);
+      expect(find.text('Create announcement'), findsOneWidget);
+      expect(find.text('2 reachable'), findsOneWidget);
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Title'),
+        'Holiday hours this Sunday',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Message'),
+        'Club opens from 7 AM to 2 PM this Sunday.',
+      );
+      await tester.scrollUntilVisible(
+        find.text('Send Announcement'),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Send Announcement'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(repo.lastPublishedAnnouncement?['title'], 'Holiday hours this Sunday');
+      expect(find.text('History (2)'), findsOneWidget);
+
+      // Switch to History tab and verify broadcast cards render cleanly.
+      await tester.tap(find.text('History (2)'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Holiday hours this Sunday'), findsOneWidget);
+      expect(find.text('Sunday recovery stretch session'), findsOneWidget);
+
+      // Side Nav Drawer has no filter input, lists Announcements (no Notifications), and navigates back to Overview.
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+      expect(find.text('Filter workspaces...'), findsNothing);
+      expect(find.text('Notifications'), findsNothing);
+
+      final sideNavScroll = find
+          .descendant(
+            of: find.byKey(const ValueKey('admin-side-nav-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final sideNavAnnouncements = find.descendant(
+        of: find.byKey(const ValueKey('admin-side-nav')),
+        matching: find.text('Announcements'),
+      );
+      await tester.scrollUntilVisible(
+        sideNavAnnouncements,
+        180,
+        scrollable: sideNavScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(sideNavAnnouncements, findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.descendant(
+          of: find.byKey(const ValueKey('admin-side-nav')),
+          matching: find.text('Overview'),
+        ),
+        -180,
+        scrollable: sideNavScroll,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('admin-side-nav')),
+          matching: find.text('Overview'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Gym overview'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Member roster searches, filters and keeps member actions reachable', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    final repo = _MemberWorkspaceTestRepository();
+    final session = SessionController()..user = _ownerUser();
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: session,
+        child: MaterialApp(
+          theme: AppTheme.build(),
+          home: AdminShellScreen(
+            repository: repo,
+            initialDestinationTitle: 'Members',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Member roster'), findsOneWidget);
+    expect(find.text('1 member'), findsOneWidget);
+    expect(find.text('Member Priya'), findsOneWidget);
+    expect(find.text('MP'), findsOneWidget);
+    expect(find.text('Membership ends'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Member CSV actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Import CSV'), findsOneWidget);
+    expect(find.text('Export CSV'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, 'priya@example.test');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(repo.query, containsPair('search', 'priya@example.test'));
+
+    await tester.tap(find.byTooltip('Member filters'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All members'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Expiring Soon'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All trainers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Coach Sameer'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply filters'));
+    await tester.pumpAndSettle();
+    expect(repo.query, containsPair('status', 'expiring_soon'));
+    expect(repo.query, containsPair('trainer_id', 8));
+
+    final actions = find.byTooltip('Actions for Member Priya');
+    await tester.ensureVisible(actions);
+    await tester.tap(actions);
+    await tester.pumpAndSettle();
+    expect(find.text('Assign trainer'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Trainer roster filters and assigns a member from a large branch list',
+    (tester) async {
+      _setPhoneViewport(tester);
+      final repo = _TrainerWorkspaceTestRepository();
+      await _pumpTrainerWorkspace(tester, repo);
+      expect(find.text('Team'), findsNothing);
+      expect(find.text('Trainer roster'), findsOneWidget);
+      expect(find.text('Total trainers'), findsOneWidget);
+      expect(find.text('Coach Asha'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Trainer filters'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All specializations'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mobility').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('Coach Nikhil'), findsOneWidget);
+      expect(find.text('Coach Asha'), findsNothing);
+      await tester.tap(find.byTooltip('Trainer filters applied'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear filters'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Coach Asha'));
+      await tester.pumpAndSettle();
+      final sheet = find.byType(BottomSheet);
+      await tester.tap(
+        find.descendant(of: sheet, matching: find.text('Activity')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Member check-ins this month'), findsOneWidget);
+      expect(find.text('Updated coaching assignment'), findsOneWidget);
+      await tester.tap(
+        find.descendant(of: sheet, matching: find.text('Members')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Current Client'), findsOneWidget);
+      await tester.tap(
+        find.descendant(of: sheet, matching: find.text('Assign members')),
+      );
+      await tester.pumpAndSettle();
+
+      final search = find.descendant(
+        of: sheet,
+        matching: find.byType(TextField),
+      );
+      expect(repo.assignmentQuery?['branch_id'], 20);
+      expect(find.text('242 members'), findsOneWidget);
+      await tester.enterText(search, 'Current Client');
+      await tester.pumpAndSettle();
+      expect(find.text('Assigned'), findsOneWidget);
+      await tester.enterText(search, '9876543222');
+      await tester.pumpAndSettle();
+      expect(find.text('Transfer Candidate'), findsOneWidget);
+      expect(
+        find.descendant(of: sheet, matching: find.text('Active')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Transfer Candidate'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Assign 1 member'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reassign members?'), findsOneWidget);
+      await tester.tap(find.text('Reassign'));
+      await tester.pumpAndSettle();
+
+      expect(repo.assignment?.$1, 61);
+      expect(repo.assignment?.$2, [242]);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.text('Members assigned to Coach Asha.'), findsOneWidget);
+
+      await tester.tap(find.text('Coach Asha'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.byTooltip('Trainer actions'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Release trainer'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('retain independent trainer access'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Release'));
+      await tester.pumpAndSettle();
+      expect(repo.releasedTrainerId, 61);
+      expect(find.text('Coach Asha'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Trainer invitation and edit use the Staff sheet layout', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    final repo = _TrainerWorkspaceTestRepository();
+    await _pumpTrainerWorkspace(tester, repo);
+    await tester.tap(find.text('Add trainer'));
+    await tester.pumpAndSettle();
+    final sheet = find.byType(BottomSheet);
+    final sheetScroll = find
+        .descendant(
+          of: sheet,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          ),
+        )
+        .first;
+    expect(find.byTooltip('Close add trainer'), findsOneWidget);
+    expect(find.text('New account'), findsOneWidget);
+    expect(find.text('Existing user'), findsOneWidget);
+
+    await tester.tap(find.text('Send invitation'));
+    await tester.pumpAndSettle();
+    expect(repo.createdTrainer, isNull);
+    expect(find.text('Trainer name is required'), findsOneWidget);
+    await tester.enterText(
+      find.descendant(
+        of: sheet,
+        matching: find.widgetWithText(TextFormField, 'Full name'),
+      ),
+      'Coach Riya',
+    );
+    await tester.enterText(
+      find.descendant(
+        of: sheet,
+        matching: find.widgetWithText(TextFormField, 'Email address'),
+      ),
+      'riya@example.test',
+    );
+    await tester.scrollUntilVisible(
+      find.descendant(of: sheet, matching: find.text('Strength')),
+      180,
+      scrollable: sheetScroll,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: sheet, matching: find.text('Strength')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Send invitation'));
+    await tester.pumpAndSettle();
+    expect(repo.createdTrainer, containsPair('email', 'riya@example.test'));
+    expect(repo.createdTrainer, containsPair('specialization', 'Strength'));
+    expect(find.byType(BottomSheet), findsNothing);
+
+    await tester.tap(find.text('Add trainer'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Existing user'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: sheet,
+        matching: find.widgetWithText(
+          TextField,
+          'Find existing Gym Atlas user',
+        ),
+      ),
+      'existing@example.test',
+    );
+    await tester.tap(find.byTooltip('Search eligible users'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: sheet, matching: find.text('Existing Coach')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Send invitation'));
+    await tester.pumpAndSettle();
+    expect(repo.createdTrainer, containsPair('existing_user_id', 63));
+    expect(repo.createdTrainer!.containsKey('email'), isFalse);
+
+    await tester.tap(find.text('Coach Asha'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: sheet, matching: find.text('Edit')));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close edit trainer'), findsOneWidget);
+    expect(find.text('Coach Asha'), findsWidgets);
+    final editScroll = find
+        .descendant(
+          of: sheet,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          ),
+        )
+        .first;
+    final primary = find.descendant(
+      of: sheet,
+      matching: find.widgetWithText(TextFormField, 'Primary specialization'),
+    );
+    await tester.scrollUntilVisible(primary, 180, scrollable: editScroll);
+    await tester.pumpAndSettle();
+    await tester.enterText(primary, 'Athletic Performance');
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    expect(
+      repo.updatedTrainer,
+      containsPair('specializations', ['Athletic Performance', 'Conditioning']),
+    );
+    expect(repo.updatedTrainerId, 61);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Trainer view permission only exposes the roster and profile', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    tester.view.physicalSize = const Size(800, 390);
+    final repo = _TrainerWorkspaceTestRepository();
+    final user = AppUser.fromJson({
+      ..._ownerUser().toJson(),
+      'active_role': 'gym_staff',
+      'roles': ['gym_staff'],
+      'permissions': ['trainer.view'],
+    });
+    await _pumpTrainerWorkspace(tester, repo, user: user, textScale: 1.5);
+    expect(find.text('Add trainer'), findsNothing);
+    expect(find.byTooltip('Trainer actions'), findsNothing);
+    final coach = find.text('Coach Asha').hitTestable();
+    await tester.scrollUntilVisible(
+      coach,
+      130,
+      scrollable: find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(coach);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close trainer profile'), findsOneWidget);
+    expect(find.text('Assign members'), findsNothing);
+    expect(find.text('Edit'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Staff workspace follows Attendance design language and adds a staff member from bottom sheet',
+    (tester) async {
+      _setPhoneViewport(tester);
+
+      final repo = _StaffWorkspaceTestRepository();
+      final session = SessionController(
+        apiClient: ApiClient(token: 'test-token', onUnauthorized: () async {}),
+      )..user = _ownerUser();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(
+              repository: repo,
+              initialDestinationTitle: 'Staff',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Compact Attendance-style header and summary counts.
+      expect(find.byTooltip('Admin actions'), findsNothing);
+      expect(find.byTooltip('Refresh workspace'), findsNothing);
+      expect(find.text('Team'), findsNothing);
+      expect(find.text('Total staff'), findsOneWidget);
+      expect(find.text('Managers'), findsOneWidget);
+      expect(find.text('Staff roster'), findsOneWidget);
+      expect(find.text('Priya Desk'), findsOneWidget);
+
+      final mainScroll = find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Rohan Manager'),
+        180,
+        scrollable: mainScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Rohan Manager'), findsOneWidget);
+      await tester.drag(mainScroll, const Offset(0, 400));
+      await tester.pumpAndSettle();
+
+      // Searching narrows the roster while keeping Team summary totals intact.
+      final rosterSearch = find.widgetWithText(
+        TextField,
+        'Search name, email, or phone',
+      );
+      await tester.enterText(rosterSearch, 'nobody@example.com');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching staff members'), findsOneWidget);
+      expect(find.text('2'), findsWidgets);
+
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+      expect(find.text('Priya Desk'), findsOneWidget);
+
+      // Open Staff filters bottom sheet, filter to Branch Manager, then clear.
+      await tester.tap(find.byTooltip('Staff filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('Operating role'), findsOneWidget);
+      await tester.tap(find.text('All roles'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Branch Manager').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rohan Manager'), findsOneWidget);
+      expect(find.text('Priya Desk'), findsNothing);
+
+      await tester.tap(find.byTooltip('Staff filters applied'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('Priya Desk'), findsOneWidget);
+
+      // Open Add staff member bottom sheet (AttendanceSheetFrame) and create a staff member.
+      await tester.tap(find.text('Add staff member'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(find.byTooltip('Close add staff member'), findsOneWidget);
+      expect(find.text('New account'), findsOneWidget);
+      expect(find.text('Existing user'), findsOneWidget);
+
+      final sheet = find.byType(BottomSheet);
+      final sheetScroll = find
+          .descendant(
+            of: sheet,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Scrollable &&
+                  widget.axisDirection == AxisDirection.down,
+            ),
+          )
+          .first;
+
+      await tester.enterText(
+        find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(TextFormField, 'Full name'),
+        ),
+        'Ananya Rao',
+      );
+      await tester.enterText(
+        find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(TextFormField, 'Email address'),
+        ),
+        'ananya@gymatlas.in',
+      );
+
+      await tester.scrollUntilVisible(
+        find.descendant(of: sheet, matching: find.text('Downtown Branch')),
+        180,
+        scrollable: sheetScroll,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: sheet, matching: find.text('Downtown Branch')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.descendant(
+          of: sheet,
+          matching: find.text('Manage Attendance & Devices'),
+        ),
+        180,
+        scrollable: sheetScroll,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: sheet,
+          matching: find.text('Manage Attendance & Devices'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap the pinned footer CTA inside the bottom sheet.
+      await tester.tap(
+        find.descendant(of: sheet, matching: find.text('Add staff member')).last,
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(repo.createdStaffPayload?['name'], 'Ananya Rao');
+      expect(repo.createdStaffPayload?['email'], 'ananya@gymatlas.in');
+      expect(repo.createdStaffPayload?['role'], 'gym_staff');
+      expect(repo.createdStaffPayload?['branch_ids'], contains(20));
+      expect(
+        repo.createdStaffPayload?['custom_permissions'],
+        contains('manage_attendance'),
+      );
+      expect(find.text('Ananya Rao'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Trial Requests workspace renders pipeline strip, pill tabs, filters, and workflows',
+    (tester) async {
+      _setPhoneViewport(tester);
+
+      final repo = _TrialRequestsTestRepository();
+      final session = SessionController()..user = _ownerUser();
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(
+              repository: repo,
+              initialDestinationTitle: 'Trial Requests',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Compact summary counts, pill tabs, search & Pending request card.
+      expect(find.text('Pipeline'), findsNothing);
+      expect(find.text('Converted'), findsOneWidget);
+      expect(find.text('Pending requests'), findsOneWidget);
+      expect(find.text('Pending'), findsWidgets);
+      expect(find.text('Scheduled'), findsWidgets);
+      expect(find.text('All'), findsOneWidget);
+      expect(find.text('Kavya Trial'), findsOneWidget);
+      expect(find.text('Accept'), findsOneWidget);
+      expect(find.text('Decline'), findsOneWidget);
+
+      // Search filters the active pipeline without altering top summary totals.
+      final searchField = find.widgetWithText(
+        TextField,
+        'Search lead name, email, or phone',
+      );
+      await tester.enterText(searchField, 'missing-lead');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching trial requests'), findsOneWidget);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+      expect(find.text('Kavya Trial'), findsOneWidget);
+
+      // Accept Pending trial via confirmation dialog.
+      await tester.tap(find.text('Accept'));
+      await tester.pumpAndSettle();
+      expect(find.text('Accept trial request?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Accept'));
+      await tester.pumpAndSettle();
+      expect(repo.acceptedTrialId, 101);
+      expect(find.text('No matching trial requests'), findsNothing);
+
+      // Switch to Scheduled tab -> Kavya Trial is now accepted; open Convert sheet.
+      await tester.tap(find.text('Scheduled').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Scheduled & completed'), findsOneWidget);
+      expect(find.text('Kavya Trial'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Trial actions').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Assign trainer'), findsOneWidget);
+      await tester.tap(find.text('Assign trainer'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      await tester.tap(find.text('Coach Asha'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save Assignment'));
+      await tester.pumpAndSettle();
+      expect(repo.assignedTrainerCall, (101, 61));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      final mainScroll = find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first;
+      await tester.drag(mainScroll, const Offset(0, -180));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Convert').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Convert to member'), findsOneWidget);
+      await tester.tap(find.text('Convert to Member'));
+      await tester.pumpAndSettle();
+      expect(repo.convertedTrialId, 101);
+
+      // Verify Trial filters sheet opens cleanly.
+      await tester.tap(find.byTooltip('Trial filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('Stage / status'), findsOneWidget);
+      expect(find.text('Trainer assignment'), findsOneWidget);
+      await tester.tap(find.text('Apply filters'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _TrialRequestsTestRepository extends _FakeAdminRepository {
+  int? acceptedTrialId;
+  (int, int?)? assignedTrainerCall;
+  int? convertedTrialId;
+
+  final List<Map<String, dynamic>> _trials = [
+    {
+      'id': 101,
+      'name': 'Kavya Trial',
+      'phone': '+91 98111 22334',
+      'email': 'kavya@example.com',
+      'preferred_date': '2026-12-09',
+      'preferred_time': '07:30',
+      'status': 'pending',
+      'can_convert': true,
+      'branch_id': 20,
+      'branch': {'id': 20, 'name': 'Downtown Branch'},
+      'notes': 'Interested in morning strength sessions',
+    },
+    {
+      'id': 102,
+      'name': 'Arjun Converted',
+      'phone': '+91 98222 33445',
+      'email': 'arjun@example.com',
+      'preferred_date': '2026-12-05',
+      'preferred_time': '18:00',
+      'status': 'converted',
+      'member_id': 31,
+      'branch_id': 20,
+      'branch': {'id': 20, 'name': 'Downtown Branch'},
+      'assigned_trainer': {'id': 61, 'name': 'Coach Asha'},
+    },
+  ];
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path == '/gym/branches') {
+      return const PaginatedResponse(
+        items: [
+          {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+          {'id': 21, 'name': 'Westside Branch', 'gym_id': 10},
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 2,
+      );
+    }
+    if (path == '/gym/trainers') {
+      return const PaginatedResponse(
+        items: [
+          {'id': 61, 'name': 'Coach Asha', 'email': 'asha@example.com'},
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 1,
+      );
+    }
+    if (path == '/gym/trial-requests') {
+      return PaginatedResponse(
+        items: _trials.map((e) => Map<String, dynamic>.from(e)).toList(),
+        currentPage: 1,
+        lastPage: 1,
+        total: _trials.length,
+      );
+    }
+    return super.fetchCollection(
+      path,
+      page: page,
+      perPage: perPage,
+      queryParameters: queryParameters,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> acceptGymTrialRequest(
+    int trialRequestId, {
+    String? notes,
+  }) async {
+    acceptedTrialId = trialRequestId;
+    final idx = _trials.indexWhere((t) => t['id'] == trialRequestId);
+    if (idx >= 0) {
+      _trials[idx] = {..._trials[idx], 'status': 'accepted'};
+    }
+    return _trials[idx];
+  }
+
+  @override
+  Future<Map<String, dynamic>> assignGymTrialTrainer(
+    int trialRequestId, {
+    int? assignedTrainerId,
+    String? notes,
+  }) async {
+    assignedTrainerCall = (trialRequestId, assignedTrainerId);
+    final idx = _trials.indexWhere((t) => t['id'] == trialRequestId);
+    if (idx >= 0) {
+      _trials[idx] = {
+        ..._trials[idx],
+        'assigned_trainer_id': assignedTrainerId,
+        'assigned_trainer': assignedTrainerId == 61
+            ? {'id': 61, 'name': 'Coach Asha'}
+            : null,
+      };
+    }
+    return _trials[idx];
+  }
+
+  @override
+  Future<Map<String, dynamic>> convertGymTrialRequest(
+    int trialRequestId,
+    Map<String, dynamic> payload,
+  ) async {
+    convertedTrialId = trialRequestId;
+    final idx = _trials.indexWhere((t) => t['id'] == trialRequestId);
+    if (idx >= 0) {
+      _trials[idx] = {..._trials[idx], 'status': 'converted', 'member_id': 88};
+    }
+    return {
+      'member': {'id': 88, 'name': payload['name'] ?? 'Kavya Trial'},
+    };
+  }
+}
+
+class _StaffWorkspaceTestRepository extends _FakeAdminRepository {
+  Map<String, dynamic>? createdStaffPayload;
+
+  final List<Map<String, dynamic>> _staff = [
+    {
+      'id': 51,
+      'name': 'Priya Desk',
+      'email': 'priya@gymatlas.in',
+      'phone': '9876500011',
+      'role': 'gym_staff',
+      'roles': ['gym_staff'],
+      'is_active': true,
+      'branches': [
+        {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+      ],
+      'custom_permissions': ['manage_members', 'manage_attendance'],
+    },
+    {
+      'id': 52,
+      'name': 'Rohan Manager',
+      'email': 'rohan@gymatlas.in',
+      'phone': '9876500022',
+      'role': 'branch_manager',
+      'roles': ['branch_manager'],
+      'is_active': true,
+      'branches': [
+        {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+        {'id': 21, 'name': 'Westside Branch', 'gym_id': 10},
+      ],
+      'custom_permissions': ['view_reports'],
+    },
+  ];
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path == '/gym/branches') {
+      final branches = [
+        {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+        {'id': 21, 'name': 'Westside Branch', 'gym_id': 10},
+      ];
+      return PaginatedResponse(
+        items: branches,
+        currentPage: 1,
+        lastPage: 1,
+        total: branches.length,
+      );
+    }
+    if (path == '/gym/staff') {
+      return PaginatedResponse(
+        items: List<Map<String, dynamic>>.from(_staff),
+        currentPage: 1,
+        lastPage: 1,
+        total: _staff.length,
+      );
+    }
+    return super.fetchCollection(
+      path,
+      page: page,
+      perPage: perPage,
+      queryParameters: queryParameters,
+    );
+  }
+
+  @override
+  Future<void> createStaff(
+    Map<String, dynamic> payload, {
+    Uint8List? profilePhotoBytes,
+  }) async {
+    createdStaffPayload = Map<String, dynamic>.from(payload);
+    _staff.insert(0, {
+      'id': 53,
+      'name': payload['name'],
+      'email': payload['email'],
+      'role': payload['role'],
+      'roles': [payload['role']],
+      'is_active': true,
+      'branch_ids': payload['branch_ids'] ?? const [],
+      'custom_permissions': payload['custom_permissions'] ?? const [],
+    });
+  }
 }
 
 class _FakePhotoPicker extends AdminPhotoPicker {
   @override
   Future<List<Uint8List>> pickMany({int limit = 10}) async => const [];
+}
+
+Future<void> _pumpTrainerWorkspace(
+  WidgetTester tester,
+  _TrainerWorkspaceTestRepository repository, {
+  AppUser? user,
+  double textScale = 1,
+}) async {
+  final session = SessionController()..user = user ?? _ownerUser();
+  await tester.pumpWidget(
+    ChangeNotifierProvider.value(
+      value: session,
+      child: MaterialApp(
+        theme: AppTheme.build(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: AdminShellScreen(
+          repository: repository,
+          initialDestinationTitle: 'Trainers',
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+class _TrainerWorkspaceTestRepository extends _FakeAdminRepository {
+  Map<String, dynamic>? createdTrainer;
+  Map<String, dynamic>? updatedTrainer;
+  int? updatedTrainerId;
+  int? releasedTrainerId;
+  Map<String, dynamic>? assignmentQuery;
+  (int, List<int>)? assignment;
+
+  static const _asha = {
+    'id': 61,
+    'name': 'Coach Asha',
+    'email': 'asha@example.test',
+    'is_active': true,
+    'assigned_members_count': 1,
+    'trainer_profile': {
+      'branch_id': 20,
+      'is_active': true,
+      'primary_specialization': 'Strength',
+      'specializations': ['Strength', 'Conditioning'],
+      'experience_years': 6,
+    },
+  };
+  static const _currentClient = {
+    'id': 241,
+    'name': 'Current Client',
+    'member_profile': {
+      'branch_id': 20,
+      'assigned_trainer_user_id': 61,
+      'membership_status': 'active',
+    },
+  };
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final List<Map<String, dynamic>> items;
+    switch (path) {
+      case '/gym/trainers':
+        items = [
+          if (releasedTrainerId == null) _asha,
+          {
+            'id': 62,
+            'name': 'Coach Nikhil',
+            'email': 'nikhil@example.test',
+            'is_active': true,
+            'assigned_members_count': 0,
+            'trainer_profile': {
+              'branch_id': 21,
+              'is_active': false,
+              'primary_specialization': 'Mobility',
+            },
+          },
+        ];
+      case '/gym/branches':
+        items = [
+          {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+          {'id': 21, 'name': 'Westside Branch', 'gym_id': 10},
+        ];
+      case '/gym/members':
+        assignmentQuery = queryParameters;
+        items = [
+          for (var i = 0; i < 240; i++)
+            {'id': i + 1, 'name': 'Gym Member $i', 'branch_id': 20},
+          _currentClient,
+          {
+            'id': 242,
+            'name': 'Transfer Candidate',
+            'phone': '+91 98765 43222',
+            'member_profile': {
+              'branch_id': 20,
+              'assigned_trainer_user_id': 62,
+              'membership_status': 'active',
+            },
+          },
+          {'id': 243, 'name': 'Other Branch Member', 'branch_id': 21},
+        ];
+      default:
+        return super.fetchCollection(
+          path,
+          page: page,
+          perPage: perPage,
+          queryParameters: queryParameters,
+        );
+    }
+    return PaginatedResponse(
+      items: items,
+      currentPage: 1,
+      lastPage: 1,
+      total: items.length,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchTrainerDetailWithMeta(
+    int trainerId,
+  ) async => {
+    ..._asha,
+    'assigned_members': [_currentClient],
+    'performance_snapshot': {
+      'monthly_attendance_count': 7,
+      'members_with_attendance': 1,
+    },
+    'activity_timeline': [
+      {
+        'title': 'Updated coaching assignment',
+        'changed_by': 'Gym Owner',
+        'occurred_at': '2026-12-07T09:00:00Z',
+      },
+    ],
+  };
+
+  @override
+  Future<void> assignTrainerMembers(int trainerId, List<int> memberIds) async {
+    assignment = (trainerId, memberIds);
+  }
+
+  @override
+  Future<void> deactivateTrainer(int trainerId) async {
+    releasedTrainerId = trainerId;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> searchEligibleUsers({
+    required String targetType,
+    required String query,
+  }) async => [
+    if (targetType == 'trainer' && query == 'existing@example.test')
+      {'id': 63, 'name': 'Existing Coach', 'email': query},
+  ];
+
+  @override
+  Future<void> createTrainer(
+    Map<String, dynamic> payload, {
+    Uint8List? profilePhotoBytes,
+  }) async {
+    createdTrainer = payload;
+  }
+
+  @override
+  Future<void> updateTrainer(
+    int trainerId,
+    Map<String, dynamic> payload, {
+    Uint8List? profilePhotoBytes,
+  }) async {
+    updatedTrainerId = trainerId;
+    updatedTrainer = payload;
+  }
+}
+
+class _MemberWorkspaceTestRepository extends _FakeAdminRepository {
+  Map<String, dynamic>? query;
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path == '/gym/members') query = queryParameters;
+    final List<Map<String, dynamic>> items = switch (path) {
+      '/gym/members' => [
+        {
+          'id': 71,
+          'name': 'Member Priya',
+          'email': 'priya@example.test',
+          'member_profile': {
+            'branch_id': 20,
+            'assigned_trainer_user_id': 8,
+            'membership_status': 'active',
+            'membership_expires_on': '2026-12-16',
+          },
+          'engagement_score': {'days_since_last_check_in': 1},
+        },
+      ],
+      '/gym/branches' => [{'id': 20, 'name': 'Downtown Branch'}],
+      '/gym/trainers' => [{'id': 8, 'name': 'Coach Sameer'}],
+      '/gym/membership-plans' => [{'id': 4, 'name': 'Strength Monthly'}],
+      _ => [],
+    };
+    return PaginatedResponse(
+      items: items,
+      currentPage: page,
+      lastPage: page,
+      total: items.length,
+    );
+  }
 }
