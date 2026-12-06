@@ -3,6 +3,12 @@ import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:gym_flutter_core/gym_flutter_core.dart'
+    show
+        AppRuntimeController,
+        AppRuntimeGate,
+        BrandedStartupLoader,
+        BrandedStartupSplash;
 import 'package:provider/provider.dart';
 
 import '../core/theme/app_theme.dart';
@@ -20,6 +26,7 @@ class GymAdminApp extends StatefulWidget {
 
 class _GymAdminAppState extends State<GymAdminApp> {
   late final SessionController _sessionController;
+  late final AppRuntimeController _runtimeController;
   late final GoRouter _router;
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
       GlobalKey<ScaffoldMessengerState>();
@@ -32,6 +39,11 @@ class _GymAdminAppState extends State<GymAdminApp> {
   void initState() {
     super.initState();
     _sessionController = SessionController()..bootstrap();
+    _runtimeController = AppRuntimeController(
+      dio: _sessionController.authenticatedClient.dio,
+      appType: 'admin',
+    );
+    unawaited(_runtimeController.initialize());
     _router = GoRouter(
       refreshListenable: _sessionController,
       initialLocation: '/login',
@@ -64,8 +76,14 @@ class _GymAdminAppState extends State<GymAdminApp> {
       routes: [
         GoRoute(
           path: '/login',
-          pageBuilder: (context, state) =>
-              _buildPage(state, const LoginScreen()),
+          pageBuilder: (context, state) => _buildPage(
+            state,
+            Consumer<SessionController>(
+              builder: (context, session, _) => session.bootstrapping
+                  ? const BrandedStartupLoader(audience: 'Admin')
+                  : const LoginScreen(),
+            ),
+          ),
         ),
         GoRoute(
           path: '/roles',
@@ -77,6 +95,7 @@ class _GymAdminAppState extends State<GymAdminApp> {
           pageBuilder: (context, state) => _buildPage(
             state,
             AdminShellScreen(
+              key: ValueKey((_sessionController.user?.id, _sessionController.user?.activeRole)),
               initialDestinationTitle: state.uri.queryParameters['section'],
             ),
           ),
@@ -132,17 +151,22 @@ class _GymAdminAppState extends State<GymAdminApp> {
   void _handleNotificationData(Map<String, dynamic> data) {
     final route = data['route']?.toString().toLowerCase() ?? '';
     final type = data['type']?.toString().toLowerCase() ?? '';
+    final combined = '$route $type';
 
-    _pendingDestination = switch ((route, type)) {
-      (final value, _) when value.contains('trial') => 'Trial Requests',
-      (final value, _) when value.contains('member') => 'Members',
-      (final value, _)
-          when value.contains('payment') || value.contains('due') =>
-        'Payments',
-      (_, final value) when value.contains('trial') => 'Trial Requests',
-      (_, final value)
-          when value.contains('payment') || value.contains('due') =>
-        'Payments',
+    _pendingDestination = switch (combined) {
+      final v when v.contains('trial') => 'Trial Requests',
+      final v when v.contains('attendance') || v.contains('checkin') =>
+        'Attendance',
+      final v when v.contains('event') => 'Events',
+      final v when v.contains('reward') || v.contains('perk') => 'Rewards',
+      final v when v.contains('payroll') || v.contains('commission') =>
+        'Salary & Commission',
+      final v when v.contains('payment') || v.contains('due') => 'Payments',
+      final v when v.contains('announcement') => 'Announcements',
+      final v when v.contains('whatsapp') || v.contains('campaign') =>
+        'Communications',
+      final v when v.contains('trainer') => 'Trainers',
+      final v when v.contains('member') => 'Members',
       _ => 'Notifications',
     };
     unawaited(_openPendingDestinationIfReady());
@@ -171,6 +195,7 @@ class _GymAdminAppState extends State<GymAdminApp> {
     _foregroundNotificationSubscription?.cancel();
     _notificationOpenSubscription?.cancel();
     _router.dispose();
+    _runtimeController.dispose();
     _sessionController.dispose();
     super.dispose();
   }
@@ -185,6 +210,14 @@ class _GymAdminAppState extends State<GymAdminApp> {
         title: 'Gym Atlas Admin',
         theme: AppTheme.build(),
         routerConfig: _router,
+        builder: (context, child) => BrandedStartupSplash(
+          audience: 'Admin',
+          child: AppRuntimeGate(
+            controller: _runtimeController,
+            audience: 'Admin',
+            child: child ?? const SizedBox.shrink(),
+          ),
+        ),
       ),
     );
   }

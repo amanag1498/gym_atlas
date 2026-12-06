@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\Audit\AuditLogService;
 use App\Services\Authorization\ScopeResolver;
 use App\Services\Gym\GymSettingService;
+use App\Services\Rewards\MemberRewardRankingService;
 use App\Services\Rewards\MemberRewardService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -23,6 +24,7 @@ class GymRewardController extends Controller
     public function __construct(
         private readonly ScopeResolver $scopeResolver,
         private readonly MemberRewardService $rewards,
+        private readonly MemberRewardRankingService $rankings,
         private readonly AuditLogService $auditLogService,
         private readonly GymSettingService $gymSettingService,
     ) {}
@@ -31,12 +33,56 @@ class GymRewardController extends Controller
     {
         $gym = $this->scopeResolver->resolveGym($request, true);
         $this->assertOwner($request, $gym->owner_user_id);
+        $today = now(config('rewards.timezone'))->toDateString();
         $monthStart = now(config('rewards.timezone'))->startOfMonth()->toDateString();
+
+        $activeMembersCount = MemberMembership::query()
+            ->where('gym_id', $gym->id)
+            ->where('status', 'active')
+            ->whereDate('start_date', '<=', $today)
+            ->whereDate('expiry_date', '>=', $today)
+            ->distinct('member_id')
+            ->count('member_id');
+
+        $activeEvents = MemberRewardEvent::query()
+            ->where('gym_id', $gym->id)
+            ->where('gym_points', '>', 0)
+            ->whereNotIn(
+                'id',
+                MemberRewardEvent::query()->select('reversal_of_event_id')->whereNotNull('reversal_of_event_id'),
+            );
+
+        $conversions = DB::table('member_gym_referral_conversions as conversions')
+            ->join('member_referral_uses as uses', 'uses.id', '=', 'conversions.referral_use_id')
+            ->join('users as inviters', 'inviters.id', '=', 'uses.referrer_id')
+            ->join('users as invitees', 'invitees.id', '=', 'uses.referee_id')
+            ->where('conversions.gym_id', $gym->id)
+            ->orderByDesc('conversions.awarded_at')
+            ->limit(20)
+            ->get([
+                'conversions.id',
+                'conversions.awarded_at',
+                'uses.referrer_id as inviter_id',
+                'inviters.name as inviter_name',
+                'uses.referee_id as invitee_id',
+                'invitees.name as invitee_name',
+            ])
+            ->map(fn ($row): array => [
+                'id' => (int) $row->id,
+                'awarded_at' => $row->awarded_at,
+                'inviter_id' => (int) $row->inviter_id,
+                'inviter_name' => $row->inviter_name,
+                'invitee_id' => (int) $row->invitee_id,
+                'invitee_name' => $row->invitee_name,
+            ])
+            ->values()
+            ->all();
 
         return $this->success([
             'enabled' => $this->rewards->enabled(),
             'gym_enabled' => $this->rewards->gymEnabled((int) $gym->id) || (! $this->rewards->enabled()
                 && (bool) ($this->gymSettingService->all($gym)['member_rewards_enabled'] ?? false)),
+            'launch_at' => config('rewards.launch_at'),
             'timezone' => config('rewards.timezone'),
             'award_limit' => 50,
             'monthly_member_limit' => 100,
@@ -46,6 +92,16 @@ class GymRewardController extends Controller
                 ->count(),
             'branches' => Branch::query()->where('gym_id', $gym->id)->orderBy('name')
                 ->get(['id', 'name', 'weekly_off', 'timings']),
+            'summary' => [
+                'active_members' => $activeMembersCount,
+                'gym_points' => (int) (clone $activeEvents)->sum('gym_points'),
+                'owner_awards' => (clone $activeEvents)->where('type', 'owner_achievement')->count(),
+                'referrals' => DB::table('member_gym_referral_conversions')->where('gym_id', $gym->id)->count(),
+            ],
+            'leaderboard' => $this->rewards->gymEnabled((int) $gym->id)
+                ? $this->rankings->gym((int) $gym->id, 0)['top_ten']
+                : [],
+            'conversions' => $conversions,
         ]);
     }
 
@@ -95,12 +151,12 @@ class GymRewardController extends Controller
         $this->assertOwner($request, $gym->owner_user_id);
         abort_unless((int) $branch->gym_id === (int) $gym->id, 404);
         $data = $request->validate([
-            'weekly_off' => ['required', 'array', 'max:7'],
+            'weekly_off' => ['present', 'array', 'max:7'],
             'weekly_off.*' => ['required', 'string', Rule::in(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'])],
         ]);
         $old = $branch->weekly_off ?: [];
         $oldTimings = $branch->timings;
-        $days = array_values(array_unique($data['weekly_off']));
+        $days = array_values(array_unique($data['weekly_off'] ?? []));
         $branch->update(['weekly_off' => $days]);
         if ($old !== $days) {
             $this->rewards->recordBranchScheduleChange($branch->fresh(), $old, $oldTimings, $request->user());
@@ -240,6 +296,52 @@ class GymRewardController extends Controller
         }));
 
         return $this->paginated($page, $page->getCollection());
+    }
+
+    public function ledger(Request $request)
+    {
+        $gym = $this->scopeResolver->resolveGym($request, true);
+        $this->assertOwner($request, $gym->owner_user_id);
+
+        $sourceType = trim((string) $request->query('source_type', ''));
+        $type = trim((string) $request->query('type', ''));
+        $search = trim((string) $request->query('search', ''));
+
+        $page = MemberRewardEvent::query()
+            ->with(['member:id,name,email', 'actor:id,name'])
+            ->where('gym_id', $gym->id)
+            ->where('gym_points', '!=', 0)
+            ->when($sourceType !== '', fn ($query) => $query->where(function ($nested) use ($sourceType): void {
+                $nested->where('source_type', $sourceType)
+                    ->orWhere('type', $sourceType);
+            }))
+            ->when($type !== '', fn ($query) => $query->where('type', $type))
+            ->when($search !== '', fn ($query) => $query->where(function ($nested) use ($search): void {
+                $like = '%'.$search.'%';
+                $nested->where('description', 'like', $like)
+                    ->orWhere('type', 'like', $like)
+                    ->orWhere('source_type', 'like', $like)
+                    ->orWhereHas('member', fn ($memberQuery) => $memberQuery
+                        ->where('name', 'like', $like)
+                        ->orWhere('email', 'like', $like));
+            }))
+            ->latest('earned_at')
+            ->latest('id')
+            ->paginate((int) $request->integer('per_page', 20));
+
+        $reversedIds = MemberRewardEvent::query()
+            ->whereIn('reversal_of_event_id', $page->getCollection()->pluck('id'))
+            ->pluck('reversal_of_event_id')
+            ->flip();
+
+        $items = $page->getCollection()->map(function (MemberRewardEvent $event) use ($reversedIds): array {
+            $data = $event->toArray();
+            $data['reversed'] = $reversedIds->has($event->id);
+
+            return $data;
+        })->values();
+
+        return $this->paginated($page, $items, 'Gym reward ledger fetched successfully.');
     }
 
     public function reverseAward(Request $request, MemberRewardEvent $event)

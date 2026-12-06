@@ -39,7 +39,14 @@ class QuickActionButton extends StatelessWidget {
           children: [
             Icon(icon, size: 18, color: AppColors.primaryBright),
             const SizedBox(width: AppSpacing.xs),
-            Text(label, style: Theme.of(context).textTheme.titleMedium),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
           ],
         ),
       ),

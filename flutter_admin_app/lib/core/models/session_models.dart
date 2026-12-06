@@ -10,6 +10,7 @@ class AppUser {
     required this.gyms,
     required this.branches,
     required this.avatar,
+    this.staffAssignments = const [],
   });
 
   final int id;
@@ -22,6 +23,7 @@ class AppUser {
   final List<Map<String, dynamic>> gyms;
   final List<Map<String, dynamic>> branches;
   final String? avatar;
+  final List<Map<String, dynamic>> staffAssignments;
 
   bool get isGymSideAdmin =>
     ['gym_owner', 'branch_manager', 'gym_staff'].contains(activeRole);
@@ -41,6 +43,25 @@ class AppUser {
       values.any(permissions.contains);
 
   factory AppUser.fromJson(Map<String, dynamic> json) {
+    final staffAssignments = (json['staff_assignments'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+    final permissionSet = <String>{
+      ...(json['permissions'] as List<dynamic>? ?? const [])
+          .map((item) => item.toString()),
+    };
+    for (final assignment in staffAssignments) {
+      if (assignment['status'] != null &&
+          assignment['status'].toString() != 'active') {
+        continue;
+      }
+      for (final custom
+          in assignment['custom_permissions'] as List<dynamic>? ?? const []) {
+        final key = custom.toString().trim();
+        if (key.isNotEmpty) permissionSet.add(key);
+      }
+    }
     return AppUser(
       id: (json['id'] as num?)?.toInt() ?? 0,
       name: json['name']?.toString() ?? 'Unknown',
@@ -50,9 +71,7 @@ class AppUser {
       roles: (json['roles'] as List<dynamic>? ?? const [])
           .map((item) => item.toString())
           .toList(),
-      permissions: (json['permissions'] as List<dynamic>? ?? const [])
-          .map((item) => item.toString())
-          .toList(),
+      permissions: permissionSet.toList(),
       gyms: (json['gyms'] as List<dynamic>? ?? const [])
           .map((item) => Map<String, dynamic>.from(item as Map))
           .toList(),
@@ -60,6 +79,7 @@ class AppUser {
           .map((item) => Map<String, dynamic>.from(item as Map))
           .toList(),
       avatar: json['avatar']?.toString(),
+      staffAssignments: staffAssignments,
     );
   }
 
@@ -75,6 +95,7 @@ class AppUser {
       'gyms': gyms,
       'branches': branches,
       'avatar': avatar,
+      'staff_assignments': staffAssignments,
     };
   }
 }

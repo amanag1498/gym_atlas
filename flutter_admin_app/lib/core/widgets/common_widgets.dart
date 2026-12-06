@@ -15,6 +15,7 @@ import 'stat_card.dart';
 
 export 'admin_list_tile.dart';
 export 'animated_page_wrapper.dart';
+export 'atlas_icon.dart';
 export 'confirmation_dialog.dart';
 export 'empty_state.dart';
 export 'error_state.dart';
@@ -32,6 +33,36 @@ export 'reveal_on_build.dart';
 export 'skeleton_loader.dart';
 export 'stat_card.dart';
 export 'status_badge.dart';
+
+/// Owns modal-scoped [ChangeNotifier]s (such as [TextEditingController]s)
+/// until the enclosing route finishes its exit animation and unmounts.
+class DisposableControllerScope extends StatefulWidget {
+  const DisposableControllerScope({
+    super.key,
+    required this.controllers,
+    required this.child,
+  });
+
+  final List<ChangeNotifier> controllers;
+  final Widget child;
+
+  @override
+  State<DisposableControllerScope> createState() =>
+      _DisposableControllerScopeState();
+}
+
+class _DisposableControllerScopeState extends State<DisposableControllerScope> {
+  @override
+  void dispose() {
+    for (final controller in widget.controllers) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
 
 class FitModalSurface extends StatelessWidget {
   const FitModalSurface({
@@ -159,17 +190,20 @@ class AppGradientScaffold extends StatelessWidget {
     required this.child,
     this.appBar,
     this.floatingActionButton,
+    this.bottomNavigationBar,
   });
 
   final Widget child;
   final PreferredSizeWidget? appBar;
   final Widget? floatingActionButton;
+  final Widget? bottomNavigationBar;
 
   @override
   Widget build(BuildContext context) {
     return AnimatedPageWrapper(
       appBar: appBar,
       floatingActionButton: floatingActionButton,
+      bottomNavigationBar: bottomNavigationBar,
       child: child,
     );
   }

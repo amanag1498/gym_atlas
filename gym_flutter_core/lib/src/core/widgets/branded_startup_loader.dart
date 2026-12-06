@@ -102,9 +102,12 @@ class _BrandedStartupLoaderState extends State<BrandedStartupLoader>
   @override
   Widget build(BuildContext context) {
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    final productName = widget.audience.toLowerCase() == 'trainer'
-        ? 'Gym Atlas Coach'
-        : 'Gym Atlas';
+    final normalizedAudience = widget.audience.toLowerCase();
+    final productName = switch (normalizedAudience) {
+      'trainer' => 'Gym Atlas Coach',
+      'admin' => 'Gym Atlas Admin',
+      _ => 'Gym Atlas',
+    };
 
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),
@@ -234,14 +237,20 @@ class _LoaderContent extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(
-          audience.toLowerCase() == 'trainer'
-              ? 'COACH'
-              : 'DISCIPLINE IN MOTION',
+          switch (audience.toLowerCase()) {
+            'trainer' => 'COACH',
+            'admin' => 'ADMIN',
+            _ => 'DISCIPLINE IN MOTION',
+          },
           textAlign: TextAlign.center,
           style: theme.textTheme.labelSmall?.copyWith(
             color: const Color(0xFF9EADFF),
             fontWeight: FontWeight.w800,
-            letterSpacing: audience.toLowerCase() == 'trainer' ? 3.2 : 2.2,
+            letterSpacing:
+                audience.toLowerCase() == 'trainer' ||
+                    audience.toLowerCase() == 'admin'
+                ? 3.2
+                : 2.2,
           ),
         ),
         const SizedBox(height: 28),

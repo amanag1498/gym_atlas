@@ -69,6 +69,8 @@ class GymResource extends JsonResource
             'pricing_visible' => $this->pricing_visible,
             'trial_available' => $this->trial_available,
             'contact_visible' => $this->contact_visible,
+            'women_friendly' => (bool) $this->women_friendly,
+            'women_only' => (bool) $this->women_only,
             'gym_onboarding_completed' => (bool) $this->gym_onboarding_completed,
             'facilities' => FacilityResource::collection($this->whenLoaded('facilities')),
             'city_record' => CityResource::make($this->whenLoaded('cityRecord')),

@@ -164,6 +164,28 @@ class _AdminNotificationPreferencesSheetState
                                     onChanged: (value) {
                                       setState(() {
                                         itemEntry.value['is_enabled'] = value;
+                                        final channels = Map<String, dynamic>.from(
+                                          itemEntry.value['channels'] as Map? ??
+                                              const {},
+                                        );
+                                        channels['in_app'] = value;
+                                        if (!value) {
+                                          channels['whatsapp'] = false;
+                                        }
+                                        itemEntry.value['channels'] = channels;
+                                      });
+                                    },
+                                    onWhatsAppChanged: (value) {
+                                      setState(() {
+                                        final channels = Map<String, dynamic>.from(
+                                          itemEntry.value['channels'] as Map? ??
+                                              const {},
+                                        );
+                                        channels['whatsapp'] = value;
+                                        if (value) {
+                                          itemEntry.value['is_enabled'] = true;
+                                        }
+                                        itemEntry.value['channels'] = channels;
                                       });
                                     },
                                   ),
@@ -207,15 +229,24 @@ class _AdminNotificationPreferencesSheetState
 }
 
 class _PreferenceTile extends StatelessWidget {
-  const _PreferenceTile({required this.item, required this.onChanged});
+  const _PreferenceTile({
+    required this.item,
+    required this.onChanged,
+    this.onWhatsAppChanged,
+  });
 
   final Map<String, dynamic> item;
   final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onWhatsAppChanged;
 
   @override
   Widget build(BuildContext context) {
     final isCritical = item['is_critical'] == true;
     final isPlaceholder = item['is_placeholder'] == true;
+    final channels = item['channels'] as Map?;
+    final whatsappEnabled = channels == null
+        ? item['is_enabled'] == true
+        : channels['whatsapp'] != false;
 
     return _SurfaceCard(
       child: Row(
@@ -253,6 +284,14 @@ class _PreferenceTile extends StatelessWidget {
                   item['description']?.toString() ?? '',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
+                if (onWhatsAppChanged != null && item['is_enabled'] == true) ...[
+                  const SizedBox(height: 8),
+                  FilterChip(
+                    selected: whatsappEnabled,
+                    onSelected: onWhatsAppChanged,
+                    label: const Text('WhatsApp channel'),
+                  ),
+                ],
               ],
             ),
           ),

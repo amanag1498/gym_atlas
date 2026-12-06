@@ -180,7 +180,7 @@ class SkeletonDashboardGrid extends StatelessWidget {
         crossAxisCount: 2,
         crossAxisSpacing: AppSpacing.md,
         mainAxisSpacing: AppSpacing.md,
-        childAspectRatio: 1.18,
+        mainAxisExtent: 184,
       ),
       itemCount: count,
       itemBuilder: (context, index) => PremiumCard(

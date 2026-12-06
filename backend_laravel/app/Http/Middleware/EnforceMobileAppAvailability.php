@@ -38,7 +38,7 @@ class EnforceMobileAppAvailability
         $platform = strtolower(trim((string) $request->header('X-Client-Platform', '')));
         $currentBuild = (int) $request->header('X-App-Version-Code', 0);
 
-        if (! in_array($appType, ['member', 'trainer'], true)) {
+        if (! in_array($appType, ['member', 'trainer', 'admin'], true)) {
             return ApiResponse::error(
                 'A current Atlas app is required to continue.',
                 426,

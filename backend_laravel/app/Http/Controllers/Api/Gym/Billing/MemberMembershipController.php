@@ -23,6 +23,7 @@ use App\Services\Audit\AuditLogService;
 use App\Services\Audit\AuditTimelineService;
 use App\Services\Authorization\ScopeResolver;
 use App\Services\Billing\BillingAccessService;
+use App\Services\Billing\CommissionService;
 use App\Services\Billing\CustomFeeAuditService;
 use App\Services\Billing\MemberMembershipLifecycleService;
 use App\Services\Billing\MembershipEnrollmentService;
@@ -45,16 +46,20 @@ class MemberMembershipController extends Controller
         private readonly AuditTimelineService $auditTimelineService,
         private readonly ScopeResolver $scopeResolver,
         private readonly ReminderService $reminderService,
+        private readonly CommissionService $commissionService,
     ) {}
 
     public function index(Request $request)
     {
         $this->authorize('viewAny', MemberMembership::class);
 
+        $gymId = $this->resolvedGymId($request);
+        $branchId = $this->resolvedBranchId($request);
+
         $query = MemberMembership::query()
             ->with(['member', 'membershipPlan'])
-            ->when($request->filled('gym_id'), fn ($builder) => $builder->where('gym_id', $request->integer('gym_id')))
-            ->when($request->filled('branch_id'), fn ($builder) => $builder->where('branch_id', $request->integer('branch_id')))
+            ->when($gymId, fn ($builder) => $builder->where('gym_id', $gymId))
+            ->when($branchId, fn ($builder) => $builder->where('branch_id', $branchId))
             ->when($request->filled('member_id'), fn ($builder) => $builder->where('member_id', $request->integer('member_id')))
             ->when($request->filled('plan_id'), fn ($builder) => $builder->where('membership_plan_id', $request->integer('plan_id')))
             ->when($request->filled('payment_status'), fn ($builder) => $builder->where('payment_status', $request->string('payment_status')))
@@ -114,10 +119,16 @@ class MemberMembershipController extends Controller
         $this->authorize('viewAny', MemberMembership::class);
 
         $query = $this->customFeeMembershipQuery($request)
-            ->with(['member.memberProfile.branch', 'membershipPlan', 'branch', 'latestCustomFeeAuditLog.changer']);
+            ->with([
+                'member.memberProfile.branch',
+                'membershipPlan',
+                'branch',
+                'latestCustomFeeAuditLog.changer:id,name',
+            ]);
 
-        if ($request->filled('branch_id')) {
-            $query->where('branch_id', $request->integer('branch_id'));
+        $branchId = $this->resolvedBranchId($request);
+        if ($branchId) {
+            $query->where('branch_id', $branchId);
         }
 
         if ($request->filled('plan_id')) {
@@ -154,15 +165,16 @@ class MemberMembershipController extends Controller
         $query = CustomFeeAuditLog::query()
             ->with(['member.memberProfile.branch', 'membership.membershipPlan', 'changer']);
 
-        if ($request->filled('gym_id')) {
-            $gym = $this->billingAccessService->assertGymAccess($request->user(), $request->integer('gym_id'));
+        $gymId = $this->resolvedGymId($request);
+        if ($gymId) {
+            $gym = $this->billingAccessService->assertGymAccess($request->user(), $gymId);
             $query->where('gym_id', $gym->id);
         } else {
             $query->whereIn('gym_id', $this->scopeResolver->gymsQuery($request->user())->pluck('gyms.id'));
         }
 
-        if ($request->filled('branch_id')) {
-            $branchId = $request->integer('branch_id');
+        $branchId = $this->resolvedBranchId($request);
+        if ($branchId) {
             $allowedBranchIds = $this->scopeResolver->branchesQuery($request->user())->pluck('branches.id')->all();
 
             if (! in_array($branchId, $allowedBranchIds, true) && $request->user()->active_role !== RoleName::PlatformAdmin->value) {
@@ -241,10 +253,22 @@ class MemberMembershipController extends Controller
             ->latest('occurred_at')
             ->take(12)
             ->get();
-        $membership = $memberMembership->load(['member', 'membershipPlan', 'payments.receipt', 'customFeeAuditLogs.changer']);
+        $membership = $memberMembership->load([
+            'member',
+            'membershipPlan',
+            'branch',
+            'approver',
+            'payments.receipt',
+            'payments.collector',
+            'customFeeAuditLogs.changer',
+            'commissionAllocations' => fn ($query) => $query
+                ->where('status', 'active')
+                ->with('recipient:id,name,email,phone,avatar'),
+        ]);
 
         return $this->success([
             'member_membership' => MemberMembershipResource::make($membership),
+            'commission_allocations' => $membership->commissionAllocations->map(fn ($allocation): array => $allocation->toArray())->values()->all(),
             'activity_logs' => ActivityLogResource::collection($activityLogs),
             'activity_timeline' => $this->auditTimelineService->forActivityLogs($activityLogs),
             'custom_fee_timeline' => $this->auditTimelineService->forCustomFeeAudits($membership->customFeeAuditLogs),
@@ -295,19 +319,53 @@ class MemberMembershipController extends Controller
     public function renew(RenewMembershipRequest $request, MemberMembership $memberMembership)
     {
         $this->authorize('update', $memberMembership);
+        $pricingKeys = ['custom_fee_enabled', 'custom_fee_amount', 'discount_type', 'discount_amount', 'pt_custom_fee', 'custom_fee_reason'];
+        if ($request->hasAny($pricingKeys)) {
+            $this->authorize('updateCustomFee', $memberMembership);
+        }
+        $pricingInput = $request->safe()->only($pricingKeys);
         $gym = $this->billingAccessService->assertGymAccess($request->user(), $memberMembership->gym_id);
         $branch = $this->billingAccessService->assertBranchAccess($request->user(), $memberMembership->gym_id, $memberMembership->branch_id);
 
-        $result = DB::transaction(function () use ($request, $memberMembership) {
+        $result = DB::transaction(function () use ($request, $memberMembership, $pricingInput) {
             $result = $this->membershipLifecycleService->renew($memberMembership, $request->user(), [
                 'start_date' => $request->validated('start_date'),
                 'due_date' => $request->validated('due_date'),
                 'status' => $request->validated('status', MembershipStatus::Active->value),
                 'amount_paid' => $request->validated('amount_paid', 0),
+                'initial_payment_mode' => $request->validated('initial_payment_mode'),
+                'paid_at' => $request->validated('paid_at'),
+                'external_reference' => $request->validated('external_reference'),
+                'payment_notes' => $request->validated('payment_notes'),
+                'allow_overpayment' => $request->boolean('allow_overpayment'),
+                ...$pricingInput,
             ]);
 
             $renewed = $result['membership'];
             $initialPayment = $result['initial_payment'];
+
+            if ($renewed->custom_fee_enabled || (float) $renewed->pt_custom_fee > 0 || (float) $renewed->discount_amount > 0) {
+                $auditFields = [
+                    'custom_fee_enabled',
+                    'custom_fee_amount',
+                    'discount_type',
+                    'discount_amount',
+                    'custom_joining_fee',
+                    'joining_fee_waived',
+                    'partial_month_fee',
+                    'pt_custom_fee',
+                    'final_payable_amount',
+                    'due_amount',
+                    'due_date',
+                ];
+                $this->customFeeAuditService->log(
+                    $renewed,
+                    $request->user(),
+                    $memberMembership->only($auditFields),
+                    $renewed->only($auditFields),
+                    $renewed->custom_fee_reason ?? 'Renewal pricing applied.',
+                );
+            }
 
             $this->auditLogService->log(
                 event: 'membership.renewed',
@@ -340,7 +398,15 @@ class MemberMembershipController extends Controller
         });
 
         return $this->success(
-            MemberMembershipResource::make($result->load(['member', 'membershipPlan'])),
+            MemberMembershipResource::make($result->load([
+                'member',
+                'membershipPlan',
+                'branch',
+                'approver',
+                'commissionAllocations' => fn ($query) => $query
+                    ->where('status', 'active')
+                    ->with('recipient:id,name,email,phone,avatar'),
+            ])),
             'Membership renewed successfully.',
             201
         );
@@ -429,68 +495,84 @@ class MemberMembershipController extends Controller
             ]);
         }
 
-        ['membership' => $membership, 'initial_payment' => $initialPayment] = $this->membershipEnrollmentService->enroll(
-            $plan,
-            $request->user(),
-            [
-                ...$validated,
-                'status' => $validated['status'] ?? MembershipStatus::Active->value,
-            ],
-        );
-
-        $this->membershipLifecycleService->syncMemberProfileFromMembership($membership->fresh(['member.memberProfile']));
-
-        if ($membership->custom_fee_enabled) {
-            $newValues = $membership->only([
-                'custom_fee_enabled',
-                'custom_fee_amount',
-                'discount_type',
-                'discount_amount',
-                'custom_joining_fee',
-                'joining_fee_waived',
-                'partial_month_fee',
-                'pt_custom_fee',
-                'final_payable_amount',
-                'due_amount',
-                'due_date',
-            ]);
-
-            $this->customFeeAuditService->log(
-                $membership,
+        $membership = DB::transaction(function () use ($request, $validated, $plan, $gym, $branch): MemberMembership {
+            ['membership' => $membership, 'initial_payment' => $initialPayment] = $this->membershipEnrollmentService->enroll(
+                $plan,
                 $request->user(),
-                [],
-                $newValues,
-                $membership->custom_fee_reason ?? 'Initial custom fee applied.'
+                [
+                    ...$validated,
+                    'status' => $validated['status'] ?? MembershipStatus::Active->value,
+                ],
             );
-        }
 
-        $this->auditLogService->log(
-            event: 'membership.created',
-            action: 'create',
-            request: $request,
-            subject: $membership,
-            gym: $gym,
-            branch: $branch,
-            newValues: $membership->toArray(),
-        );
+            $this->commissionService->configure($membership, $validated['commissions'] ?? []);
 
-        if ($initialPayment) {
+            $this->membershipLifecycleService->syncMemberProfileFromMembership($membership->fresh(['member.memberProfile']));
+
+            if ($membership->custom_fee_enabled) {
+                $newValues = $membership->only([
+                    'custom_fee_enabled',
+                    'custom_fee_amount',
+                    'discount_type',
+                    'discount_amount',
+                    'custom_joining_fee',
+                    'joining_fee_waived',
+                    'partial_month_fee',
+                    'pt_custom_fee',
+                    'final_payable_amount',
+                    'due_amount',
+                    'due_date',
+                ]);
+
+                $this->customFeeAuditService->log(
+                    $membership,
+                    $request->user(),
+                    [],
+                    $newValues,
+                    $membership->custom_fee_reason ?? 'Initial custom fee applied.'
+                );
+            }
+
             $this->auditLogService->log(
-                event: 'payment.recorded',
+                event: 'membership.created',
                 action: 'create',
                 request: $request,
-                subject: $initialPayment,
+                subject: $membership,
                 gym: $gym,
                 branch: $branch,
-                newValues: $initialPayment->toArray(),
-                context: ['source' => 'membership_assignment'],
+                newValues: $membership->toArray(),
             );
-        }
 
-        $this->reminderService->syncMembershipReminders($membership->fresh());
+            if ($initialPayment) {
+                $this->auditLogService->log(
+                    event: 'payment.recorded',
+                    action: 'create',
+                    request: $request,
+                    subject: $initialPayment,
+                    gym: $gym,
+                    branch: $branch,
+                    newValues: $initialPayment->toArray(),
+                    context: ['source' => 'membership_assignment'],
+                );
+            }
+
+            $this->reminderService->syncMembershipReminders($membership->fresh());
+
+            return $membership;
+        });
 
         return $this->success(
-            MemberMembershipResource::make($membership->load(['member', 'membershipPlan', 'payments.receipt', 'customFeeAuditLogs.changer'])),
+            MemberMembershipResource::make($membership->load([
+                'member',
+                'membershipPlan',
+                'branch',
+                'approver',
+                'payments.receipt',
+                'customFeeAuditLogs.changer',
+                'commissionAllocations' => fn ($query) => $query
+                    ->where('status', 'active')
+                    ->with('recipient:id,name,email,phone,avatar'),
+            ])),
             'Member membership created successfully.',
             201
         );
@@ -579,12 +661,14 @@ class MemberMembershipController extends Controller
             $query->whereIn('branch_id', $this->scopeResolver->branchesQuery($request->user())->pluck('branches.id'));
         }
 
-        if ($request->filled('gym_id')) {
-            $query->where('gym_id', $request->integer('gym_id'));
+        $gymId = $this->resolvedGymId($request);
+        if ($gymId) {
+            $query->where('gym_id', $gymId);
         }
 
-        if ($request->filled('branch_id')) {
-            $query->where('branch_id', $request->integer('branch_id'));
+        $branchId = $this->resolvedBranchId($request);
+        if ($branchId) {
+            $query->where('branch_id', $branchId);
         }
 
         return $query;
@@ -607,11 +691,29 @@ class MemberMembershipController extends Controller
             $query->whereIn('branch_id', $this->scopeResolver->branchesQuery($request->user())->pluck('branches.id'));
         }
 
-        if ($request->filled('gym_id')) {
-            $query->where('gym_id', $request->integer('gym_id'));
+        $gymId = $this->resolvedGymId($request);
+        if ($gymId) {
+            $query->where('gym_id', $gymId);
         }
 
         return $query;
+    }
+
+    private function resolvedGymId(Request $request): ?int
+    {
+        $gymId = (int) ($request->integer('gym_id') ?: $request->header('X-Gym-Id'));
+        if ($gymId > 0) {
+            return $gymId;
+        }
+
+        return $this->scopeResolver->resolveGym($request, false)?->id;
+    }
+
+    private function resolvedBranchId(Request $request): ?int
+    {
+        $branchId = (int) ($request->integer('branch_id') ?: $request->header('X-Branch-Id'));
+
+        return $branchId > 0 ? $branchId : null;
     }
 
     private function updateLifecycle(

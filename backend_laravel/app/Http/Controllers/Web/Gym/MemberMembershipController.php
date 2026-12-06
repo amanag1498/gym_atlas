@@ -392,9 +392,16 @@ class MemberMembershipController extends Controller
     public function renew(RenewMembershipRequest $request, MemberMembership $membership): RedirectResponse
     {
         $gym = $this->resolveMembershipManageScope($request, $membership);
-        $oldValues = $membership->toArray();
+        $canEditCustomFee = $this->gymWebPanelService->canPermission(
+            $request,
+            PermissionName::EditCustomFee->value,
+            $gym,
+            $membership->branch_id,
+        );
+        $pricingKeys = ['custom_fee_enabled', 'custom_fee_amount', 'discount_type', 'discount_amount', 'pt_custom_fee', 'custom_fee_reason'];
+        $pricingInput = $canEditCustomFee ? $request->safe()->only($pricingKeys) : [];
 
-        $renewed = DB::transaction(function () use ($request, $membership) {
+        $renewed = DB::transaction(function () use ($request, $membership, $pricingInput) {
             $result = $this->membershipLifecycleService->renew($membership, $request->user(), [
                 'start_date' => $request->validated('start_date'),
                 'due_date' => $request->validated('due_date'),
@@ -405,10 +412,34 @@ class MemberMembershipController extends Controller
                 'external_reference' => $request->validated('external_reference'),
                 'payment_notes' => $request->validated('payment_notes'),
                 'allow_overpayment' => $request->boolean('allow_overpayment'),
+                ...$pricingInput,
             ]);
 
             $renewed = $result['membership'];
             $initialPayment = $result['initial_payment'];
+
+            if ($renewed->custom_fee_enabled || (float) $renewed->pt_custom_fee > 0 || (float) $renewed->discount_amount > 0) {
+                $auditFields = [
+                    'custom_fee_enabled',
+                    'custom_fee_amount',
+                    'discount_type',
+                    'discount_amount',
+                    'custom_joining_fee',
+                    'joining_fee_waived',
+                    'partial_month_fee',
+                    'pt_custom_fee',
+                    'final_payable_amount',
+                    'due_amount',
+                    'due_date',
+                ];
+                $this->customFeeAuditService->log(
+                    $renewed,
+                    $request->user(),
+                    $membership->only($auditFields),
+                    $renewed->only($auditFields),
+                    $renewed->custom_fee_reason ?? 'Renewal pricing applied.',
+                );
+            }
 
             $this->auditLogService->log(
                 event: 'web.gym.membership.renewed',
@@ -440,7 +471,9 @@ class MemberMembershipController extends Controller
             return $renewed;
         });
 
-        return back()->with('status', 'Membership renewed successfully.');
+        return redirect()
+            ->route('web.gym.memberships.show', ['membership' => $renewed->id] + $request->only(['gym', 'branch']))
+            ->with('status', 'Membership renewed successfully.');
     }
 
     public function freeze(UpdateMembershipLifecycleRequest $request, MemberMembership $membership): RedirectResponse

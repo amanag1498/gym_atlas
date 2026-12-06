@@ -17,6 +17,11 @@ class CustomFeeAuditLogResource extends JsonResource
             'old_values' => $this->old_values,
             'new_values' => $this->new_values,
             'changed_by' => $this->changed_by,
+            'changed_by_name' => $this->whenLoaded('changer', fn () => $this->changer?->name),
+            'changer' => $this->whenLoaded('changer', fn () => $this->changer ? [
+                'id' => $this->changer->id,
+                'name' => $this->changer->name,
+            ] : null),
             'changed_by_user' => UserResource::make($this->whenLoaded('changer')),
             'reason' => $this->reason,
             'changed_at' => $this->changed_at?->toIso8601String(),

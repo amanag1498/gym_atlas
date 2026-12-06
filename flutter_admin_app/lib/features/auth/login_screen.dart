@@ -78,10 +78,12 @@ class _LoginScreenState extends State<LoginScreen>
                     ),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 430),
-                      child: SizedBox(
-                        height: math.max(
-                          constraints.maxHeight - 48,
-                          compact ? 560 : 620,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: math.max(
+                            constraints.maxHeight - 48,
+                            compact ? 520 : 580,
+                          ),
                         ),
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -122,7 +124,12 @@ class _LoginScreenState extends State<LoginScreen>
                                       maxWidth: 280,
                                     ),
                                     child: Text(
-                                      'Sign in with the Google account your gym uses.',
+                                      Theme.of(context).platform ==
+                                                  TargetPlatform.iOS ||
+                                              Theme.of(context).platform ==
+                                                  TargetPlatform.macOS
+                                          ? 'Sign in with the Google or Apple account your gym uses.'
+                                          : 'Sign in with the Google account your gym uses.',
                                       textAlign: TextAlign.center,
                                       style: theme.textTheme.bodyLarge
                                           ?.copyWith(

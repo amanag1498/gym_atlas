@@ -141,6 +141,8 @@
                                     $cadenceLabel = $plan
                                         ? (($plan->billing_type === 'free' ? 'Free' : strtoupper((string) $plan->billing_type)).' • '.str($plan->billing_period)->replace('_', ' ')->title().' x '.(int) $plan->billing_interval_count)
                                         : 'No cadence';
+                                    $isExpiredCycle = $membership->status === 'expired'
+                                        || ($membership->status === 'active' && $membership->expiry_date && $membership->expiry_date->isPast());
                                 @endphp
                                 <tr>
                                     <td>
@@ -218,16 +220,17 @@
                                                 <x-action-button as="a" variant="secondary" href="{{ route('web.gym.payments.create', array_merge(request()->only(['gym', 'branch']), ['member_membership_id' => $membership->id])) }}">Collect</x-action-button>
                                             @endif
                                             @if ($canManageMemberships)
+                                                @if ($isExpiredCycle || $membership->status === 'cancelled')
+                                                    <x-action-button as="a" href="{{ route('web.gym.memberships.show', ['membership' => $membership->id, ...request()->only(['gym', 'branch']), 'flow' => 'lifecycle', 'action' => 'renew']).'#renew-membership' }}">Renew</x-action-button>
+                                                @endif
                                                 @if ($membership->status === 'frozen')
                                                     <x-action-button as="a" href="{{ route('web.gym.memberships.show', ['membership' => $membership->id, ...request()->only(['gym', 'branch']), 'flow' => 'lifecycle', 'action' => 'reactivate']).'#reactivate-membership' }}">Resume</x-action-button>
-                                                @elseif ($membership->status !== 'cancelled')
+                                                @elseif ($membership->status === 'active' && ! $isExpiredCycle)
                                                     <x-action-button as="a" variant="secondary" href="{{ route('web.gym.memberships.show', ['membership' => $membership->id, ...request()->only(['gym', 'branch']), 'flow' => 'lifecycle', 'action' => 'freeze']).'#pause-membership' }}">Pause</x-action-button>
                                                 @endif
                                                 @if ($membership->status !== 'cancelled')
                                                     <x-action-button as="a" variant="secondary" href="{{ route('web.gym.memberships.show', ['membership' => $membership->id, ...request()->only(['gym', 'branch']), 'flow' => 'lifecycle', 'action' => 'extend']).'#extend-membership' }}">Extend</x-action-button>
                                                     <x-action-button as="a" variant="danger" href="{{ route('web.gym.memberships.show', ['membership' => $membership->id, ...request()->only(['gym', 'branch']), 'flow' => 'lifecycle', 'action' => 'cancel']).'#cancel-membership' }}">Cancel</x-action-button>
-                                                @else
-                                                    <x-action-button as="a" href="{{ route('web.gym.memberships.show', ['membership' => $membership->id, ...request()->only(['gym', 'branch']), 'flow' => 'lifecycle', 'action' => 'renew']).'#renew-membership' }}">Renew</x-action-button>
                                                 @endif
                                             @endif
                                         </div>

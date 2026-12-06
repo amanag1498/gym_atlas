@@ -35,8 +35,14 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Gym Atlas Admin uses the camera to scan member attendance QR codes and to take gym photos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Gym Atlas Admin uses your photo library when you choose a gym logo, cover, gallery or profile photo.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

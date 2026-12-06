@@ -42,5 +42,9 @@ render_feature_graphic 'Gym Atlas' 'Train with clarity. Track every step.' \
 render_feature_graphic 'Gym Atlas Coach' 'Plan training. Guide progress.' \
     "$store_root/trainer/feature-graphic-1024x500.png" \
     "$store_root/trainer/feature-graphic-source.png"
+mkdir -p "$store_root/admin"
+render_feature_graphic 'Gym Atlas Admin' 'Run your gym. Track revenue & members.' \
+    "$store_root/admin/feature-graphic-1024x500.png" \
+    "$store_root/admin/feature-graphic-source.png"
 
 echo 'Store icon and feature graphics generated from the current Gym Atlas mark.'

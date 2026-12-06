@@ -2,6 +2,7 @@
 
 namespace App\Services\Billing;
 
+use App\Enums\DiscountType;
 use App\Enums\MembershipStatus;
 use App\Enums\NotificationType;
 use App\Enums\ReminderType;
@@ -40,6 +41,29 @@ class MemberMembershipLifecycleService
             ? Carbon::parse((string) $input['expiry_date'])
             : $startDate->copy()->addDays($plan->duration_days);
 
+        $customFeeEnabled = array_key_exists('custom_fee_enabled', $input)
+            ? (bool) $input['custom_fee_enabled']
+            : (bool) $membership->custom_fee_enabled;
+        $customFeeAmount = ! $customFeeEnabled
+            ? 0
+            : (array_key_exists('custom_fee_amount', $input) && $input['custom_fee_amount'] !== null
+                ? (float) $input['custom_fee_amount']
+                : ($membership->custom_fee_enabled ? (float) $membership->custom_fee_amount : (float) $plan->plan_price));
+        $discountType = array_key_exists('discount_type', $input)
+            ? ($input['discount_type'] ?: DiscountType::None->value)
+            : ($membership->discount_type ?? DiscountType::None->value);
+        $discountAmount = $discountType === DiscountType::None->value
+            ? 0
+            : (array_key_exists('discount_amount', $input)
+                ? (float) ($input['discount_amount'] ?? 0)
+                : (float) $membership->discount_amount);
+        $ptCustomFee = array_key_exists('pt_custom_fee', $input)
+            ? (float) ($input['pt_custom_fee'] ?? 0)
+            : (float) $membership->pt_custom_fee;
+        $customFeeReason = array_key_exists('custom_fee_reason', $input)
+            ? ($input['custom_fee_reason'] ?: ($customFeeEnabled ? ($membership->custom_fee_reason ?? 'Carried forward on renewal.') : null))
+            : $membership->custom_fee_reason;
+
         $result = $this->membershipEnrollmentService->enroll($plan, $actor, [
             'gym_id' => $membership->gym_id,
             'branch_id' => $membership->branch_id,
@@ -50,12 +74,19 @@ class MemberMembershipLifecycleService
             'due_date' => $input['due_date'] ?? $expiryDate->toDateString(),
             'status' => $input['status'] ?? MembershipStatus::Active->value,
             'amount_paid' => $input['amount_paid'] ?? 0,
+            'initial_payment_mode' => $input['initial_payment_mode'] ?? null,
+            'paid_at' => $input['paid_at'] ?? null,
+            'external_reference' => $input['external_reference'] ?? null,
+            'payment_notes' => $input['payment_notes'] ?? null,
+            'allow_overpayment' => $input['allow_overpayment'] ?? false,
             'custom_joining_fee' => 0,
             'joining_fee_waived' => true,
-            'pt_custom_fee' => $input['pt_custom_fee'] ?? $membership->pt_custom_fee,
-            'custom_fee_enabled' => (bool) $membership->custom_fee_enabled,
-            'custom_fee_amount' => $membership->custom_fee_amount,
-            'custom_fee_reason' => $membership->custom_fee_reason,
+            'pt_custom_fee' => $ptCustomFee,
+            'custom_fee_enabled' => $customFeeEnabled,
+            'custom_fee_amount' => $customFeeAmount,
+            'discount_type' => $discountType,
+            'discount_amount' => $discountAmount,
+            'custom_fee_reason' => $customFeeReason,
         ]);
 
         $this->commissionService->copyRecurring($membership, $result['membership']);

@@ -8,10 +8,13 @@ use App\Http\Requests\Gym\Admin\AssignTrainerMembersRequest;
 use App\Http\Requests\Gym\Admin\StoreTrainerRequest;
 use App\Http\Requests\Gym\Admin\UpdateTrainerRequest;
 use App\Http\Resources\User\UserResource;
+use App\Models\ActivityLog;
+use App\Models\AttendanceLog;
 use App\Models\Gym;
 use App\Models\TrainerProfile;
 use App\Models\User;
 use App\Services\Audit\AuditLogService;
+use App\Services\Audit\AuditTimelineService;
 use App\Services\Authorization\ScopeResolver;
 use App\Services\Gym\TrainerManagementService;
 use App\Services\Members\TrainerEmailInvitationService;
@@ -19,6 +22,7 @@ use App\Services\Users\ManagedUserService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 class TrainerController extends Controller
 {
@@ -26,6 +30,7 @@ class TrainerController extends Controller
         private readonly ScopeResolver $scopeResolver,
         private readonly ManagedUserService $managedUserService,
         private readonly AuditLogService $auditLogService,
+        private readonly AuditTimelineService $auditTimelineService,
         private readonly TrainerManagementService $trainerManagementService,
         private readonly TrainerEmailInvitationService $trainerEmailInvitationService,
     ) {}
@@ -41,7 +46,15 @@ class TrainerController extends Controller
         );
 
         $query = User::query()
-            ->with(['gyms', 'branches', 'roles', 'permissions', 'managedTrainerProfile.gym', 'managedTrainerProfile.branch', 'assignedMembers'])
+            ->with([
+                'gyms',
+                'branches',
+                'roles',
+                'permissions',
+                'managedTrainerProfile.gym',
+                'managedTrainerProfile.branch',
+                'assignedMembers' => fn ($builder) => $builder->where('gym_id', $gym->id)->with('user'),
+            ])
             ->withCount([
                 'assignedMembers as assigned_members_count' => fn (Builder $builder) => $builder->where('gym_id', $gym->id),
             ])
@@ -92,6 +105,27 @@ class TrainerController extends Controller
         return $this->paginated($paginator, UserResource::collection($paginator->getCollection()));
     }
 
+    public function eligibleUsers(Request $request)
+    {
+        $gym = $this->resolveGym($request);
+        $validated = $request->validate([
+            'q' => ['required', 'string', 'min:2', 'max:100'],
+        ]);
+        $email = strtolower(trim($validated['q']));
+        if (! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return $this->success([], 'Eligible trainer users fetched successfully.');
+        }
+
+        $users = $this->trainerManagementService->existingUsersQuery($gym)
+            ->whereRaw('LOWER(email) = ?', [$email])
+            ->limit(20)
+            ->get()
+            ->map(fn (User $user): array => $this->existingUserSearchItem($user))
+            ->values();
+
+        return $this->success($users, 'Eligible trainer users fetched successfully.');
+    }
+
     public function store(StoreTrainerRequest $request)
     {
         $gym = $this->resolveGym($request);
@@ -113,10 +147,81 @@ class TrainerController extends Controller
     public function show(Request $request, User $trainer)
     {
         $gym = $this->resolveGym($request);
-        $this->assertTrainerAccessible($request, $gym, $trainer);
+        $profile = $this->assertTrainerAccessible($request, $gym, $trainer);
 
-        return $this->success(
-            UserResource::make($trainer->load(['gyms', 'branches', 'roles', 'permissions', 'managedTrainerProfile.gym', 'managedTrainerProfile.branch', 'assignedMembers']))
+        $trainer->load([
+            'gyms',
+            'branches',
+            'roles',
+            'permissions',
+            'managedTrainerProfile.gym',
+            'managedTrainerProfile.branch',
+            'assignedMembers' => fn ($builder) => $builder
+                ->where('gym_id', $gym->id)
+                ->when($profile->branch_id, fn (Builder $branchQuery) => $branchQuery->where('branch_id', $profile->branch_id))
+                ->with('user'),
+        ]);
+
+        $assignedMemberIds = $trainer->assignedMembers
+            ->pluck('user_id')
+            ->filter()
+            ->values();
+
+        $assignedMembersPayload = $trainer->assignedMembers->map(fn ($mp): array => [
+            'id' => $mp->user_id,
+            'name' => $mp->user?->name,
+            'email' => $mp->user?->email,
+            'membership_status' => $mp->membership_status,
+            'branch_id' => $mp->branch_id,
+        ])->values()->all();
+
+        $monthlyAttendanceCount = AttendanceLog::query()
+            ->where('gym_id', $gym->id)
+            ->whereIn('member_id', $assignedMemberIds)
+            ->whereBetween('checked_in_at', [now()->startOfMonth(), now()->endOfMonth()])
+            ->count();
+
+        $membersWithAttendance = AttendanceLog::query()
+            ->where('gym_id', $gym->id)
+            ->whereIn('member_id', $assignedMemberIds)
+            ->whereBetween('checked_in_at', [now()->startOfMonth(), now()->endOfMonth()])
+            ->distinct('member_id')
+            ->count('member_id');
+
+        $activityLogsQuery = ActivityLog::query()
+            ->with('actor')
+            ->where('gym_id', $gym->id)
+            ->where(function (Builder $builder) use ($trainer): void {
+                $builder->where('actor_user_id', $trainer->id)
+                    ->orWhere(function (Builder $nested) use ($trainer): void {
+                        $nested->where('subject_type', $trainer->getMorphClass())
+                            ->where('subject_id', $trainer->id);
+                    });
+            });
+
+        $recentActivityCount = (clone $activityLogsQuery)
+            ->where('occurred_at', '>=', now()->subDays(30))
+            ->count();
+
+        $activityTimeline = $this->auditTimelineService->forActivityLogs(
+            (clone $activityLogsQuery)
+                ->latest('occurred_at')
+                ->take(12)
+                ->get()
+        );
+
+        return $this->successWithMeta(
+            UserResource::make($trainer),
+            [
+                'assigned_members_count' => count($assignedMembersPayload),
+                'assigned_members' => $assignedMembersPayload,
+                'performance_snapshot' => [
+                    'monthly_attendance_count' => $monthlyAttendanceCount,
+                    'members_with_attendance' => $membersWithAttendance,
+                    'recent_activity_count' => $recentActivityCount,
+                ],
+                'activity_timeline' => $activityTimeline,
+            ],
         );
     }
 
@@ -142,7 +247,11 @@ class TrainerController extends Controller
         );
 
         return $this->success(
-            UserResource::make($user->load(['managedTrainerProfile.gym', 'managedTrainerProfile.branch', 'assignedMembers'])),
+            UserResource::make($user->load([
+                'managedTrainerProfile.gym',
+                'managedTrainerProfile.branch',
+                'assignedMembers' => fn ($builder) => $builder->where('gym_id', $gym->id)->with('user'),
+            ])),
             'Trainer updated successfully.'
         );
     }
@@ -227,7 +336,10 @@ class TrainerController extends Controller
             }
         });
 
-        $trainer->load(['managedTrainerProfile.branch', 'assignedMembers']);
+        $trainer->load([
+            'managedTrainerProfile.branch',
+            'assignedMembers' => fn ($builder) => $builder->where('gym_id', $gym->id)->with('user'),
+        ]);
 
         return $this->success(
             UserResource::make($trainer),
@@ -311,6 +423,7 @@ class TrainerController extends Controller
         if ($existingUser) {
             $payload['name'] = $existingUser->name;
             $payload['email'] = $existingUser->email;
+            $payload['avatar'] = $existingUser->avatar;
             if ($this->trainerManagementService->hasPhoneColumn()) {
                 $payload['phone'] = $existingUser->phone;
             }
@@ -324,6 +437,21 @@ class TrainerController extends Controller
             }
         }
 
+        if (! $existingUser && $request->hasFile('profile_photo')) {
+            $storedPath = $request->file('profile_photo')->store('trainer-profile-photos', 'public');
+            $photoUrl = $request->getSchemeAndHttpHost().Storage::url($storedPath);
+            $payload['avatar'] = $photoUrl;
+            $payload['profile_photo_url'] = $photoUrl;
+        } elseif ($existingUser) {
+            $payload['profile_photo_url'] = $existingUser->avatar;
+        } else {
+            $payload['profile_photo_url'] = $request->validated(
+                'profile_photo_url',
+                $profile?->profile_photo_url ?? $request->validated('avatar', $trainer?->avatar)
+            );
+        }
+        unset($payload['profile_photo']);
+
         $specializations = $request->validated('specializations', $profile?->specializations ?? []);
         $payload['gender'] = $existingUser
             ? $existingUser->gender
@@ -334,7 +462,6 @@ class TrainerController extends Controller
         $payload['specializations'] = $specializations;
         $payload['specialization'] = $specializations[0] ?? $request->validated('specialization', $profile?->specialization);
         $payload['branch_id'] = $request->validated('branch_id', $profile?->branch_id);
-        $payload['profile_photo_url'] = $request->validated('profile_photo_url', $profile?->profile_photo_url ?? $request->validated('avatar', $trainer?->avatar));
         $payload['bio'] = $request->validated('bio', $profile?->bio);
         $payload['experience_years'] = $request->validated('experience_years', $profile?->experience_years ?? 0);
         $payload['certifications'] = $request->validated('certifications', $profile?->certifications ?? []);
@@ -343,5 +470,28 @@ class TrainerController extends Controller
         $payload['is_active'] = $request->validated('is_active', $profile?->is_active ?? true);
 
         return $payload;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function existingUserSearchItem(User $user): array
+    {
+        $role = $user->hasRole(RoleName::Member->value) ? 'Existing member' : 'Trainer user';
+        $description = $user->email;
+
+        if ($this->trainerManagementService->hasPhoneColumn() && filled($user->phone)) {
+            $description .= ' • '.$user->phone;
+        }
+
+        return [
+            'id' => $user->id,
+            'label' => $user->name,
+            'description' => $description.' • '.$role,
+            'avatar' => $user->avatar,
+            'name' => $user->name,
+            'email' => $user->email,
+            'phone' => $this->trainerManagementService->hasPhoneColumn() ? $user->phone : null,
+        ];
     }
 }

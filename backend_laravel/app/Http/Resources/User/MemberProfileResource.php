@@ -35,6 +35,10 @@ class MemberProfileResource extends JsonResource
             'membership_expires_on' => $this->membership_expires_on?->toDateString(),
             'is_active' => $this->is_active,
             'engagement_score' => $this->getAttribute('engagement_score'),
+            'current_membership_id' => $this->when(
+                $this->resource->getAttribute('current_membership_id') !== null,
+                fn () => $this->resource->getAttribute('current_membership_id'),
+            ),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
         ];

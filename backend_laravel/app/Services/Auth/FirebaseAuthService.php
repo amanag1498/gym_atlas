@@ -40,7 +40,7 @@ class FirebaseAuthService
 
         return [
             'token' => $user->createToken($deviceName, $abilities)->plainTextToken,
-            'user' => $user->fresh(['roles', 'permissions']),
+            'user' => $user->fresh(['roles', 'permissions', 'gyms.branches', 'branches', 'staffAssignments.gym', 'staffAssignments.branch']),
         ];
     }
 

@@ -31,7 +31,7 @@ class DietPlanController extends Controller
 
     public function index(Request $request)
     {
-        $gymId = $request->integer('gym_id') ?: $request->header('X-Gym-Id');
+        $gymId = $request->integer('gym_id') ?: ($request->header('X-Gym-Id') ?: $this->scopeResolver->resolveGym($request, true)->id);
         $this->assertScope($request, (int) $gymId, $request->integer('branch_id') ?: $request->header('X-Branch-Id'));
         $branchId = $request->integer('branch_id') ?: $request->header('X-Branch-Id');
         $paginator = DietPlan::query()
@@ -43,6 +43,7 @@ class DietPlanController extends Controller
             })
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->when($request->filled('member_id'), fn ($q) => $q->where('member_id', $request->integer('member_id')))
+            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')->trim()->toString()))
             ->latest()
             ->paginate($request->integer('per_page', 15));
 

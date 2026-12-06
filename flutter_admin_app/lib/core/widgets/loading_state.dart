@@ -17,23 +17,30 @@ class LoadingSkeleton extends StatelessWidget {
   Widget build(BuildContext context) {
     return SkeletonPulse(
       child: child ??
-          ListView(
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            children: [
-              const SkeletonDashboardGrid(),
-              const SizedBox(height: AppSpacing.lg),
-              const SkeletonReportsTable(rows: 4, columns: 5),
-              const SizedBox(height: AppSpacing.lg),
-              const SkeletonNotificationsList(items: 4),
-              if (label != null) ...[
-                const SizedBox(height: AppSpacing.lg),
-                Text(
-                  label!,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final bounded = constraints.hasBoundedHeight;
+              return ListView(
+                shrinkWrap: !bounded,
+                physics: bounded ? null : const NeverScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                children: [
+                  const SkeletonDashboardGrid(),
+                  const SizedBox(height: AppSpacing.lg),
+                  const SkeletonReportsTable(rows: 4, columns: 5),
+                  const SizedBox(height: AppSpacing.lg),
+                  const SkeletonNotificationsList(items: 4),
+                  if (label != null) ...[
+                    const SizedBox(height: AppSpacing.lg),
+                    Text(
+                      label!,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
     );
   }

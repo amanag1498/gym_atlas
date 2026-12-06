@@ -20,7 +20,20 @@ class ReportController extends Controller
 
     public function index(Request $request)
     {
-        return $this->respond($request, 'overview');
+        $type = match ($request->string('report')->trim()->toString()) {
+            'revenue' => 'revenue',
+            'dues' => 'dues',
+            'memberships' => 'memberships',
+            'attendance' => 'attendance',
+            'trainers' => 'trainers',
+            'custom_fee', 'custom-fees' => 'custom-fees',
+            'lead_conversion', 'leads' => 'leads',
+            'inactive_members', 'inactive-members' => 'inactive-members',
+            'branch_comparison', 'branch-comparison' => 'branch-comparison',
+            default => 'overview',
+        };
+
+        return $this->respond($request, $type);
     }
 
     public function revenue(Request $request)
@@ -58,19 +71,31 @@ class ReportController extends Controller
         return $this->respond($request, 'leads');
     }
 
+    public function inactiveMembers(Request $request)
+    {
+        return $this->respond($request, 'inactive-members');
+    }
+
+    public function branchComparison(Request $request)
+    {
+        return $this->respond($request, 'branch-comparison');
+    }
+
     public function export(Request $request, string $type)
     {
         $gym = $this->scopeResolver->resolveGym($request, true);
         $branch = $this->scopeResolver->resolveBranch($request, false);
-        $branchIds = $this->scopeResolver->branchesQuery($request->user())
+        $user = $request->user();
+        $user->loadMissing(['gyms', 'branches']);
+        $branchIds = $this->scopeResolver->branchesQuery($user)
             ->where('gym_id', $gym->id)
             ->pluck('branches.id')
             ->map(fn (mixed $id): int => (int) $id)
             ->all();
         $branchScopeId = $branch?->id ?? (count($branchIds) === 1 ? $branchIds[0] : null);
-        abort_unless($this->scopedPermissionResolver->hasPermission($request->user(), PermissionName::GymDashboardView->value, $gym->id, $branchScopeId), 403, 'You do not have permission to export reports.');
-        if ($request->user()->hasRole(RoleName::GymStaff->value)) {
-            abort_unless($this->scopedPermissionResolver->hasCustomPermission($request->user(), 'view_reports', $gym->id, $branchScopeId), 403);
+        abort_unless($this->scopedPermissionResolver->hasPermission($user, PermissionName::GymDashboardView->value, $gym->id, $branchScopeId), 403, 'You do not have permission to export reports.');
+        if ($user->active_role === RoleName::GymStaff->value) {
+            abort_unless($this->scopedPermissionResolver->hasCustomPermission($user, 'view_reports', $gym->id, $branchScopeId), 403);
         }
         $filters = $this->reportService->parseFilters($request, $gym, $branch ? [(int) $branch->id] : $branchIds);
         $dataset = $this->reportService->buildExport($type, $gym, $filters);
@@ -89,7 +114,9 @@ class ReportController extends Controller
     {
         $gym = $this->scopeResolver->resolveGym($request, true);
         $branch = $this->scopeResolver->resolveBranch($request, false);
-        $branchIds = $this->scopeResolver->branchesQuery($request->user())
+        $user = $request->user();
+        $user->loadMissing(['gyms', 'branches']);
+        $branchIds = $this->scopeResolver->branchesQuery($user)
             ->where('gym_id', $gym->id)
             ->pluck('branches.id')
             ->map(fn (mixed $id): int => (int) $id)
@@ -98,7 +125,7 @@ class ReportController extends Controller
 
         abort_unless(
             $this->scopedPermissionResolver->hasPermission(
-                $request->user(),
+                $user,
                 PermissionName::GymDashboardView->value,
                 $gym->id,
                 $branchScopeId
@@ -107,9 +134,9 @@ class ReportController extends Controller
             'You do not have permission to view reports.'
         );
 
-        if ($request->user()->hasRole(RoleName::GymStaff->value)) {
+        if ($user->active_role === RoleName::GymStaff->value) {
             abort_unless(
-                $this->scopedPermissionResolver->hasCustomPermission($request->user(), 'view_reports', $gym->id, $branchScopeId),
+                $this->scopedPermissionResolver->hasCustomPermission($user, 'view_reports', $gym->id, $branchScopeId),
                 403,
                 'You do not have permission to view reports.'
             );
@@ -124,10 +151,15 @@ class ReportController extends Controller
             'report_description' => $dataset['description'],
             'summary_cards' => $dataset['summary_cards'],
             'chart_cards' => $dataset['chart_cards'] ?? [],
+            'charts' => $dataset['charts'] ?? [],
+            'chart_series' => $dataset['chart_series'] ?? [],
+            'chart_title' => $dataset['chart_title'] ?? null,
+            'chart_unit' => $dataset['chart_unit'] ?? null,
             'columns' => $dataset['columns'],
             'rows' => $this->reportService->normalizeRows($dataset['rows']),
             'empty_state' => $dataset['empty_state'],
             'report_options' => $this->reportService->reportOptions(),
+            'filter_options' => $this->reportService->filterOptions($gym, $branchIds),
             'filters' => [
                 'start_date' => $filters['start_date']->toDateString(),
                 'end_date' => $filters['end_date']->toDateString(),

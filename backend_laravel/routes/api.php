@@ -11,16 +11,19 @@ use App\Http\Controllers\Api\Gym\Admin\BranchController as GymBranchController;
 use App\Http\Controllers\Api\Gym\Admin\DashboardController as GymDashboardController;
 use App\Http\Controllers\Api\Gym\Admin\DietPlanController as GymDietPlanController;
 use App\Http\Controllers\Api\Gym\Admin\EventController as GymEventController;
+use App\Http\Controllers\Api\Gym\Admin\GymCatalogController;
 use App\Http\Controllers\Api\Gym\Admin\GymProfileController;
 use App\Http\Controllers\Api\Gym\Admin\GymRewardController;
 use App\Http\Controllers\Api\Gym\Admin\GymRewardPerkController;
 use App\Http\Controllers\Api\Gym\Admin\MemberController as GymMemberController;
 use App\Http\Controllers\Api\Gym\Admin\ReportController as GymReportController;
+use App\Http\Controllers\Api\Gym\Admin\SelfEnrollmentController as GymSelfEnrollmentApiController;
 use App\Http\Controllers\Api\Gym\Admin\SettingController as GymSettingController;
 use App\Http\Controllers\Api\Gym\Admin\SmartAttendanceHubController as GymSmartAttendanceHubController;
 use App\Http\Controllers\Api\Gym\Admin\StaffController as GymStaffController;
 use App\Http\Controllers\Api\Gym\Admin\TrainerController as GymTrainerController;
 use App\Http\Controllers\Api\Gym\Admin\TrialRequestController as GymTrialRequestController;
+use App\Http\Controllers\Api\Gym\Billing\CompensationController;
 use App\Http\Controllers\Api\Gym\Billing\CustomFeeAuditLogController;
 use App\Http\Controllers\Api\Gym\Billing\MemberMembershipController;
 use App\Http\Controllers\Api\Gym\Billing\MembershipPlanController;
@@ -460,6 +463,10 @@ Route::prefix('gym')
         Route::put('diet-plans/{dietPlan}', [GymDietPlanController::class, 'update'])->middleware('permission:diet_plan.manage');
         Route::delete('diet-plans/{dietPlan}', [GymDietPlanController::class, 'destroy'])->middleware('permission:diet_plan.manage');
         Route::get('context', GymContextController::class);
+        Route::get('facilities', [GymCatalogController::class, 'facilities'])
+            ->middleware('permission:gym.view|branch.view');
+        Route::get('cities', [GymCatalogController::class, 'cities'])
+            ->middleware('permission:gym.view|branch.view');
         Route::get('profile', [GymProfileController::class, 'show'])
             ->middleware('permission:gym.view');
         Route::put('profile', [GymProfileController::class, 'update'])
@@ -484,6 +491,15 @@ Route::prefix('gym')
         Route::post('rewards/perks', [GymRewardPerkController::class, 'store']);
         Route::post('rewards/perks/{perk}/disable', [GymRewardPerkController::class, 'disable']);
         Route::post('rewards/perk-claims/{claim}/fulfill', [GymRewardPerkController::class, 'fulfill']);
+        Route::get('rewards/ledger', [GymRewardController::class, 'ledger']);
+        Route::get('self-enrollment', [GymSelfEnrollmentApiController::class, 'index'])
+            ->middleware('permission:member.manage');
+        Route::post('self-enrollment/{link}/toggle', [GymSelfEnrollmentApiController::class, 'toggle'])
+            ->middleware('permission:member.manage');
+        Route::post('self-enrollment/{link}/rotate', [GymSelfEnrollmentApiController::class, 'rotate'])
+            ->middleware('permission:member.manage');
+        Route::get('self-enrollment/{link}/qr.svg', [GymSelfEnrollmentApiController::class, 'qr'])
+            ->middleware('permission:member.manage');
         Route::get('audit-logs', [GymAuditLogController::class, 'index']);
         Route::get('audit-logs/export', [GymAuditLogController::class, 'export']);
         Route::get('branches', [GymBranchController::class, 'index'])
@@ -498,6 +514,8 @@ Route::prefix('gym')
             ->middleware('permission:branch.manage');
         Route::post('branches/{branch}/toggle-status', [GymBranchController::class, 'toggleStatus'])
             ->middleware('permission:branch.manage');
+        Route::get('staff/eligible-users', [GymStaffController::class, 'eligibleUsers'])
+            ->middleware('permission:staff.manage');
         Route::get('staff', [GymStaffController::class, 'index'])
             ->middleware('permission:staff.manage');
         Route::post('staff', [GymStaffController::class, 'store'])
@@ -512,6 +530,8 @@ Route::prefix('gym')
             ->middleware('permission:staff.manage');
         Route::delete('staff/{staff}', [GymStaffController::class, 'destroy'])
             ->middleware('permission:staff.manage');
+        Route::get('trainers/eligible-users', [GymTrainerController::class, 'eligibleUsers'])
+            ->middleware('permission:trainer.manage');
         Route::get('trainers', [GymTrainerController::class, 'index'])
             ->middleware('permission:trainer.view');
         Route::post('trainers', [GymTrainerController::class, 'store'])
@@ -528,6 +548,14 @@ Route::prefix('gym')
             ->middleware('permission:trainer.manage');
         Route::delete('trainers/{trainer}', [GymTrainerController::class, 'destroy'])
             ->middleware('permission:trainer.manage');
+        Route::get('members/eligible-users', [GymMemberController::class, 'eligibleUsers'])
+            ->middleware('permission:member.manage|membership.manage');
+        Route::get('members/export', [GymMemberController::class, 'export'])
+            ->middleware('permission:member.view');
+        Route::post('members/import/preview', [GymMemberController::class, 'previewImport'])
+            ->middleware('permission:member.manage|membership.manage');
+        Route::post('members/import', [GymMemberController::class, 'import'])
+            ->middleware('permission:member.manage|membership.manage');
         Route::get('members', [GymMemberController::class, 'index'])
             ->middleware('permission:member.view');
         Route::post('members', [GymMemberController::class, 'store'])
@@ -557,6 +585,18 @@ Route::prefix('gym')
         Route::post('attendance/manual', [AttendanceController::class, 'manual'])
             ->middleware('permission:attendance.manage');
         Route::post('attendance/biometric-scan', [AttendanceController::class, 'biometricScan'])
+            ->middleware('permission:attendance.manage');
+        Route::get('attendance/corrections', [AttendanceController::class, 'corrections'])
+            ->middleware('permission:attendance.view|attendance.manage');
+        Route::post('attendance/corrections', [AttendanceController::class, 'storeCorrection'])
+            ->middleware('permission:attendance.manage');
+        Route::post('attendance/corrections/{correction}/approve', [AttendanceController::class, 'approveCorrection'])
+            ->middleware('permission:attendance.manage');
+        Route::post('attendance/corrections/{correction}/reject', [AttendanceController::class, 'rejectCorrection'])
+            ->middleware('permission:attendance.manage');
+        Route::post('attendance/{attendanceLog}/checkout', [AttendanceController::class, 'checkout'])
+            ->middleware('permission:attendance.manage');
+        Route::post('biometric-events/{event}/resolve', [GymBiometricDeviceController::class, 'resolveEvent'])
             ->middleware('permission:attendance.manage');
         Route::get('biometric-devices', [GymBiometricDeviceController::class, 'index'])
             ->middleware('permission:attendance.manage');
@@ -610,6 +650,8 @@ Route::prefix('gym')
             ->middleware('permission:membership.manage');
         Route::get('member-memberships/{memberMembership}', [MemberMembershipController::class, 'show'])
             ->middleware('permission:membership.view|membership.manage|payment.view|payment.manage');
+        Route::put('member-memberships/{memberMembership}/commissions', [CompensationController::class, 'updateMembership'])
+            ->middleware('permission:payment.manage|membership.manage');
         Route::post('member-memberships/{memberMembership}/custom-fee', [MemberMembershipController::class, 'updateCustomFee']);
         Route::post('member-memberships/{memberMembership}/renew', [MemberMembershipController::class, 'renew'])
             ->middleware('permission:membership.manage');
@@ -621,6 +663,18 @@ Route::prefix('gym')
             ->middleware('permission:membership.manage');
         Route::post('member-memberships/{memberMembership}/cancel', [MemberMembershipController::class, 'cancel'])
             ->middleware('permission:membership.manage');
+        Route::get('compensation', [CompensationController::class, 'index'])
+            ->middleware('permission:payment.view|payment.manage');
+        Route::get('compensation/recipients', [CompensationController::class, 'recipients'])
+            ->middleware('permission:payment.view|payment.manage|membership.view|membership.manage');
+        Route::post('compensation/profiles', [CompensationController::class, 'storeProfile'])
+            ->middleware('permission:payment.manage');
+        Route::post('compensation/generate', [CompensationController::class, 'generate'])
+            ->middleware('permission:payment.manage');
+        Route::get('compensation/statements/{statement}', [CompensationController::class, 'showStatement'])
+            ->middleware('permission:payment.view|payment.manage');
+        Route::post('compensation/statements/{statement}/pay', [CompensationController::class, 'pay'])
+            ->middleware('permission:payment.manage');
         Route::get('memberships', [MemberMembershipController::class, 'index'])
             ->middleware('permission:membership.view|membership.manage|payment.view|payment.manage');
         Route::get('members/{member}/custom-fee', [MemberMembershipController::class, 'customFeeForMember'])
@@ -646,6 +700,8 @@ Route::prefix('gym')
             ->middleware('permission:payment.view|payment.manage');
         Route::get('payments/reports', [PaymentController::class, 'reports'])
             ->middleware('permission:payment.view|payment.manage');
+        Route::get('payments/ledger-entries/export', [PaymentController::class, 'exportLedgerEntries'])
+            ->middleware('permission:payment.view|payment.manage');
         Route::get('payments/ledger-entries', [PaymentController::class, 'ledgerEntries'])
             ->middleware('permission:payment.view|payment.manage');
         Route::post('payments/ledger-entries', [PaymentController::class, 'storeLedgerEntry'])
@@ -660,6 +716,8 @@ Route::prefix('gym')
         Route::get('reports/trainers', [GymReportController::class, 'trainers']);
         Route::get('reports/custom-fees', [GymReportController::class, 'customFees']);
         Route::get('reports/leads', [GymReportController::class, 'leads']);
+        Route::get('reports/inactive-members', [GymReportController::class, 'inactiveMembers']);
+        Route::get('reports/branch-comparison', [GymReportController::class, 'branchComparison']);
         Route::get('reports/export/{type}', [GymReportController::class, 'export']);
         Route::get('payments/{payment}', [PaymentController::class, 'show'])
             ->middleware('permission:payment.view|payment.manage');
@@ -687,6 +745,8 @@ Route::prefix('gym')
             ->middleware('permission:announcement.view|announcement.manage|notification.manage');
         Route::get('events', [GymEventController::class, 'index'])->middleware('permission:event.view');
         Route::post('events', [GymEventController::class, 'store'])->middleware('permission:event.manage');
+        Route::get('events/{event}/qr.svg', [GymEventController::class, 'qr'])->middleware('permission:event.view|event.manage');
+        Route::get('events/{event}', [GymEventController::class, 'show'])->middleware('permission:event.view|event_booking.view');
         Route::put('events/{event}', [GymEventController::class, 'update'])->middleware('permission:event.manage');
         Route::post('events/{event}/cancel', [GymEventController::class, 'cancel'])->middleware('permission:event.manage');
         Route::get('events/{event}/bookings', [GymEventController::class, 'roster'])->middleware('permission:event_booking.view');

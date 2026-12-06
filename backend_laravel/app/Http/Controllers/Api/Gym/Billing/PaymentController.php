@@ -14,6 +14,8 @@ use App\Http\Requests\Web\Gym\ReverseGymLedgerEntryRequest;
 use App\Http\Requests\Web\Gym\StoreGymLedgerEntryRequest;
 use App\Http\Resources\Billing\MemberMembershipResource;
 use App\Http\Resources\Billing\PaymentResource;
+use App\Models\Branch;
+use App\Models\Gym;
 use App\Models\GymLedgerEntry;
 use App\Models\MemberMembership;
 use App\Models\MemberProfile;
@@ -27,8 +29,11 @@ use App\Services\Billing\PaymentInvoicePdfService;
 use App\Services\Billing\PaymentService;
 use App\Services\Gym\GymLedgerService;
 use App\Services\Members\GymMemberAccessService;
+use App\Services\Web\CsvStreamService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class PaymentController extends Controller
 {
@@ -41,11 +46,12 @@ class PaymentController extends Controller
         private readonly GymMemberAccessService $gymMemberAccessService,
         private readonly GymLedgerService $gymLedgerService,
         private readonly PaymentInvoicePdfService $paymentInvoicePdfService,
+        private readonly CsvStreamService $csvStreamService,
     ) {}
 
     public function index(Request $request)
     {
-        $this->assertBillingViewAccess($request, $request->integer('gym_id'), $request->integer('branch_id'));
+        $this->assertBillingViewAccess($request, $this->resolvedGymId($request), $this->resolvedBranchId($request));
         $payments = $this->basePaymentsQuery($request)
             ->latest('paid_at')
             ->paginate((int) $request->integer('per_page', 15));
@@ -55,7 +61,7 @@ class PaymentController extends Controller
 
     public function dues(Request $request)
     {
-        $this->assertBillingViewAccess($request, $request->integer('gym_id'), $request->integer('branch_id'));
+        $this->assertBillingViewAccess($request, $this->resolvedGymId($request), $this->resolvedBranchId($request));
         $query = $this->baseMembershipsQuery($request)
             ->whereIn('payment_status', [
                 PaymentStatus::Unpaid->value,
@@ -66,6 +72,12 @@ class PaymentController extends Controller
 
         if ($request->boolean('overdue_only')) {
             $query->where('payment_status', PaymentStatus::Overdue->value);
+        } elseif ($request->boolean('exclude_overdue')) {
+            $query->where('payment_status', '!=', PaymentStatus::Overdue->value)
+                ->where(function (Builder $builder): void {
+                    $builder->whereNull('due_date')
+                        ->orWhereDate('due_date', '>=', today()->toDateString());
+                });
         }
 
         $memberships = $query->paginate((int) $request->integer('per_page', 15));
@@ -75,13 +87,15 @@ class PaymentController extends Controller
 
     public function memberPayments(User $member, Request $request)
     {
+        $gymId = $this->resolvedGymId($request);
+        $branchId = $this->resolvedBranchId($request);
         $profileQuery = MemberProfile::query()
             ->where('user_id', $member->id)
             ->whereIn('gym_id', $this->scopeResolver->gymsQuery($request->user())->pluck('gyms.id'))
-            ->when($request->filled('gym_id'), fn (Builder $query) => $query->where('gym_id', $request->integer('gym_id')));
+            ->when($gymId, fn (Builder $query) => $query->where('gym_id', $gymId));
         $this->gymMemberAccessService->scopeAccessibleProfiles($profileQuery);
         abort_unless($profileQuery->exists(), 404);
-        $this->assertBillingViewAccess($request, $request->integer('gym_id'), $request->integer('branch_id'));
+        $this->assertBillingViewAccess($request, $gymId, $branchId);
         $payments = $this->basePaymentsQuery($request)
             ->where('member_id', $member->id)
             ->latest('paid_at')
@@ -92,7 +106,7 @@ class PaymentController extends Controller
 
     public function reports(Request $request)
     {
-        $this->assertBillingViewAccess($request, $request->integer('gym_id'), $request->integer('branch_id'));
+        $this->assertBillingViewAccess($request, $this->resolvedGymId($request), $this->resolvedBranchId($request));
         $paymentsQuery = $this->basePaymentsQuery($request);
         $duesQuery = $this->baseMembershipsQuery($request);
 
@@ -171,15 +185,72 @@ class PaymentController extends Controller
 
     public function ledgerEntries(Request $request)
     {
-        $gym = $this->scopeResolver->resolveGym($request, true);
-        $branch = $this->scopeResolver->resolveBranch($request, false);
-        $this->assertBillingViewAccess($request, $gym->id, $branch?->id);
-        $query = GymLedgerEntry::query()->with(['branch', 'createdBy'])->where('gym_id', $gym->id)
-            ->when($branch, fn (Builder $builder) => $builder->where('branch_id', $branch->id))
-            ->latest('occurred_at');
-        $entries = $query->paginate((int) $request->integer('per_page', 20));
+        [$gym, $branch] = $this->resolveLedgerScope($request);
+        $query = $this->filteredLedgerQuery($request, $gym, $branch);
 
-        return $this->paginated($entries, $entries->getCollection()->map(fn (GymLedgerEntry $entry): array => $entry->toArray()), 'Finance ledger fetched successfully.');
+        $postedQuery = (clone $query)->where('status', 'posted');
+        $inflow = round((float) (clone $postedQuery)->where('direction', 'inflow')->sum('amount'), 2);
+        $outflow = round((float) (clone $postedQuery)->where('direction', 'outflow')->sum('amount'), 2);
+        $summary = [
+            'inflow' => $inflow,
+            'outflow' => $outflow,
+            'net' => round($inflow - $outflow, 2),
+            'closing_balance' => round($inflow - $outflow, 2),
+            'manual_entries' => (clone $query)->where('source_type', 'manual')->count(),
+            'reversed_entries' => (clone $query)->where('status', 'reversed')->count(),
+        ];
+
+        $entries = (clone $query)
+            ->orderByDesc('occurred_at')
+            ->orderByDesc('id')
+            ->paginate((int) $request->integer('per_page', 20));
+
+        $this->attachLedgerRunningBalances($entries, $query);
+
+        return $this->successWithMeta(
+            $entries->getCollection()->map(function (GymLedgerEntry $entry): array {
+                $data = $entry->toArray();
+                $data['amount'] = (float) $entry->amount;
+
+                return $data;
+            })->values()->all(),
+            [
+                'pagination' => [
+                    'current_page' => $entries->currentPage(),
+                    'from' => $entries->firstItem(),
+                    'last_page' => $entries->lastPage(),
+                    'path' => $entries->path(),
+                    'per_page' => $entries->perPage(),
+                    'to' => $entries->lastItem(),
+                    'total' => $entries->total(),
+                ],
+                'summary' => $summary,
+            ],
+            'Finance ledger fetched successfully.',
+        );
+    }
+
+    public function exportLedgerEntries(Request $request): StreamedResponse
+    {
+        [$gym, $branch] = $this->resolveLedgerScope($request);
+        $query = $this->filteredLedgerQuery($request, $gym, $branch);
+
+        return $this->csvStreamService->download(
+            'gym-ledger-'.$gym->id.'-'.now()->format('Ymd-His').'.csv',
+            ['Date', 'Type', 'Direction', 'Category', 'Title', 'Amount', 'Status', 'Branch', 'Reference', 'Recorded By'],
+            $query->orderByDesc('occurred_at')->orderByDesc('id')->get()->map(fn (GymLedgerEntry $entry): array => [
+                optional($entry->occurred_at)->format('Y-m-d H:i:s') ?? '',
+                (string) $entry->entry_type,
+                (string) $entry->direction,
+                (string) $entry->category,
+                (string) $entry->title,
+                number_format((float) $entry->amount, 2, '.', ''),
+                (string) $entry->status,
+                (string) ($entry->branch?->name ?? 'Gym-wide'),
+                (string) ($entry->reference ?? ''),
+                (string) ($entry->creator?->name ?? 'System'),
+            ]),
+        );
     }
 
     public function storeLedgerEntry(StoreGymLedgerEntryRequest $request)
@@ -192,6 +263,7 @@ class PaymentController extends Controller
             abort_unless($this->scopeResolver->canAccessBranch($request->user(), $branchId), 403);
         }
         $entry = $this->gymLedgerService->createManualEntry($gym, $request->user(), [...$request->validated(), 'branch_id' => $branchId]);
+        $entry->load(['branch:id,name', 'creator:id,name,email']);
         $this->auditLogService->log('gym.ledger.entry.created', 'create', $request, $entry, $gym, $entry->branch, newValues: $entry->toArray());
 
         return $this->success($entry, 'Ledger entry recorded successfully.', 201);
@@ -229,6 +301,14 @@ class PaymentController extends Controller
     public function storeForMembership(StorePaymentRequest $request, MemberMembership $memberMembership)
     {
         $this->authorize('update', $memberMembership);
+        $scopedGym = $this->scopeResolver->resolveGym($request, false);
+        $scopedBranch = $this->scopeResolver->resolveBranch($request, false);
+        abort_if(
+            ($scopedGym && (int) $scopedGym->id !== (int) $memberMembership->gym_id)
+                || ($scopedBranch && (int) $scopedBranch->id !== (int) $memberMembership->branch_id),
+            403,
+            'The membership belongs to a different gym or branch.'
+        );
         $gym = $this->billingAccessService->assertGymAccess($request->user(), $memberMembership->gym_id);
         $branch = $this->billingAccessService->assertBranchAccess($request->user(), $memberMembership->gym_id, $memberMembership->branch_id);
         $this->assertCollectPaymentAccess($request, $memberMembership->gym_id, $memberMembership->branch_id);
@@ -251,6 +331,12 @@ class PaymentController extends Controller
     public function store(StoreGymPaymentRequest $request)
     {
         $memberMembership = MemberMembership::query()->findOrFail($request->validated('member_membership_id'));
+        $memberId = $request->validated('member_id');
+        if ($memberId !== null && (int) $memberId !== (int) $memberMembership->member_id) {
+            throw ValidationException::withMessages([
+                'member_membership_id' => ['Select a membership for the chosen member.'],
+            ]);
+        }
 
         return $this->storeForMembership($request, $memberMembership);
     }
@@ -322,12 +408,14 @@ class PaymentController extends Controller
             $query->whereIn('branch_id', $this->scopeResolver->branchesQuery($request->user())->pluck('branches.id'));
         }
 
-        if ($request->filled('gym_id')) {
-            $query->where('gym_id', $request->integer('gym_id'));
+        $gymId = $this->resolvedGymId($request);
+        if ($gymId) {
+            $query->where('gym_id', $gymId);
         }
 
-        if ($request->filled('branch_id')) {
-            $query->where('branch_id', $request->integer('branch_id'));
+        $branchId = $this->resolvedBranchId($request);
+        if ($branchId) {
+            $query->where('branch_id', $branchId);
         }
 
         if ($request->filled('payment_mode')) {
@@ -367,12 +455,14 @@ class PaymentController extends Controller
             $query->whereIn('branch_id', $this->scopeResolver->branchesQuery($request->user())->pluck('branches.id'));
         }
 
-        if ($request->filled('gym_id')) {
-            $query->where('gym_id', $request->integer('gym_id'));
+        $gymId = $this->resolvedGymId($request);
+        if ($gymId) {
+            $query->where('gym_id', $gymId);
         }
 
-        if ($request->filled('branch_id')) {
-            $query->where('branch_id', $request->integer('branch_id'));
+        $branchId = $this->resolvedBranchId($request);
+        if ($branchId) {
+            $query->where('branch_id', $branchId);
         }
 
         if ($request->filled('member_search')) {
@@ -390,30 +480,185 @@ class PaymentController extends Controller
         return $query;
     }
 
+    /**
+     * @return array{0: Gym, 1: Branch|null}
+     */
+    private function resolveLedgerScope(Request $request): array
+    {
+        $gym = $this->scopeResolver->resolveGym($request, true);
+        $branch = $this->scopeResolver->resolveBranch($request, false);
+
+        if ($branch && (int) $branch->gym_id !== (int) $gym->id) {
+            throw ValidationException::withMessages([
+                'branch_id' => ['The selected branch does not belong to the selected gym.'],
+            ]);
+        }
+
+        $this->assertBillingViewAccess($request, $gym->id, $branch?->id);
+
+        return [$gym, $branch];
+    }
+
+    private function filteredLedgerQuery(Request $request, Gym $gym, ?Branch $branch): Builder
+    {
+        $query = GymLedgerEntry::query()
+            ->with(['branch:id,name', 'creator:id,name,email'])
+            ->where('gym_id', $gym->id);
+
+        if ($request->filled('branch_id')) {
+            $query->where('branch_id', $request->integer('branch_id'));
+        } elseif ($branch) {
+            $query->where(function (Builder $builder) use ($branch): void {
+                $builder->where('branch_id', $branch->id)
+                    ->orWhereNull('branch_id');
+            });
+        } elseif (! in_array($request->user()?->active_role, [RoleName::GymOwner->value, RoleName::PlatformAdmin->value], true)) {
+            $accessibleBranchIds = $this->scopeResolver
+                ->branchesQuery($request->user())
+                ->where('gym_id', $gym->id)
+                ->pluck('branches.id');
+
+            $query->where(function (Builder $builder) use ($accessibleBranchIds): void {
+                $builder->whereIn('branch_id', $accessibleBranchIds)
+                    ->orWhereNull('branch_id');
+            });
+        }
+
+        $searchInput = trim($request->string('search')->toString() ?: $request->string('ledger_search')->toString());
+        if ($searchInput !== '') {
+            $search = '%'.$searchInput.'%';
+            $query->where(function (Builder $builder) use ($search): void {
+                $builder->where('title', 'like', $search)
+                    ->orWhere('description', 'like', $search)
+                    ->orWhere('reference', 'like', $search)
+                    ->orWhere('category', 'like', $search);
+            });
+        }
+
+        $direction = trim($request->string('direction')->toString() ?: $request->string('ledger_direction')->toString());
+        if ($direction !== '') {
+            $query->where('direction', $direction);
+        }
+
+        $status = trim($request->string('status')->toString() ?: $request->string('ledger_status')->toString());
+        if ($status !== '') {
+            $query->where('status', $status);
+        }
+
+        $entryType = trim($request->string('entry_type')->toString() ?: $request->string('ledger_entry_type')->toString());
+        if ($entryType !== '') {
+            if ($entryType === 'payroll') {
+                $query->where('category', 'payroll');
+            } elseif ($entryType === 'membership_payment') {
+                $query->whereIn('entry_type', ['membership_collection', 'membership_payment']);
+            } else {
+                $query->where('entry_type', $entryType);
+            }
+        }
+
+        if ($request->filled('start_date')) {
+            $query->whereDate('occurred_at', '>=', $request->date('start_date')?->toDateString());
+        }
+
+        if ($request->filled('end_date')) {
+            $query->whereDate('occurred_at', '<=', $request->date('end_date')?->toDateString());
+        }
+
+        return $query;
+    }
+
+    private function attachLedgerRunningBalances($paginator, Builder $baseQuery): void
+    {
+        $collection = $paginator->getCollection();
+        if ($collection->isEmpty()) {
+            return;
+        }
+
+        /** @var GymLedgerEntry $oldest */
+        $oldest = $collection->last();
+
+        $balanceBeforePage = (float) (clone $baseQuery)
+            ->where('status', 'posted')
+            ->where(function (Builder $builder) use ($oldest): void {
+                $builder->where('occurred_at', '<', $oldest->occurred_at)
+                    ->orWhere(function (Builder $nested) use ($oldest): void {
+                        $nested->where('occurred_at', $oldest->occurred_at)
+                            ->where('id', '<', $oldest->id);
+                    });
+            })
+            ->selectRaw("COALESCE(SUM(CASE WHEN direction = 'inflow' THEN amount ELSE -amount END), 0) as balance")
+            ->value('balance');
+
+        $running = $balanceBeforePage;
+        $mapped = [];
+
+        $collection
+            ->sortBy([
+                ['occurred_at', 'asc'],
+                ['id', 'asc'],
+            ])
+            ->each(function (GymLedgerEntry $entry) use (&$running, &$mapped): void {
+                $impact = $this->gymLedgerService->signedAmount($entry);
+                $running = round($running + $impact, 2);
+                $entry->setAttribute('impact_amount', $impact);
+                $entry->setAttribute('running_balance', $running);
+                $mapped[$entry->id] = $entry;
+            });
+
+        $paginator->setCollection($collection->map(fn (GymLedgerEntry $entry) => $mapped[$entry->id] ?? $entry));
+    }
+
+    private function resolvedGymId(Request $request): ?int
+    {
+        $gymId = (int) ($request->integer('gym_id') ?: $request->header('X-Gym-Id'));
+        if ($gymId > 0) {
+            return $gymId;
+        }
+
+        return $this->scopeResolver->resolveGym($request, false)?->id;
+    }
+
+    private function resolvedBranchId(Request $request): ?int
+    {
+        $branchId = (int) ($request->integer('branch_id') ?: $request->header('X-Branch-Id'));
+
+        return $branchId > 0 ? $branchId : null;
+    }
+
     private function assertBillingViewAccess(Request $request, ?int $gymId = null, ?int $branchId = null): void
     {
-        $role = $request->user()?->active_role;
+        $user = $request->user();
+        $role = $user?->active_role;
 
         if (in_array($role, [RoleName::GymOwner->value, RoleName::PlatformAdmin->value], true)) {
             return;
         }
 
+        $user?->loadMissing(['gyms', 'branches']);
+        $gymId = $gymId ?: $this->resolvedGymId($request);
+        $branchId = $branchId ?: $this->resolvedBranchId($request);
+
         abort_unless(
-            $this->scopedPermissionResolver->hasCustomPermission($request->user(), 'view_billing', $gymId, $branchId),
+            $this->scopedPermissionResolver->hasCustomPermission($user, 'view_billing', $gymId, $branchId),
             403
         );
     }
 
     private function assertCollectPaymentAccess(Request $request, ?int $gymId = null, ?int $branchId = null): void
     {
-        $role = $request->user()?->active_role;
+        $user = $request->user();
+        $role = $user?->active_role;
 
         if (in_array($role, [RoleName::GymOwner->value, RoleName::PlatformAdmin->value], true)) {
             return;
         }
 
+        $user?->loadMissing(['gyms', 'branches']);
+        $gymId = $gymId ?: $this->resolvedGymId($request);
+        $branchId = $branchId ?: $this->resolvedBranchId($request);
+
         abort_unless(
-            $this->scopedPermissionResolver->hasCustomPermission($request->user(), 'collect_payment', $gymId, $branchId),
+            $this->scopedPermissionResolver->hasCustomPermission($user, 'collect_payment', $gymId, $branchId),
             403
         );
     }

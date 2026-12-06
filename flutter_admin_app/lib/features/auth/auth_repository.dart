@@ -14,6 +14,9 @@ class AuthRepository {
       data: {
         'id_token': idToken,
         'device_name': 'flutter_admin_app',
+        'app_type': 'admin',
+        'accepted_terms': true,
+        'enable_optional_features': true,
       },
     );
 
@@ -33,6 +36,8 @@ class AuthRepository {
         'access_code': accessCode,
         'device_name': 'flutter_admin_app_demo',
         'app_type': 'admin',
+        'accepted_terms': true,
+        'enable_optional_features': true,
       },
     );
     return AuthSession.fromJson(

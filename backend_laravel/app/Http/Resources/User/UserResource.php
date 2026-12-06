@@ -15,6 +15,31 @@ class UserResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $permissions = $this->getAllPermissions()->pluck('name')->values()->all();
+
+        if ($this->relationLoaded('staffAssignments')) {
+            foreach ($this->staffAssignments as $assignment) {
+                if (($assignment->status ?? 'active') !== 'active') {
+                    continue;
+                }
+
+                $custom = $assignment->custom_permissions;
+                if (is_string($custom)) {
+                    $custom = json_decode($custom, true);
+                }
+
+                if (is_array($custom)) {
+                    foreach ($custom as $permission) {
+                        if (is_string($permission) && $permission !== '') {
+                            $permissions[] = $permission;
+                        }
+                    }
+                }
+            }
+
+            $permissions = array_values(array_unique($permissions));
+        }
+
         return [
             'id' => $this->id,
             'name' => $this->name,
@@ -32,7 +57,7 @@ class UserResource extends JsonResource
             'trainer_onboarding_completed' => (bool) $this->trainer_onboarding_completed,
             'trainer_onboarding_step' => (int) ($this->trainer_onboarding_step ?? 1),
             'roles' => $this->getRoleNames()->values()->all(),
-            'permissions' => $this->getAllPermissions()->pluck('name')->values()->all(),
+            'permissions' => $permissions,
             'consents' => $this->whenLoaded('consentRecords', function (): array {
                 $records = $this->consentRecords
                     ->sortByDesc('id')
@@ -75,6 +100,17 @@ class UserResource extends JsonResource
             'member_profiles' => MemberProfileResource::collection($this->whenLoaded('memberProfiles')),
             'owned_gyms' => GymResource::collection($this->whenLoaded('ownedGyms')),
             'owned_gyms_count' => $this->whenCounted('ownedGyms'),
+            'assigned_members_count' => $this->when(
+                $this->relationLoaded('assignedMembers') || $this->resource->getAttribute('assigned_members_count') !== null,
+                fn () => (int) ($this->resource->getAttribute('assigned_members_count') ?? $this->assignedMembers->count()),
+            ),
+            'assigned_members' => $this->whenLoaded('assignedMembers', fn () => $this->assignedMembers->map(fn ($mp): array => [
+                'id' => $mp->user_id,
+                'name' => $mp->user?->name,
+                'email' => $mp->user?->email,
+                'membership_status' => $mp->membership_status,
+                'branch_id' => $mp->branch_id,
+            ])->values()->all()),
             'staff_assignments' => $this->whenLoaded('staffAssignments', fn () => $this->staffAssignments->map(fn ($assignment): array => [
                 'id' => $assignment->id,
                 'gym_id' => $assignment->gym_id,
@@ -94,7 +130,8 @@ class UserResource extends JsonResource
                 'occurred_at' => $log->occurred_at?->toIso8601String(),
             ])->values()->all()),
             'engagement_score' => $this->getAttribute('engagement_score'),
-            'current_membership_id' => $this->getAttribute('current_membership_id'),
+            'current_membership_id' => $this->getAttribute('current_membership_id')
+                ?? ($this->relationLoaded('memberMemberships') ? $this->memberMemberships->first()?->id : null),
             'email_verified_at' => $this->email_verified_at?->toIso8601String(),
             'last_login_at' => $this->last_login_at?->toIso8601String(),
             'created_at' => $this->created_at?->toIso8601String(),

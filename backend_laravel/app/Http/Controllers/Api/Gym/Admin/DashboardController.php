@@ -7,7 +7,9 @@ use App\Enums\PaymentStatus;
 use App\Enums\PermissionName;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Gym\GymResource;
+use App\Models\AttendanceCorrectionRequest;
 use App\Models\AttendanceLog;
+use App\Models\Branch;
 use App\Models\MemberMembership;
 use App\Models\MemberProfile;
 use App\Models\Payment;
@@ -34,7 +36,19 @@ class DashboardController extends Controller
     {
         $gym = $this->scopeResolver->resolveGym($request, true);
         $gym = $this->onboardingProgressService->syncGymProgress($gym);
-        $branchIds = $this->scopeResolver->branchesQuery($request->user())->pluck('branches.id');
+        $accessibleBranchIds = $this->scopeResolver->branchesQuery($request->user())
+            ->where('branches.gym_id', $gym->id)
+            ->pluck('branches.id')
+            ->map(fn ($id): int => (int) $id);
+        $requestedBranchId = (int) ($request->input('branch_id') ?: $request->header('X-Branch-Id') ?: 0);
+        abort_if(
+            $requestedBranchId > 0 && ! $accessibleBranchIds->contains($requestedBranchId),
+            403,
+            'You do not have access to this branch in the selected gym.'
+        );
+        $branchIds = $requestedBranchId > 0
+            ? collect([$requestedBranchId])
+            : $accessibleBranchIds;
         $branchScopeId = $branchIds->count() === 1 ? (int) $branchIds->first() : null;
         $visibility = $this->buildVisibility($request, $gym->id, $branchScopeId);
 
@@ -65,7 +79,14 @@ class DashboardController extends Controller
             ])
             ->where('gym_id', $gym->id)
             ->whereIn('branch_id', $branchIds)
-            ->having('assigned_members_count', '>', 25)
+            ->whereHas(
+                'assignedMembers',
+                fn (Builder $query): Builder => $query
+                    ->where('gym_id', $gym->id)
+                    ->whereIn('branch_id', $branchIds),
+                '>',
+                25,
+            )
             ->orderByDesc('assigned_members_count')
             ->take(5)
             ->get();
@@ -132,6 +153,33 @@ class DashboardController extends Controller
             'expired_members' => (clone $memberQuery)->where('membership_status', 'expired')->count(),
             'expiring_soon' => (clone $memberQuery)->whereBetween('membership_expires_on', [now()->toDateString(), now()->addDays(7)->toDateString()])->count(),
             'today_check_ins' => (clone $attendanceQuery)->whereDate('checked_in_at', now()->toDateString())->count(),
+            'members_in_gym_count' => (clone $attendanceQuery)
+                ->whereDate('checked_in_at', now()->toDateString())
+                ->whereNull('checked_out_at')
+                ->where(function (Builder $query): void {
+                    $query->whereNull('attendance_window_ends_at')
+                        ->orWhere('attendance_window_ends_at', '>=', now());
+                })
+                ->distinct('member_id')
+                ->count('member_id'),
+            'pending_corrections_count' => AttendanceCorrectionRequest::query()
+                ->where('gym_id', $gym->id)
+                ->whereIn('branch_id', $branchIds)
+                ->where('status', 'pending')
+                ->count(),
+            'branch_snapshots' => Branch::query()
+                ->where('gym_id', $gym->id)
+                ->whereIn('id', $accessibleBranchIds)
+                ->orderBy('name')
+                ->get(['id', 'name', 'is_active'])
+                ->map(fn (Branch $branch): array => [
+                    'id' => $branch->id,
+                    'name' => $branch->name,
+                    'is_active' => (bool) $branch->is_active,
+                    'members_count' => MemberProfile::query()->where('gym_id', $gym->id)->where('branch_id', $branch->id)->count(),
+                    'today_check_ins' => AttendanceLog::query()->where('gym_id', $gym->id)->where('branch_id', $branch->id)->whereDate('checked_in_at', now()->toDateString())->count(),
+                    'pending_dues' => (float) MemberMembership::query()->where('gym_id', $gym->id)->where('branch_id', $branch->id)->where('due_amount', '>', 0)->sum('due_amount'),
+                ])->values(),
             'pending_dues' => $pendingDuesAmount,
             'overdue_dues' => $overdueDuesAmount,
             'monthly_collection' => (float) (clone $paymentsQuery)->whereBetween('paid_at', [now()->startOfMonth(), now()->endOfMonth()])->sum('amount'),
@@ -200,7 +248,44 @@ class DashboardController extends Controller
                 'custom_fee_amount' => (float) $membership->custom_fee_amount,
             ])->values(),
             'onboarding' => $this->onboardingProgressService->gymChecklist($gym),
+            'charts' => $this->buildCharts($paymentsQuery, $attendanceQuery),
         ]);
+    }
+
+    /**
+     * Daily series for the last 30 days, oldest first, with zero-filled gaps.
+     *
+     * @return array{collections: list<array{date: string, value: float}>, attendance: list<array{date: string, value: int}>}
+     */
+    private function buildCharts(Builder $paymentsQuery, Builder $attendanceQuery): array
+    {
+        $start = now()->subDays(29)->startOfDay();
+        $end = now()->endOfDay();
+
+        $collections = (clone $paymentsQuery)
+            ->whereBetween('paid_at', [$start, $end])
+            ->get(['paid_at', 'amount'])
+            ->groupBy(fn ($payment): string => $payment->paid_at->toDateString())
+            ->map(fn ($group): float => (float) $group->sum('amount'));
+
+        $attendance = (clone $attendanceQuery)
+            ->whereBetween('checked_in_at', [$start, $end])
+            ->get(['checked_in_at'])
+            ->groupBy(fn ($log): string => $log->checked_in_at->toDateString())
+            ->map(fn ($group): int => $group->count());
+
+        $collectionSeries = [];
+        $attendanceSeries = [];
+        for ($day = $start->copy(); $day->lte($end); $day->addDay()) {
+            $key = $day->toDateString();
+            $collectionSeries[] = ['date' => $key, 'value' => round((float) ($collections[$key] ?? 0), 2)];
+            $attendanceSeries[] = ['date' => $key, 'value' => (int) ($attendance[$key] ?? 0)];
+        }
+
+        return [
+            'collections' => $collectionSeries,
+            'attendance' => $attendanceSeries,
+        ];
     }
 
     private function buildVisibility(Request $request, int $gymId, ?int $branchId): array

@@ -74,7 +74,10 @@ class _PremiumCardState extends State<PremiumCard> {
                 ],
               ),
             ),
-            child: Padding(padding: widget.padding, child: widget.child),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Padding(padding: widget.padding, child: widget.child),
+            ),
           ),
         ),
       ),

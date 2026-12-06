@@ -27,12 +27,14 @@ class MembershipPlanController extends Controller
     {
         $this->authorize('viewAny', MembershipPlan::class);
 
+        $gymId = (int) ($request->integer('gym_id') ?: $request->header('X-Gym-Id') ?: ($this->scopeResolver->resolveGym($request, false)?->id ?? 0));
+        $branchId = (int) ($request->integer('branch_id') ?: $request->header('X-Branch-Id') ?: 0);
+
         $query = MembershipPlan::query()
             ->with('branch')
             ->withCount('memberMemberships')
-            ->when($request->filled('gym_id'), fn ($builder) => $builder->where('gym_id', $request->integer('gym_id')))
-            ->when($request->filled('branch_id'), function (Builder $builder) use ($request): void {
-                $branchId = $request->integer('branch_id');
+            ->when($gymId > 0, fn ($builder) => $builder->where('gym_id', $gymId))
+            ->when($branchId > 0, function (Builder $builder) use ($branchId): void {
                 $builder->where(function (Builder $query) use ($branchId): void {
                     $query->whereNull('branch_id')->orWhere('branch_id', $branchId);
                 });

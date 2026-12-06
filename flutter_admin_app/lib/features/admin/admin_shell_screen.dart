@@ -1,9 +1,12 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:gym_flutter_core/gym_flutter_core.dart'
+    show PrivacyConsentDialog, PrivacyRequestsDialog;
+import 'package:gym_flutter_core/metric_trend_chart.dart';
 import 'package:intl/intl.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/user_facing_error.dart';
@@ -16,13 +19,22 @@ import 'admin_repository.dart';
 import 'diet_plans_workspace.dart';
 import 'communications_workspace.dart';
 import 'notification_preferences_sheet.dart';
+import 'gym_media_manager.dart';
 import 'gym_operations_workspace.dart';
 import 'gym_rewards_workspace.dart';
+import 'compensation_workspace.dart';
+import 'self_enrollment_workspace.dart';
+import 'member_import_sheet.dart';
+import 'attendance_corrections_sheet.dart';
 import 'admin_file_export.dart';
 
 Map<String, dynamic> _recordMap(Object? value) {
   return Map<String, dynamic>.from(value as Map? ?? const {});
 }
+
+int? _paymentMembershipMemberId(Map<String, dynamic> membership) =>
+    (membership['member_id'] as num?)?.toInt() ??
+    (_recordMap(membership['member'])['id'] as num?)?.toInt();
 
 bool _isPermissionError(Object? error) {
   final message = error?.toString().toLowerCase() ?? '';
@@ -36,7 +48,7 @@ bool _hasAnyAdminPermission(AppUser appUser, List<String> permissions) {
   if (appUser.activeRole == 'gym_owner') {
     return true;
   }
-  if (appUser.activeRole == 'branch_manager') {
+  if (appUser.activeRole == 'branch_manager' && appUser.permissions.isEmpty) {
     return true;
   }
 
@@ -44,9 +56,14 @@ bool _hasAnyAdminPermission(AppUser appUser, List<String> permissions) {
 }
 
 class AdminShellScreen extends StatefulWidget {
-  const AdminShellScreen({super.key, this.initialDestinationTitle});
+  const AdminShellScreen({
+    super.key,
+    this.initialDestinationTitle,
+    this.repository,
+  });
 
   final String? initialDestinationTitle;
+  final AdminRepository? repository;
 
   @override
   State<AdminShellScreen> createState() => _AdminShellScreenState();
@@ -54,36 +71,210 @@ class AdminShellScreen extends StatefulWidget {
 
 class _AdminShellScreenState extends State<AdminShellScreen> {
   late AdminRepository _repository;
-  int _selectedIndex = 0;
+  bool _initialized = false;
+  String _selectedTitle = 'Dashboard';
   bool _initialDestinationApplied = false;
   bool _loading = true;
   String? _error;
   Map<String, dynamic> _dashboard = const {};
+  List<Map<String, dynamic>> _contextGyms = const [];
+  List<Map<String, dynamic>> _contextBranches = const [];
+  int? _selectedGymId;
+  int? _selectedBranchId;
+  int _scopeRevision = 0;
+  int _dashboardRequest = 0;
+  int _contextRequest = 0;
+  bool _contextReady = false;
+  String? _contextError;
+  Map<String, dynamic>? _scopePermissions;
+  Set<String> _directPermissions = {};
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _repository = AdminRepository(
-      context.read<SessionController>().authenticatedClient,
-    );
+    final session = context.read<SessionController>();
+    _repository =
+        widget.repository ?? AdminRepository(session.authenticatedClient);
+    if (!_initialized) {
+      _initialized = true;
+      _initializeScopeAndLoad();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant AdminShellScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextDestination = widget.initialDestinationTitle;
+    if (nextDestination != oldWidget.initialDestinationTitle &&
+        nextDestination != null &&
+        nextDestination.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.initialDestinationTitle == nextDestination) {
+          _openDashboardSection(nextDestination);
+        }
+      });
+    }
+  }
+
+  List<Map<String, dynamic>> _branchesForGym(
+    int? gymId,
+    List<Map<String, dynamic>> gyms,
+  ) {
+    for (final gym in gyms) {
+      if (gym['id'] == gymId) {
+        return (gym['branches'] as List? ?? const [])
+            .whereType<Map>()
+            .map((branch) => Map<String, dynamic>.from(branch))
+            .toList();
+      }
+    }
+    return const [];
+  }
+
+  Future<bool> _refreshGymContext({bool restore = false}) async {
+    final session = context.read<SessionController>();
+    final user = session.user;
+    if (user == null) return false;
+    final request = ++_contextRequest;
+    if (!user.isGymSideAdmin) {
+      setState(() => _contextReady = true);
+      return true;
+    }
+    final saved = restore ? await session.readWorkspaceScope(user) : null;
+    if (!mounted || request != _contextRequest) return false;
+
+    try {
+      final ctx = await _repository.fetchGymContext();
+      if (!mounted || request != _contextRequest) return false;
+
+      final gyms = (ctx['gyms'] as List? ?? const [])
+          .whereType<Map>()
+          .map((gym) => Map<String, dynamic>.from(gym))
+          .toList();
+      var gymId = _selectedGymId ?? saved?.gymId;
+      if (!gyms.any((gym) => gym['id'] == gymId)) {
+        gymId = gyms.isEmpty ? null : (gyms.first['id'] as num?)?.toInt();
+      }
+      final branches = _branchesForGym(gymId, gyms);
+      var branchId = gymId == (_selectedGymId ?? saved?.gymId)
+          ? _selectedBranchId ?? saved?.branchId
+          : null;
+      if (!branches.any((branch) => branch['id'] == branchId)) {
+        branchId = null;
+      }
+      if (branches.length == 1 && user.activeRole != 'gym_owner') {
+        branchId = (branches.single['id'] as num?)?.toInt();
+      }
+      _repository.setScope(gymId: gymId, branchId: branchId);
+      setState(() {
+        if (_selectedGymId != gymId || _selectedBranchId != branchId) {
+          _dashboardRequest++;
+          _scopeRevision++;
+          _dashboard = const {};
+          _loading = true;
+        }
+        _contextGyms = gyms;
+        _contextBranches = branches;
+        _scopePermissions = ctx['scope_permissions'] is Map
+            ? _recordMap(ctx['scope_permissions'])
+            : null;
+        _directPermissions = (ctx['direct_permissions'] as List? ?? const [])
+            .whereType<String>()
+            .toSet();
+        _selectedGymId = gymId;
+        _selectedBranchId = branchId;
+        _contextError = null;
+        _contextReady = true;
+      });
+      return gymId != null;
+    } catch (error) {
+      if (mounted && request == _contextRequest) {
+        setState(() => _contextError = userFacingError(error));
+      }
+      return false;
+    }
+  }
+
+  Future<void> _initializeScopeAndLoad() async {
+    if (await _refreshGymContext(restore: true) && mounted) {
+      await _loadDashboard();
+    }
+  }
+
+  void _selectGymScope(int? gymId) {
+    if (gymId == _selectedGymId ||
+        !_contextGyms.any((gym) => gym['id'] == gymId)) {
+      return;
+    }
+    final user = context.read<SessionController>().user;
+    final branches = _branchesForGym(gymId, _contextGyms);
+    final branchId = user?.activeRole != 'gym_owner' && branches.length == 1
+        ? (branches.single['id'] as num?)?.toInt()
+        : null;
+    _selectScope(gymId, branchId, branches);
+  }
+
+  void _selectBranchScope(int? branchId) {
+    if (branchId == _selectedBranchId ||
+        (branchId != null &&
+            !_contextBranches.any((branch) => branch['id'] == branchId))) {
+      return;
+    }
+    _selectScope(_selectedGymId, branchId, _contextBranches);
+  }
+
+  void _selectScope(
+    int? gymId,
+    int? branchId,
+    List<Map<String, dynamic>> branches,
+  ) {
+    final session = context.read<SessionController>();
+    _repository.setScope(gymId: gymId, branchId: branchId);
+    setState(() {
+      _selectedGymId = gymId;
+      _selectedBranchId = branchId;
+      _contextBranches = branches;
+      _scopeRevision++;
+      _dashboard = const {};
+      _loading = true;
+      _error = null;
+    });
+    final user = session.user;
+    if (user != null) session.saveWorkspaceScope(user, gymId, branchId);
     _loadDashboard();
   }
 
+  Future<void> _refreshActiveWorkspace() async {
+    if (await _refreshGymContext() && mounted) {
+      setState(() => _scopeRevision++);
+      await _loadDashboard();
+    }
+  }
+
   Future<void> _loadDashboard() async {
+    if (!mounted) return;
     final session = context.read<SessionController>();
+    final request = ++_dashboardRequest;
     setState(() {
       _loading = true;
       _error = null;
     });
+
     try {
-      _dashboard = await _repository.fetchDashboard(
+      final dashboard = await _repository.fetchDashboard(
         session.user?.activeRole ?? '',
       );
+      if (!mounted || request != _dashboardRequest) return;
+      setState(() {
+        _dashboard = dashboard;
+        _loading = false;
+      });
     } catch (exception) {
-      _error = userFacingError(exception);
-    }
-    if (mounted) {
-      setState(() => _loading = false);
+      if (!mounted || request != _dashboardRequest) return;
+      setState(() {
+        _error = userFacingError(exception);
+        _loading = false;
+      });
     }
   }
 
@@ -104,6 +295,64 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     if (changed == true && mounted) {
       await _loadDashboard();
     }
+  }
+
+  Future<void> _openPrivacyConsents() async {
+    try {
+      final state = await _repository.fetchPrivacyConsents();
+      if (!mounted) return;
+      final items = (state['items'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .where(
+            (item) =>
+                item['required'] == true ||
+                const {
+                  'photos',
+                  'notifications',
+                  'whatsapp',
+                }.contains(item['purpose']),
+          )
+          .toList();
+      final session = context.read<SessionController>();
+      await showDialog<void>(
+        context: context,
+        builder: (_) => PrivacyConsentDialog(
+          appName: 'Gym Atlas Admin',
+          items: items,
+          onGrant: (purpose) async {
+            await _repository.grantPrivacyConsent(purpose);
+          },
+          onWithdraw: (purpose) async {
+            final updated = await _repository.withdrawPrivacyConsent(purpose);
+            final remaining = (updated['items'] as List<dynamic>? ?? const [])
+                .whereType<Map>()
+                .toList();
+            final missingRequired = remaining.any(
+              (entry) => entry['required'] == true && entry['granted'] != true,
+            );
+            if (missingRequired) {
+              await session.logout();
+            }
+          },
+        ),
+      );
+    } catch (exception) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
+    }
+  }
+
+  Future<void> _openPrivacyRequests() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => PrivacyRequestsDialog(
+        fetchRequests: _repository.fetchMyPrivacyRequests,
+        submitRequest: _repository.submitMyPrivacyRequest,
+      ),
+    );
   }
 
   List<_AdminDestination> _destinations(String role) {
@@ -138,6 +387,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
         endpoint: '/gym/members',
         formType: _AdminFormType.member,
       ),
+      _AdminDestination('Self-Enrollment QR', Icons.qr_code_2_rounded),
       _AdminDestination('Diet Plans', Icons.restaurant_menu_rounded),
       _AdminDestination(
         'Membership Plans',
@@ -165,8 +415,11 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       _AdminDestination(
         'Dues',
         Icons.warning_amber_rounded,
-        endpoint: '/gym/dues',
         formType: _AdminFormType.payment,
+      ),
+      _AdminDestination(
+        'Salary & Commission',
+        Icons.account_balance_wallet_rounded,
       ),
       _AdminDestination(
         'Attendance',
@@ -211,55 +464,75 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
   }
 
   bool _isDestinationAllowed(AppUser user, _AdminDestination destination) {
-    if (user.activeRole == 'gym_owner') {
+    if (user.activeRole == 'gym_owner' || user.activeRole == 'platform_admin') {
       return true;
     }
 
-    if (user.activeRole == 'branch_manager') {
-      if (destination.title == 'Rewards') return false;
-      if (destination.title == 'Staff') {
-        return user.hasAnyPermission(['manage_staff']);
-      }
-      return !const {
-        'Gym Profile',
-        'Public Listing',
-      }.contains(destination.title);
+    if (destination.title == 'Notifications' ||
+        destination.title == 'Dashboard') {
+      return user.activeRole == 'branch_manager' ||
+          user.activeRole == 'gym_staff';
     }
 
-    if (user.activeRole != 'gym_staff') {
+    if (user.activeRole != 'branch_manager' && user.activeRole != 'gym_staff') {
       return false;
     }
+    final isStaff = user.activeRole == 'gym_staff';
+    final canViewReports =
+        user.hasAnyPermission(['gym.dashboard.view', 'view_reports']) &&
+        (!isStaff || _hasScopePermission(user, 'view_reports'));
 
     switch (destination.title) {
-      case 'Dashboard':
-        return true;
+      case 'Branches':
+        return user.hasAnyPermission(['branch.view', 'branch.manage']);
       case 'Staff':
-        return user.hasAnyPermission(['manage_staff']);
+        return user.hasAnyPermission(['staff.manage', 'manage_staff']);
       case 'Trainers':
-        return user.hasAnyPermission(['trainer.manage', 'manage_trainers']);
+        return user.hasAnyPermission(['trainer.view', 'trainer.manage']);
       case 'Members':
+        return user.hasAnyPermission(['member.view', 'member.manage']);
+      case 'Self-Enrollment QR':
         return user.hasAnyPermission(['member.manage', 'manage_members']);
       case 'Diet Plans':
         return user.hasAnyPermission(['diet_plan.view', 'diet_plan.manage']);
       case 'Membership Plans':
+        return user.hasAnyPermission([
+          'membership_plan.view',
+          'membership_plan.manage',
+        ]);
       case 'Memberships':
-        return user.hasAnyPermission(['membership.manage']);
       case 'Custom Fees':
+        return user.hasAnyPermission([
+          'membership.view',
+          'membership.manage',
+          'payment.view',
+          'payment.manage',
+          'view_billing',
+          'collect_payment',
+          'manage_members',
+        ]);
+      case 'Payments':
+      case 'Dues':
+        return _hasScopePermission(user, 'view_billing');
+      case 'Salary & Commission':
         return user.hasAnyPermission([
           'payment.view',
           'payment.manage',
           'view_billing',
-          'edit_custom_fee',
         ]);
-      case 'Payments':
-        return user.hasAnyPermission(['view_billing']);
       case 'Attendance':
+        if (isStaff && _scopePermissions != null) {
+          return _hasScopePermission(user, 'manage_attendance') ||
+              _directPermissions.contains('attendance.view') ||
+              _directPermissions.contains('attendance.manage');
+        }
         return user.hasAnyPermission([
+          'attendance.view',
           'attendance.manage',
           'manage_attendance',
         ]);
       case 'Events':
-        return user.hasAnyPermission(['event.view', 'event.manage']);
+        return user.hasPermission('event.view');
       case 'Biometric Devices':
       case 'Smart Attendance':
         return user.hasAnyPermission([
@@ -272,28 +545,50 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
           'trial_request.manage',
         ]);
       case 'Announcements':
+        return user.hasAnyPermission([
+          'announcement.view',
+          'announcement.manage',
+          'send_announcements',
+        ]);
       case 'Communications':
-        return user.hasAnyPermission([
-          'announcement.view',
-          'announcement.manage',
-          'notification.manage',
-          'send_announcements',
-        ]);
-      case 'Notifications':
+        return user.hasPermission('communications.view');
       case 'Scheduled Reminders':
-        return user.hasAnyPermission([
-          'notification.manage',
-          'announcement.view',
-          'announcement.manage',
-          'send_announcements',
-        ]);
+        return user.hasPermission('notification.manage');
       case 'Reports':
-      case 'Settings':
       case 'Audit Logs':
-        return user.hasAnyPermission(['view_reports']);
+        return canViewReports;
+      case 'Settings':
+        return isStaff
+            ? _hasScopePermission(user, 'view_reports') ||
+                  _hasScopePermission(user, 'manage_staff')
+            : user.hasAnyPermission(['gym.dashboard.view', 'staff.manage']);
       default:
         return false;
     }
+  }
+
+  bool _hasScopePermission(AppUser user, String permission) {
+    final scopes = _scopePermissions;
+    if (scopes == null) return user.hasPermission(permission);
+    final gym = _recordMap(scopes['$_selectedGymId']);
+    final branches = _recordMap(gym['branches']);
+    final scoped = _selectedBranchId == null
+        ? gym['gym']
+        : branches['$_selectedBranchId'];
+    return scoped is List && scoped.contains(permission);
+  }
+
+  bool _canCollectInScope(AppUser user) =>
+      user.activeRole == 'gym_owner' ||
+      _hasScopePermission(user, 'collect_payment');
+
+  bool _canManageAttendanceInScope(AppUser user) {
+    if (user.activeRole == 'gym_owner') return true;
+    if (user.activeRole == 'gym_staff' && _scopePermissions != null) {
+      return _hasScopePermission(user, 'manage_attendance') ||
+          _directPermissions.contains('attendance.manage');
+    }
+    return user.hasAnyPermission(['attendance.manage', 'manage_attendance']);
   }
 
   List<_AdminDestination> _visibleDestinations(AppUser user) {
@@ -318,148 +613,208 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
         final requestedIndex = destinations.indexWhere(
           (destination) => destination.title == requestedDestination,
         );
-        if (requestedIndex >= 0) _selectedIndex = requestedIndex;
+        if (requestedIndex >= 0) _selectedTitle = requestedDestination;
       }
     }
-    final safeSelectedIndex = destinations.isEmpty
-        ? 0
-        : _selectedIndex.clamp(0, destinations.length - 1);
-    final selected = destinations.isEmpty
-        ? const _AdminDestination('Dashboard', Icons.space_dashboard_rounded)
-        : destinations[safeSelectedIndex];
+    final selected =
+        destinations
+            .where((destination) => destination.title == _selectedTitle)
+            .firstOrNull ??
+        destinations.firstOrNull ??
+        const _AdminDestination('Dashboard', Icons.space_dashboard_rounded);
+    final scopeKey = ValueKey(
+      '${selected.title}-$_selectedGymId-$_selectedBranchId-$_scopeRevision',
+    );
 
     return AppGradientScaffold(
+      bottomNavigationBar:
+          _contextReady &&
+              _contextError == null &&
+              (!user.isGymSideAdmin || _selectedGymId != null) &&
+              destinations.isNotEmpty
+          ? _AdminWorkspaceNavigation(
+              destinations: destinations,
+              selected: selected,
+              onSelected: _openDashboardSection,
+            )
+          : null,
       child: Column(
         children: [
           _AdminFitPageHeader(
             title: selected.title,
-            subtitle: user.activeRole.replaceAll('_', ' ').toUpperCase(),
+            subtitle: _dashboardTitleCase(user.activeRole),
             icon: selected.icon,
-            onRefresh: _loadDashboard,
+            onRefresh: _refreshActiveWorkspace,
             onPreferences: _openNotificationPreferences,
+            onPrivacyConsents: _openPrivacyConsents,
+            onPrivacyRequests: _openPrivacyRequests,
             onRoles: session.hasMultipleRoles
                 ? () => context.go('/roles')
                 : null,
             onLogout: () => context.read<SessionController>().logout(),
+            gyms: user.isGymSideAdmin ? _contextGyms : const [],
+            branches: user.isGymSideAdmin ? _contextBranches : const [],
+            selectedGymId: _selectedGymId,
+            selectedBranchId: _selectedBranchId,
+            canSelectAllBranches:
+                user.activeRole == 'gym_owner' || _contextBranches.length > 1,
+            onGymChanged: _selectGymScope,
+            onBranchChanged: _selectBranchScope,
           ),
-          if (destinations.isNotEmpty)
-            _AdminFitSectionNav(
-              destinations: destinations,
-              selectedIndex: safeSelectedIndex,
-              onSelected: (value) {
-                setState(() => _selectedIndex = value);
-              },
-            ),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-              child: destinations.isEmpty
-                  ? const EmptyState(
-                      title: 'No admin workspace available',
-                      message:
-                          'This account does not have access to any admin sections for the current role.',
-                      icon: Icons.lock_outline_rounded,
-                    )
-                  : selected.title == 'Payments'
-                  ? _PaymentsAndDuesSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                      onOpenForm: (type, {prefill}) =>
-                          _showFormSheet(type, prefill: prefill),
-                      onOpenMemberDetail: _openMemberDetail,
-                    )
-                  : selected.title == 'Attendance'
-                  ? _AttendanceWorkspaceSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                      onOpenForm: (type, {prefill}) =>
-                          _showFormSheet(type, prefill: prefill),
-                      onOpenMemberDetail: _openMemberDetail,
-                    )
-                  : selected.title == 'Rewards'
-                  ? GymRewardsWorkspace(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                    )
-                  : const {
-                      'Events',
-                      'Biometric Devices',
-                      'Smart Attendance',
-                    }.contains(selected.title)
-                  ? GymOperationsWorkspace(
-                      key: ValueKey(selected.title),
-                      title: selected.title,
-                      appUser: user,
-                      repository: _repository,
-                    )
-                  : selected.title == 'Trial Requests'
-                  ? _TrialRequestsWorkspaceSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                      onOpenMemberDetail: _openMemberDetail,
-                    )
-                  : selected.title == 'Announcements'
-                  ? _AnnouncementsWorkspaceSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                    )
-                  : selected.title == 'Communications'
-                  ? CommunicationsWorkspace(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                    )
-                  : selected.title == 'Diet Plans'
-                  ? DietPlansWorkspace(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                    )
-                  : selected.title == 'Notifications'
-                  ? _NotificationsWorkspaceSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                    )
-                  : selected.title == 'Reports'
-                  ? _GymReportsWorkspaceSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                    )
-                  : selected.title == 'Settings'
-                  ? _GymSettingsWorkspaceSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                      onOpenNotificationPreferences:
-                          _openNotificationPreferences,
-                      onOpenSection: _openDashboardSection,
-                    )
-                  : selected.title == 'Audit Logs'
-                  ? _GymAuditLogsWorkspaceSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      repository: _repository,
-                    )
-                  : selected.endpoint == null
-                  ? _buildDashboardOrForm(selected, user.activeRole)
-                  : _CollectionSection(
-                      key: ValueKey(selected.title),
-                      appUser: user,
-                      destination: selected,
-                      repository: _repository,
-                      onOpenForm: (type, {prefill}) => _showFormSheet(
-                        type ?? selected.formType,
-                        prefill: prefill,
+              child: KeyedSubtree(
+                key: scopeKey,
+                child: _contextError != null
+                    ? ErrorState(
+                        message: _contextError!,
+                        onRetry: _refreshActiveWorkspace,
+                      )
+                    : !_contextReady
+                    ? const _AdminDashboardSkeleton()
+                    : user.isGymSideAdmin && _selectedGymId == null
+                    ? const EmptyState(
+                        title: 'No gym access',
+                        message:
+                            'Ask your gym owner or the platform team to confirm your access, then refresh.',
+                        icon: Icons.lock_outline_rounded,
+                      )
+                    : destinations.isEmpty
+                    ? const EmptyState(
+                        title: 'No admin workspace available',
+                        message:
+                            'This account does not have access to any admin sections for the current role.',
+                        icon: Icons.lock_outline_rounded,
+                      )
+                    : selected.title == 'Payments' || selected.title == 'Dues'
+                    ? _PaymentsAndDuesSection(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                        initialTab: selected.title == 'Dues'
+                            ? _BillingWorkspaceTab.pendingDues
+                            : _BillingWorkspaceTab.allPayments,
+                        canCollectPayment: _canCollectInScope(user),
+                        onOpenForm: (type, {prefill}) =>
+                            _showFormSheet(type, prefill: prefill),
+                        onOpenMemberDetail: _openMemberDetail,
+                      )
+                    : selected.title == 'Salary & Commission'
+                    ? CompensationWorkspace(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.title == 'Self-Enrollment QR'
+                    ? SelfEnrollmentWorkspace(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.title == 'Attendance'
+                    ? _AttendanceWorkspaceSection(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                        canManageAttendance: _canManageAttendanceInScope(user),
+                        onOpenForm: (type, {prefill}) =>
+                            _showFormSheet(type, prefill: prefill),
+                        onOpenMemberDetail: _openMemberDetail,
+                      )
+                    : selected.title == 'Rewards'
+                    ? GymRewardsWorkspace(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : const {
+                        'Events',
+                        'Biometric Devices',
+                        'Smart Attendance',
+                      }.contains(selected.title)
+                    ? GymOperationsWorkspace(
+                        key: scopeKey,
+                        title: selected.title,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.title == 'Trial Requests'
+                    ? _TrialRequestsWorkspaceSection(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                        onOpenMemberDetail: _openMemberDetail,
+                      )
+                    : selected.title == 'Announcements'
+                    ? _AnnouncementsWorkspaceSection(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.title == 'Communications'
+                    ? CommunicationsWorkspace(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.title == 'Diet Plans'
+                    ? DietPlansWorkspace(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.title == 'Notifications'
+                    ? _NotificationsWorkspaceSection(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.title == 'Reports'
+                    ? _GymReportsWorkspaceSection(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.title == 'Settings'
+                    ? _GymSettingsWorkspaceSection(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                        visibleDestinationTitles: destinations
+                            .map((d) => d.title)
+                            .toSet(),
+                        onOpenNotificationPreferences:
+                            _openNotificationPreferences,
+                        onOpenPrivacyConsents: _openPrivacyConsents,
+                        onOpenPrivacyRequests: _openPrivacyRequests,
+                        onOpenSection: _openDashboardSection,
+                      )
+                    : selected.title == 'Audit Logs'
+                    ? _GymAuditLogsWorkspaceSection(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                      )
+                    : selected.endpoint == null
+                    ? _buildDashboardOrForm(
+                        selected,
+                        user.activeRole,
+                        destinations.map((d) => d.title).toSet(),
+                      )
+                    : _CollectionSection(
+                        key: scopeKey,
+                        appUser: user,
+                        destination: selected,
+                        repository: _repository,
+                        onOpenForm: (type, {prefill}) => _showFormSheet(
+                          type ?? selected.formType,
+                          prefill: prefill,
+                        ),
+                        onOpenMemberDetail: _openMemberDetail,
+                        onContextChanged: _refreshGymContext,
                       ),
-                      onOpenMemberDetail: _openMemberDetail,
-                    ),
+              ),
             ),
           ),
         ],
@@ -467,7 +822,11 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     );
   }
 
-  Widget _buildDashboardOrForm(_AdminDestination destination, String role) {
+  Widget _buildDashboardOrForm(
+    _AdminDestination destination,
+    String role,
+    Set<String> visibleDestinationTitles,
+  ) {
     if (destination.title == 'Dashboard') {
       if (_isPermissionError(_error)) {
         return const EmptyState(
@@ -486,9 +845,11 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
           appUser: context.read<SessionController>().user!,
           role: role,
           dashboard: _dashboard,
+          visibleDestinationTitles: visibleDestinationTitles,
           onRefresh: _loadDashboard,
           onOpenOnboardingStep: _openOnboardingStep,
           onOpenSection: _openDashboardSection,
+          onOpenForm: _showFormSheet,
         ),
       );
     }
@@ -497,9 +858,11 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
   }
 
   Widget _buildFormWorkspace(_AdminFormType? type) {
+    final user = context.read<SessionController>().user!;
     switch (type) {
       case _AdminFormType.gymProfile:
         return _GymProfileWorkspace(
+          appUser: user,
           repository: _repository,
           onEdit: (profile) => _showFormSheet(type, prefill: profile),
         );
@@ -507,16 +870,8 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
         return Column(
           children: [
             _SingleActionCard(
-              title: 'Attendance QR Scanner',
-              description: 'Open scanner mode for live member check-ins.',
-              actionLabel: 'Launch QR Scanner',
-              onTap: () => _showFormSheet(type),
-            ),
-            const SizedBox(height: 16),
-            _SingleActionCard(
               title: 'Manual Attendance',
-              description:
-                  'Handle manual check-ins when QR flow is unavailable.',
+              description: 'Record manual front-desk member check-ins.',
               actionLabel: 'Record Manual Check-in',
               onTap: () => _showFormSheet(_AdminFormType.manualAttendance),
             ),
@@ -543,16 +898,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
   }
 
   void _openOnboardingStep(String stepKey) {
-    const mapping = <String, int>{
-      'gym_profile': 1,
-      'first_branch': 2,
-      'membership_plans': 6,
-      'trainers': 4,
-      'first_member': 5,
-      'public_listing': 12,
-      'dashboard_ready': 0,
-    };
-    setState(() => _selectedIndex = mapping[stepKey] ?? 0);
+    _openDashboardSection(_onboardingStepTargetTitle(stepKey));
   }
 
   void _openDashboardSection(String title) {
@@ -564,7 +910,15 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     final index = destinations.indexWhere(
       (destination) => destination.title == title,
     );
-    setState(() => _selectedIndex = index < 0 ? 0 : index);
+    if (index < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This workspace is unavailable for your role.'),
+        ),
+      );
+      return;
+    }
+    setState(() => _selectedTitle = title);
   }
 
   Future<void> _openMemberDetail(Map<String, dynamic> item) async {
@@ -605,7 +959,8 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     if (!mounted) {
       return;
     }
-    showModalBottomSheet<void>(
+    var sheetMutated = false;
+    final poppedMutated = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       builder: (context) => DraggableScrollableSheet(
@@ -614,32 +969,79 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
           appUser: context.read<SessionController>().user!,
           detail: detail,
           repository: _repository,
-          onOpenForm: _showFormSheet,
+          scrollController: controller,
+          onMutated: () => sheetMutated = true,
+          onOpenForm: (type, {prefill}) async {
+            sheetMutated = true;
+            await _showFormSheet(type, prefill: prefill);
+          },
+          onNavigateSection: _openDashboardSection,
         ),
       ),
     );
+    if ((sheetMutated || poppedMutated == true) && mounted) {
+      setState(() => _scopeRevision++);
+      _loadDashboard();
+    }
   }
 
   Future<void> _showFormSheet(
     _AdminFormType? type, {
     Map<String, dynamic>? prefill,
   }) async {
-    if (type == null) {
+    final user = context.read<SessionController>().user;
+    if (type == null || user == null) {
       return;
     }
-    await showModalBottomSheet<void>(
+    if ((type == _AdminFormType.payment && !_canCollectInScope(user)) ||
+        (type == _AdminFormType.manualAttendance &&
+            !_canManageAttendanceInScope(user))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'You do not have access to this action in the selected branch.',
+          ),
+        ),
+      );
+      return;
+    }
+    final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       builder: (context) => _AdminFormSheet(
         type: type,
         repository: _repository,
-        appUser: context.read<SessionController>().user!,
-        userRole: context.read<SessionController>().user?.activeRole ?? '',
+        appUser: user,
+        userRole: user.activeRole,
         prefill: prefill ?? const {},
         parentContext: this.context,
       ),
     );
+    if (saved == true && mounted) {
+      if (type == _AdminFormType.branch) {
+        await _refreshGymContext();
+      }
+      if (mounted) {
+        setState(() => _scopeRevision++);
+        _loadDashboard();
+      }
+    }
   }
+}
+
+String _onboardingStepTargetTitle(String stepKey) {
+  const titleMapping = <String, String>{
+    'gym_profile': 'Gym Profile',
+    'branches': 'Branches',
+    'first_branch': 'Branches',
+    'membership_plans': 'Membership Plans',
+    'trainers': 'Trainers',
+    'members': 'Members',
+    'first_member': 'Members',
+    'public_listing': 'Public Listing',
+    'dashboard_ready': 'Dashboard',
+  };
+  return titleMapping[stepKey] ?? 'Dashboard';
 }
 
 class _AdminFitPageHeader extends StatelessWidget {
@@ -650,7 +1052,16 @@ class _AdminFitPageHeader extends StatelessWidget {
     required this.onRefresh,
     required this.onPreferences,
     required this.onLogout,
+    this.onPrivacyConsents,
+    this.onPrivacyRequests,
     this.onRoles,
+    this.gyms = const [],
+    this.branches = const [],
+    this.selectedGymId,
+    this.selectedBranchId,
+    required this.canSelectAllBranches,
+    this.onGymChanged,
+    this.onBranchChanged,
   });
 
   final String title;
@@ -659,177 +1070,388 @@ class _AdminFitPageHeader extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback onPreferences;
   final VoidCallback onLogout;
+  final VoidCallback? onPrivacyConsents;
+  final VoidCallback? onPrivacyRequests;
   final VoidCallback? onRoles;
+  final List<Map<String, dynamic>> gyms;
+  final List<Map<String, dynamic>> branches;
+  final int? selectedGymId;
+  final int? selectedBranchId;
+  final bool canSelectAllBranches;
+  final ValueChanged<int?>? onGymChanged;
+  final ValueChanged<int?>? onBranchChanged;
+
+  String _selectedGymLabel() {
+    for (final gym in gyms) {
+      if ((gym['id'] as num?)?.toInt() == selectedGymId) {
+        return gym['name']?.toString() ?? 'Gym';
+      }
+    }
+    return gyms.isNotEmpty
+        ? (gyms.first['name']?.toString() ?? 'Gym')
+        : 'All gyms';
+  }
+
+  String _selectedBranchLabel() {
+    if (selectedBranchId == null) {
+      return 'All branches';
+    }
+    for (final branch in branches) {
+      if ((branch['id'] as num?)?.toInt() == selectedBranchId) {
+        return branch['name']?.toString() ?? 'Branch';
+      }
+    }
+    return 'All branches';
+  }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
-      child: Container(
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [AppColors.primaryBright, AppColors.primary],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          borderRadius: BorderRadius.circular(30),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.primary.withValues(alpha: 0.28),
-              blurRadius: 28,
-              offset: const Offset(0, 16),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.22),
-                borderRadius: BorderRadius.circular(22),
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: .10),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(icon, color: AppColors.primary, size: 23),
               ),
-              child: Icon(icon, color: Colors.white, size: 28),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w900,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
+                    Text(
+                      subtitle,
+                      style: theme.bodySmall?.copyWith(
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'Admin actions',
+                icon: const Icon(
+                  Icons.more_vert_rounded,
+                  color: AppColors.textPrimary,
+                ),
+                onSelected: (action) {
+                  switch (action) {
+                    case 'preferences':
+                      onPreferences();
+                      break;
+                    case 'privacy_consents':
+                      onPrivacyConsents?.call();
+                      break;
+                    case 'privacy_requests':
+                      onPrivacyRequests?.call();
+                      break;
+                    case 'refresh':
+                      onRefresh();
+                      break;
+                    case 'roles':
+                      onRoles?.call();
+                      break;
+                    case 'logout':
+                      onLogout();
+                      break;
+                  }
+                },
+                itemBuilder: (context) => [
+                  const PopupMenuItem(
+                    value: 'preferences',
+                    child: Text('Alert preferences'),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Colors.white.withValues(alpha: 0.82),
-                      fontWeight: FontWeight.w700,
+                  if (onPrivacyConsents != null)
+                    const PopupMenuItem(
+                      value: 'privacy_consents',
+                      child: Text('Privacy & consent'),
+                    ),
+                  if (onPrivacyRequests != null)
+                    const PopupMenuItem(
+                      value: 'privacy_requests',
+                      child: Text('Data & account deletion'),
+                    ),
+                  const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
+                  if (onRoles != null)
+                    const PopupMenuItem(
+                      value: 'roles',
+                      child: Text('Switch role'),
+                    ),
+                  const PopupMenuItem(value: 'logout', child: Text('Log out')),
+                ],
+              ),
+            ],
+          ),
+          if (gyms.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: _AdminScopeSelector(
+                    label: _selectedGymLabel(),
+                    tooltip: 'Switch gym',
+                    icon: Icons.storefront_rounded,
+                    items: gyms,
+                    selectedId: selectedGymId,
+                    onChanged: gyms.length > 1 ? onGymChanged : null,
+                  ),
+                ),
+                if (branches.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _AdminScopeSelector(
+                      label: _selectedBranchLabel(),
+                      tooltip: 'Switch branch',
+                      icon: Icons.account_tree_rounded,
+                      items: branches,
+                      selectedId: selectedBranchId,
+                      includeAll: canSelectAllBranches,
+                      onChanged: canSelectAllBranches ? onBranchChanged : null,
                     ),
                   ),
                 ],
-              ),
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'Admin actions',
-              icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
-              onSelected: (action) {
-                switch (action) {
-                  case 'preferences':
-                    onPreferences();
-                    break;
-                  case 'refresh':
-                    onRefresh();
-                    break;
-                  case 'roles':
-                    onRoles?.call();
-                    break;
-                  case 'logout':
-                    onLogout();
-                    break;
-                }
-              },
-              itemBuilder: (context) => [
-                const PopupMenuItem(
-                  value: 'preferences',
-                  child: Text('Alert preferences'),
-                ),
-                const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
-                if (onRoles != null)
-                  const PopupMenuItem(
-                    value: 'roles',
-                    child: Text('Switch role'),
-                  ),
-                const PopupMenuItem(value: 'logout', child: Text('Log out')),
               ],
             ),
           ],
-        ),
+        ],
       ),
     );
   }
 }
 
-class _AdminFitSectionNav extends StatelessWidget {
-  const _AdminFitSectionNav({
+class _AdminScopeSelector extends StatelessWidget {
+  const _AdminScopeSelector({
+    required this.label,
+    required this.tooltip,
+    required this.icon,
+    required this.items,
+    required this.selectedId,
+    required this.onChanged,
+    this.includeAll = false,
+  });
+
+  final String label;
+  final String tooltip;
+  final IconData icon;
+  final List<Map<String, dynamic>> items;
+  final int? selectedId;
+  final ValueChanged<int?>? onChanged;
+  final bool includeAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Container(
+      constraints: const BoxConstraints(minHeight: 48),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        border: Border.all(color: AppColors.stroke),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 17, color: AppColors.primary),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ),
+          if (onChanged != null)
+            const Icon(Icons.expand_more_rounded, size: 18),
+        ],
+      ),
+    );
+    if (onChanged == null) return content;
+    return PopupMenuButton<int>(
+      tooltip: tooltip,
+      initialValue: selectedId ?? (includeAll ? -1 : null),
+      onSelected: (id) => onChanged?.call(id < 0 ? null : id),
+      itemBuilder: (_) => [
+        if (includeAll)
+          const PopupMenuItem(value: -1, child: Text('All branches')),
+        for (final item in items)
+          if (item['id'] is num)
+            PopupMenuItem(
+              value: (item['id'] as num).toInt(),
+              child: Text(item['name']?.toString() ?? label),
+            ),
+      ],
+      child: content,
+    );
+  }
+}
+
+class _AdminWorkspaceNavigation extends StatelessWidget {
+  const _AdminWorkspaceNavigation({
     required this.destinations,
-    required this.selectedIndex,
+    required this.selected,
     required this.onSelected,
   });
 
   final List<_AdminDestination> destinations;
-  final int selectedIndex;
-  final ValueChanged<int> onSelected;
+  final _AdminDestination selected;
+  final ValueChanged<String> onSelected;
+
+  static const _groups = {
+    'People': [
+      'Members',
+      'Trainers',
+      'Staff',
+      'Trial Requests',
+      'Self-Enrollment QR',
+    ],
+    'Membership and billing': [
+      'Membership Plans',
+      'Memberships',
+      'Custom Fees',
+      'Payments',
+      'Dues',
+      'Salary & Commission',
+    ],
+    'Gym operations': [
+      'Attendance',
+      'Events',
+      'Diet Plans',
+      'Rewards',
+      'Biometric Devices',
+      'Smart Attendance',
+      'Branches',
+    ],
+    'Communication': [
+      'Announcements',
+      'Communications',
+      'Notifications',
+      'Scheduled Reminders',
+    ],
+    'Administration': [
+      'Gym Profile',
+      'Public Listing',
+      'Reports',
+      'Settings',
+      'Audit Logs',
+    ],
+  };
+
+  Future<void> _openMenu(BuildContext context) async {
+    final selectedTitle = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: AppColors.surface,
+      builder: (context) => FractionallySizedBox(
+        heightFactor: .82,
+        child: SafeArea(
+          top: false,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: Text(
+                  'Workspaces',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+              ),
+              for (final group in _groups.entries)
+                if (destinations.any(
+                  (destination) => group.value.contains(destination.title),
+                )) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                    child: Text(
+                      group.key,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                  for (final destination in destinations)
+                    if (group.value.contains(destination.title))
+                      ListTile(
+                        leading: Icon(destination.icon),
+                        title: Text(destination.title),
+                        selected: destination.title == selected.title,
+                        trailing: destination.title == selected.title
+                            ? const Icon(Icons.check_rounded)
+                            : null,
+                        onTap: () => Navigator.pop(context, destination.title),
+                      ),
+                ],
+            ],
+          ),
+        ),
+      ),
+    );
+    if (selectedTitle != null && context.mounted) onSelected(selectedTitle);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 58,
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        scrollDirection: Axis.horizontal,
-        itemCount: destinations.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 10),
-        itemBuilder: (context, index) {
-          final destination = destinations[index];
-          final selected = index == selectedIndex;
-          return InkWell(
-            onTap: () => onSelected(index),
-            borderRadius: BorderRadius.circular(22),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              decoration: BoxDecoration(
-                gradient: selected
-                    ? const LinearGradient(
-                        colors: [AppColors.primaryBright, AppColors.primary],
-                      )
-                    : null,
-                color: selected ? null : AppColors.surface,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: selected ? Colors.transparent : AppColors.strokeStrong,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: selected
-                        ? AppColors.primary.withValues(alpha: 0.22)
-                        : AppColors.shadow,
-                    blurRadius: selected ? 18 : 12,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    destination.icon,
-                    size: 18,
-                    color: selected ? Colors.white : AppColors.primary,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    destination.title,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: selected ? Colors.white : AppColors.textPrimary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
+    final pinned = [
+      for (final title in ['Dashboard', 'Members', 'Attendance'])
+        ...destinations.where((destination) => destination.title == title),
+    ];
+    final index = pinned.indexWhere(
+      (destination) => destination.title == selected.title,
+    );
+    return NavigationBarTheme(
+      data: NavigationBarThemeData(
+        iconTheme: WidgetStateProperty.resolveWith(
+          (states) => IconThemeData(
+            color: states.contains(WidgetState.selected)
+                ? AppColors.primaryBright
+                : AppColors.textSecondary,
+          ),
+        ),
+      ),
+      child: NavigationBar(
+        height: 68,
+        backgroundColor: AppColors.surface,
+        indicatorColor: AppColors.primary.withValues(alpha: .13),
+        selectedIndex: index < 0 ? pinned.length : index,
+        onDestinationSelected: (index) {
+          if (index == pinned.length) {
+            _openMenu(context);
+          } else {
+            onSelected(pinned[index].title);
+          }
         },
+        destinations: [
+          for (final destination in pinned)
+            NavigationDestination(
+              icon: Icon(destination.icon),
+              label: destination.title == 'Dashboard'
+                  ? 'Overview'
+                  : destination.title,
+            ),
+          const NavigationDestination(
+            icon: Icon(Icons.grid_view_rounded),
+            label: 'More',
+          ),
+        ],
       ),
     );
   }
@@ -843,6 +1465,7 @@ class _CollectionSection extends StatefulWidget {
     required this.repository,
     required this.onOpenForm,
     required this.onOpenMemberDetail,
+    this.onContextChanged,
   });
 
   final AppUser appUser;
@@ -854,6 +1477,7 @@ class _CollectionSection extends StatefulWidget {
   })
   onOpenForm;
   final Future<void> Function(Map<String, dynamic>) onOpenMemberDetail;
+  final Future<void> Function()? onContextChanged;
 
   @override
   State<_CollectionSection> createState() => __CollectionSectionState();
@@ -870,6 +1494,92 @@ class __CollectionSectionState extends State<_CollectionSection> {
   int? _selectedMemberBranchId;
   int? _selectedMemberPlanId;
   int? _selectedMemberTrainerId;
+  bool _exportMembersBusy = false;
+
+  bool get _canManageBranches =>
+      widget.appUser.activeRole == 'gym_owner' ||
+      widget.appUser.activeRole == 'platform_admin';
+
+  bool get _canManagePlans =>
+      _hasAnyAdminPermission(widget.appUser, const ['membership_plan.manage']);
+
+  bool get _canManageMembers => _hasAnyAdminPermission(
+    widget.appUser,
+    const ['member.manage', 'manage_members'],
+  );
+
+  bool get _canManageTrainers => _hasAnyAdminPermission(
+    widget.appUser,
+    const ['trainer.manage', 'manage_trainers'],
+  );
+
+  bool get _canManageStaff => _hasAnyAdminPermission(
+    widget.appUser,
+    const ['staff.manage', 'manage_staff'],
+  );
+
+  bool _canCreateForDestination() {
+    switch (widget.destination.title) {
+      case 'Branches':
+        return _canManageBranches;
+      case 'Membership Plans':
+        return _canManagePlans;
+      case 'Trainers':
+        return _canManageTrainers;
+      case 'Members':
+        return _canManageMembers;
+      case 'Memberships':
+        return _hasAnyAdminPermission(
+          widget.appUser,
+          const ['membership.manage', 'manage_members'],
+        );
+      case 'Staff':
+        return _canManageStaff;
+      case 'Payments':
+      case 'Dues':
+        return _hasAnyAdminPermission(
+          widget.appUser,
+          const ['payment.manage', 'collect_payment'],
+        );
+      default:
+        return true;
+    }
+  }
+
+  Future<void> _importMembersCsv() async {
+    final imported = await showMemberCsvImportSheet(
+      context: context,
+      repository: widget.repository,
+    );
+    if (imported && mounted) {
+      await _load(reset: true);
+    }
+  }
+
+  Future<void> _exportMembersCsv() async {
+    setState(() => _exportMembersBusy = true);
+    try {
+      final bytes = await widget.repository.exportGymMembersCsv(
+        filters: _queryParameters(),
+      );
+      final stamp = DateFormat('yyyy-MM-dd').format(DateTime.now());
+      await shareAdminExport(
+        bytes: bytes,
+        fileName: 'gym-members-$stamp.csv',
+        mimeType: 'text/csv',
+      );
+    } catch (exception) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _exportMembersBusy = false);
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -962,11 +1672,11 @@ class __CollectionSectionState extends State<_CollectionSection> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await widget.repository.runReminderEngine(const {});
+      final count = await widget.repository.runReminderEngine(const {});
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Due reminders processed.')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Processed $count due reminders.')),
+      );
       await _load(reset: true);
     } catch (exception) {
       if (!mounted) return;
@@ -1046,7 +1756,13 @@ class __CollectionSectionState extends State<_CollectionSection> {
                 )
               else
                 DropdownButtonFormField<int?>(
-                  initialValue: selectedTrainerId,
+                  initialValue: trainers.any(
+                        (trainer) =>
+                            (trainer['id'] as num?)?.toInt() ==
+                            selectedTrainerId,
+                      )
+                      ? selectedTrainerId
+                      : null,
                   decoration: const InputDecoration(
                     labelText: 'Assigned trainer',
                   ),
@@ -1124,6 +1840,21 @@ class __CollectionSectionState extends State<_CollectionSection> {
 
   Widget _buildMemberFilters(BuildContext context) {
     final disabled = _memberFilterLoading;
+    final resolvedBranchId = _memberBranches.any(
+      (b) => (b['id'] as num?)?.toInt() == _selectedMemberBranchId,
+    )
+        ? _selectedMemberBranchId
+        : null;
+    final resolvedTrainerId = _memberTrainers.any(
+      (t) => (t['id'] as num?)?.toInt() == _selectedMemberTrainerId,
+    )
+        ? _selectedMemberTrainerId
+        : null;
+    final resolvedPlanId = _memberPlans.any(
+      (p) => (p['id'] as num?)?.toInt() == _selectedMemberPlanId,
+    )
+        ? _selectedMemberPlanId
+        : null;
 
     return Wrap(
       spacing: 12,
@@ -1132,7 +1863,8 @@ class __CollectionSectionState extends State<_CollectionSection> {
         SizedBox(
           width: 220,
           child: DropdownButtonFormField<int?>(
-            initialValue: _selectedMemberBranchId,
+            initialValue: resolvedBranchId,
+            isExpanded: true,
             decoration: const InputDecoration(labelText: 'Branch'),
             items: [
               const DropdownMenuItem<int?>(
@@ -1142,7 +1874,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
               ..._memberBranches.map(
                 (branch) => DropdownMenuItem<int?>(
                   value: (branch['id'] as num?)?.toInt(),
-                  child: Text(branch['name']?.toString() ?? 'Branch'),
+                  child: Text(
+                    branch['name']?.toString() ?? 'Branch',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
             ],
@@ -1157,7 +1892,8 @@ class __CollectionSectionState extends State<_CollectionSection> {
         SizedBox(
           width: 220,
           child: DropdownButtonFormField<int?>(
-            initialValue: _selectedMemberTrainerId,
+            initialValue: resolvedTrainerId,
+            isExpanded: true,
             decoration: const InputDecoration(labelText: 'Trainer'),
             items: [
               const DropdownMenuItem<int?>(
@@ -1167,7 +1903,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
               ..._memberTrainers.map(
                 (trainer) => DropdownMenuItem<int?>(
                   value: (trainer['id'] as num?)?.toInt(),
-                  child: Text(trainer['name']?.toString() ?? 'Trainer'),
+                  child: Text(
+                    trainer['name']?.toString() ?? 'Trainer',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
             ],
@@ -1182,7 +1921,8 @@ class __CollectionSectionState extends State<_CollectionSection> {
         SizedBox(
           width: 220,
           child: DropdownButtonFormField<int?>(
-            initialValue: _selectedMemberPlanId,
+            initialValue: resolvedPlanId,
+            isExpanded: true,
             decoration: const InputDecoration(labelText: 'Plan'),
             items: [
               const DropdownMenuItem<int?>(
@@ -1192,7 +1932,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
               ..._memberPlans.map(
                 (plan) => DropdownMenuItem<int?>(
                   value: (plan['id'] as num?)?.toInt(),
-                  child: Text(plan['name']?.toString() ?? 'Plan'),
+                  child: Text(
+                    plan['name']?.toString() ?? 'Plan',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
             ],
@@ -1391,7 +2134,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
       context: context,
       isScrollControlled: true,
       builder: (context) => FutureBuilder<Map<String, dynamic>>(
-        future: widget.repository.fetchTrainerDetail(trainerId),
+        future: widget.repository.fetchTrainerDetailWithMeta(trainerId),
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
             return const SizedBox(
@@ -1414,25 +2157,75 @@ class __CollectionSectionState extends State<_CollectionSection> {
 
           return _GymTrainerDetailSheet(
             trainer: snapshot.data ?? item,
-            onEdit: () async {
-              Navigator.of(context).pop();
-              await widget.onOpenForm(
-                _AdminFormType.trainer,
-                prefill: snapshot.data ?? item,
-              );
-            },
-            onAssignMembers: () {
-              Navigator.of(context).pop();
-              _showAssignMemberToTrainerSheet(item);
-            },
-            onActivateOrDeactivate: () {
-              Navigator.of(context).pop();
-              _deactivateTrainer(snapshot.data ?? item);
-            },
+            onEdit: _canManageTrainers
+                ? () async {
+                    Navigator.of(context).pop();
+                    await widget.onOpenForm(
+                      _AdminFormType.trainer,
+                      prefill: snapshot.data ?? item,
+                    );
+                  }
+                : null,
+            onAssignMembers: _canManageTrainers
+                ? () {
+                    Navigator.of(context).pop();
+                    _showAssignMemberToTrainerSheet(item);
+                  }
+                : null,
+            onActivateOrDeactivate: _canManageTrainers
+                ? () {
+                    Navigator.of(context).pop();
+                    _deactivateTrainer(snapshot.data ?? item);
+                  }
+                : null,
+            onDelete: _canManageTrainers
+                ? () {
+                    Navigator.of(context).pop();
+                    _deleteTrainer(snapshot.data ?? item);
+                  }
+                : null,
           );
         },
       ),
     );
+  }
+
+  Future<void> _deleteTrainer(Map<String, dynamic> item) async {
+    final trainerId = (item['id'] as num?)?.toInt();
+    if (trainerId == null) {
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => ConfirmationDialog(
+        title: 'Delete Trainer',
+        message:
+            'Remove ${item['name'] ?? 'this trainer'} from the gym coaching roster? Active assignments will be cleared.',
+        confirmLabel: 'Delete',
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    try {
+      await widget.repository.deleteTrainer(trainerId);
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${item['name'] ?? 'Trainer'} removed successfully.'),
+        ),
+      );
+      await _load(reset: true);
+    } catch (exception) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
+    }
   }
 
   Future<void> _deactivateTrainer(Map<String, dynamic> item) async {
@@ -1441,15 +2234,19 @@ class __CollectionSectionState extends State<_CollectionSection> {
       return;
     }
 
-    final profile = _recordMap(item['managed_trainer_profile']);
+    final profile = _recordMap(
+      item['trainer_profile'] ?? item['managed_trainer_profile'],
+    );
     final isActive = item['is_active'] == true || profile['is_active'] == true;
-    final actionLabel = isActive ? 'Deactivate' : 'Activate';
+    final actionLabel = isActive ? 'Release' : 'Activate';
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => ConfirmationDialog(
         title: '$actionLabel Trainer',
-        message: '$actionLabel ${item['name'] ?? 'this Trainer'}?',
+        message: isActive
+            ? 'Release ${item['name'] ?? 'this trainer'} from this gym? This clears their active member assignments and moves their account to independent access.'
+            : 'Activate ${item['name'] ?? 'this trainer'}?',
         confirmLabel: actionLabel,
       ),
     );
@@ -1476,7 +2273,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            '${item['name'] ?? 'Trainer'} ${isActive ? 'deactivated' : 'activated'} successfully.',
+            '${item['name'] ?? 'Trainer'} ${isActive ? 'released' : 'activated'} successfully.',
           ),
         ),
       );
@@ -1538,6 +2335,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
   }
 
   Future<void> _showMembershipPlanDetail(Map<String, dynamic> item) async {
+    final branch = _recordMap(item['branch']);
+    final billingType = item['billing_type']?.toString() ?? 'paid';
+    final billingPeriod = item['billing_period']?.toString() ?? 'month';
+    final intervalCount = item['billing_interval_count'] ?? 1;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1556,6 +2357,17 @@ class __CollectionSectionState extends State<_CollectionSection> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    _InfoRow(
+                      label: 'Branch',
+                      value:
+                          branch['name']?.toString() ?? 'Gym-wide plan',
+                    ),
+                    _InfoRow(
+                      label: 'Billing',
+                      value: billingType == 'free'
+                          ? 'Free'
+                          : '$intervalCount × ${_dashboardTitleCase(billingPeriod)}',
+                    ),
                     _InfoRow(
                       label: 'Duration',
                       value: '${item['duration_days'] ?? '--'} days',
@@ -1589,34 +2401,36 @@ class __CollectionSectionState extends State<_CollectionSection> {
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  QuickActionButton(
-                    label: 'Edit',
-                    icon: Icons.edit_rounded,
-                    onPressed: () async {
-                      Navigator.of(context).pop();
-                      await widget.onOpenForm(
-                        _AdminFormType.plan,
-                        prefill: item,
-                      );
-                    },
-                  ),
-                  QuickActionButton(
-                    label: item['status']?.toString() == 'active'
-                        ? 'Deactivate'
-                        : 'Activate',
-                    icon: Icons.power_settings_new_rounded,
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      _toggleMembershipPlanStatus(item);
-                    },
-                  ),
-                ],
-              ),
+              if (_canManagePlans) ...[
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    QuickActionButton(
+                      label: 'Edit',
+                      icon: Icons.edit_rounded,
+                      onPressed: () async {
+                        Navigator.of(context).pop();
+                        await widget.onOpenForm(
+                          _AdminFormType.plan,
+                          prefill: item,
+                        );
+                      },
+                    ),
+                    QuickActionButton(
+                      label: item['status']?.toString() == 'active'
+                          ? 'Deactivate'
+                          : 'Activate',
+                      icon: Icons.power_settings_new_rounded,
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        _toggleMembershipPlanStatus(item);
+                      },
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -1658,28 +2472,55 @@ class __CollectionSectionState extends State<_CollectionSection> {
                 snapshot.data ??
                 item,
           );
+          final canManageMembership = _hasAnyAdminPermission(
+            widget.appUser,
+            const ['membership.manage', 'manage_members'],
+          );
           return _GymMembershipDetailSheet(
             membership: payload,
-            onRenew: () {
-              Navigator.of(context).pop();
-              _showRenewMembershipSheet(payload);
-            },
-            onFreeze: () {
-              Navigator.of(context).pop();
-              _runMembershipSimpleAction(payload, 'freeze');
-            },
-            onReactivate: () {
-              Navigator.of(context).pop();
-              _runMembershipSimpleAction(payload, 'reactivate');
-            },
-            onExtend: () {
-              Navigator.of(context).pop();
-              _showExtendMembershipSheet(payload);
-            },
-            onCancel: () {
-              Navigator.of(context).pop();
-              _runMembershipSimpleAction(payload, 'cancel');
-            },
+            onEditCommissions: canManageMembership
+                ? () async {
+                    Navigator.of(context).pop();
+                    final updated = await showEditMembershipCommissionsSheet(
+                      context: this.context,
+                      repository: widget.repository,
+                      membership: payload,
+                    );
+                    if (updated && mounted) {
+                      await _load(reset: true);
+                    }
+                  }
+                : null,
+            onRenew: canManageMembership
+                ? () {
+                    Navigator.of(context).pop();
+                    _showRenewMembershipSheet(payload);
+                  }
+                : null,
+            onFreeze: canManageMembership
+                ? () {
+                    Navigator.of(context).pop();
+                    _runMembershipSimpleAction(payload, 'freeze');
+                  }
+                : null,
+            onReactivate: canManageMembership
+                ? () {
+                    Navigator.of(context).pop();
+                    _runMembershipSimpleAction(payload, 'reactivate');
+                  }
+                : null,
+            onExtend: canManageMembership
+                ? () {
+                    Navigator.of(context).pop();
+                    _showExtendMembershipSheet(payload);
+                  }
+                : null,
+            onCancel: canManageMembership
+                ? () {
+                    Navigator.of(context).pop();
+                    _runMembershipSimpleAction(payload, 'cancel');
+                  }
+                : null,
           );
         },
       ),
@@ -1694,43 +2535,83 @@ class __CollectionSectionState extends State<_CollectionSection> {
     if (membershipId == null) {
       return;
     }
-    final confirmed = await showDialog<bool>(
+    final notesController = TextEditingController();
+    final submittedNotes = await showDialog<String?>(
       context: context,
-      builder: (context) => ConfirmationDialog(
-        title: '${_dashboardTitleCase(action)} Membership',
-        message: '${_dashboardTitleCase(action)} this membership now?',
-        confirmLabel: _dashboardTitleCase(action),
+      builder: (dialogContext) => DisposableControllerScope(
+        controllers: [notesController],
+        child: AlertDialog(
+          title: Text('${_dashboardTitleCase(action)} Membership'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${_dashboardTitleCase(action)} this membership now?'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: notesController,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Notes (optional)',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(null),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(notesController.text.trim()),
+              child: Text(_dashboardTitleCase(action)),
+            ),
+          ],
+        ),
       ),
     );
-    if (confirmed != true) {
+    if (submittedNotes == null) {
       return;
     }
     if (!mounted) {
       return;
     }
     final messenger = ScaffoldMessenger.of(context);
+    final optionalNotes = submittedNotes.isEmpty ? null : submittedNotes;
     try {
       switch (action) {
         case 'freeze':
-          await widget.repository.freezeMembership(membershipId);
+          await widget.repository.freezeMembership(
+            membershipId,
+            notes: optionalNotes,
+          );
           break;
         case 'reactivate':
-          await widget.repository.reactivateMembership(membershipId);
+          await widget.repository.reactivateMembership(
+            membershipId,
+            notes: optionalNotes,
+          );
           break;
         case 'cancel':
-          await widget.repository.cancelMembership(membershipId);
+          await widget.repository.cancelMembership(
+            membershipId,
+            notes: optionalNotes,
+          );
           break;
       }
       if (!mounted) {
         return;
       }
       await _load(reset: true);
+      final pastTense = switch (action) {
+        'freeze' => 'frozen',
+        'reactivate' => 'reactivated',
+        'cancel' => 'cancelled',
+        _ => '${action}d',
+      };
       messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Membership ${_dashboardTitleCase(action).toLowerCase()}d successfully.',
-          ),
-        ),
+        SnackBar(content: Text('Membership $pastTense successfully.')),
       );
     } catch (exception) {
       if (!mounted) {
@@ -1739,6 +2620,25 @@ class __CollectionSectionState extends State<_CollectionSection> {
       messenger.showSnackBar(
         SnackBar(content: Text(userFacingError(exception))),
       );
+    }
+  }
+
+  Future<void> _pickDateField(
+    BuildContext context,
+    TextEditingController controller, {
+    VoidCallback? onChanged,
+  }) async {
+    final now = DateTime.now();
+    final initial = DateTime.tryParse(controller.text.trim()) ?? now;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(1940),
+      lastDate: DateTime(now.year + 10),
+    );
+    if (picked != null) {
+      controller.text = DateFormat('yyyy-MM-dd').format(picked);
+      onChanged?.call();
     }
   }
 
@@ -1752,86 +2652,147 @@ class __CollectionSectionState extends State<_CollectionSection> {
     final startDate = TextEditingController(
       text: DateFormat('yyyy-MM-dd').format(DateTime.now()),
     );
-    final dueDate = TextEditingController(
-      text: membership['due_date']?.toString() ?? '',
-    );
+    final dueDate = TextEditingController(text: '');
     final amountPaid = TextEditingController(text: '0');
     final notes = TextEditingController();
+    var initialPaymentMode = 'cash';
     var busy = false;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => Padding(
-          padding: EdgeInsets.only(
-            left: 24,
-            right: 24,
-            top: 24,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Renew membership',
-                style: Theme.of(context).textTheme.headlineSmall,
+      builder: (context) => DisposableControllerScope(
+        controllers: [startDate, dueDate, amountPaid, notes],
+        child: StatefulBuilder(
+          builder: (context, setModalState) {
+          final hasPayment =
+              (double.tryParse(amountPaid.text.trim()) ?? 0) > 0;
+          return Padding(
+            padding: EdgeInsets.only(
+              left: 24,
+              right: 24,
+              top: 24,
+              bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Renew membership',
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: startDate,
+                    readOnly: true,
+                    onTap: () => _pickDateField(
+                      context,
+                      startDate,
+                      onChanged: () => setModalState(() {}),
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Start date',
+                      suffixIcon: Icon(Icons.calendar_today_rounded, size: 18),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: dueDate,
+                    readOnly: true,
+                    onTap: () => _pickDateField(
+                      context,
+                      dueDate,
+                      onChanged: () => setModalState(() {}),
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'Due date (optional)',
+                      suffixIcon: dueDate.text.trim().isEmpty
+                          ? const Icon(Icons.calendar_today_rounded, size: 18)
+                          : IconButton(
+                              onPressed: () =>
+                                  setModalState(() => dueDate.clear()),
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: amountPaid,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    onChanged: (_) => setModalState(() {}),
+                    decoration: const InputDecoration(labelText: 'Amount paid'),
+                  ),
+                  if (hasPayment) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: initialPaymentMode,
+                      decoration: const InputDecoration(
+                        labelText: 'Initial payment mode',
+                      ),
+                      items: const ['cash', 'upi', 'card', 'bank']
+                          .map(
+                            (mode) => DropdownMenuItem<String>(
+                              value: mode,
+                              child: Text(mode.toUpperCase()),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setModalState(() => initialPaymentMode = value);
+                        }
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: notes,
+                    decoration: const InputDecoration(labelText: 'Notes'),
+                  ),
+                  const SizedBox(height: 16),
+                  GradientButton(
+                    label: 'Renew',
+                    loading: busy,
+                    onPressed: () async {
+                      final navigator = Navigator.of(context);
+                      final messenger = ScaffoldMessenger.of(context);
+                      setModalState(() => busy = true);
+                      final paid =
+                          double.tryParse(amountPaid.text.trim()) ?? 0;
+                      try {
+                        await widget.repository.renewMembership(membershipId, {
+                          'start_date': startDate.text.trim(),
+                          'due_date': dueDate.text.trim().isEmpty
+                              ? null
+                              : dueDate.text.trim(),
+                          'amount_paid': paid,
+                          if (paid > 0)
+                            'initial_payment_mode': initialPaymentMode,
+                          'notes': notes.text.trim(),
+                        });
+                        if (!mounted) {
+                          return;
+                        }
+                        navigator.pop();
+                        await _load(reset: true);
+                      } catch (exception) {
+                        if (mounted) {
+                          messenger.showSnackBar(
+                            SnackBar(content: Text(userFacingError(exception))),
+                          );
+                          setModalState(() => busy = false);
+                        }
+                      }
+                    },
+                  ),
+                ],
               ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: startDate,
-                decoration: const InputDecoration(labelText: 'Start date'),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: dueDate,
-                decoration: const InputDecoration(labelText: 'Due date'),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: amountPaid,
-                decoration: const InputDecoration(labelText: 'Amount paid'),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: notes,
-                decoration: const InputDecoration(labelText: 'Notes'),
-              ),
-              const SizedBox(height: 16),
-              GradientButton(
-                label: 'Renew',
-                loading: busy,
-                onPressed: () async {
-                  final navigator = Navigator.of(context);
-                  final messenger = ScaffoldMessenger.of(context);
-                  setModalState(() => busy = true);
-                  try {
-                    await widget.repository.renewMembership(membershipId, {
-                      'start_date': startDate.text.trim(),
-                      'due_date': dueDate.text.trim().isEmpty
-                          ? null
-                          : dueDate.text.trim(),
-                      'amount_paid':
-                          double.tryParse(amountPaid.text.trim()) ?? 0,
-                      'notes': notes.text.trim(),
-                    });
-                    if (!mounted) {
-                      return;
-                    }
-                    navigator.pop();
-                    await _load(reset: true);
-                  } catch (exception) {
-                    if (mounted) {
-                      messenger.showSnackBar(
-                        SnackBar(content: Text(userFacingError(exception))),
-                      );
-                      setModalState(() => busy = false);
-                    }
-                  }
-                },
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
+      ),
       ),
     );
   }
@@ -1852,8 +2813,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => Padding(
+      builder: (context) => DisposableControllerScope(
+        controllers: [extraDays, dueDate, notes],
+        child: StatefulBuilder(
+          builder: (context, setModalState) => Padding(
           padding: EdgeInsets.only(
             left: 24,
             right: 24,
@@ -1870,12 +2833,28 @@ class __CollectionSectionState extends State<_CollectionSection> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: extraDays,
+                keyboardType: TextInputType.number,
                 decoration: const InputDecoration(labelText: 'Extra days'),
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: dueDate,
-                decoration: const InputDecoration(labelText: 'Due date'),
+                readOnly: true,
+                onTap: () => _pickDateField(
+                  context,
+                  dueDate,
+                  onChanged: () => setModalState(() {}),
+                ),
+                decoration: InputDecoration(
+                  labelText: 'Due date',
+                  suffixIcon: dueDate.text.trim().isEmpty
+                      ? const Icon(Icons.calendar_today_rounded, size: 18)
+                      : IconButton(
+                          onPressed: () =>
+                              setModalState(() => dueDate.clear()),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        ),
+                ),
               ),
               const SizedBox(height: 12),
               TextFormField(
@@ -1916,6 +2895,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -2458,18 +3438,35 @@ class __CollectionSectionState extends State<_CollectionSection> {
           final branch = snapshot.data ?? item;
           return _GymBranchDetailSheet(
             branch: branch,
-            onEdit: () async {
-              Navigator.of(context).pop();
-              await widget.onOpenForm(_AdminFormType.branch, prefill: branch);
+            repository: widget.repository,
+            canEdit: _canManageBranches,
+            onBranchUpdated: (updated) async {
+              await widget.onContextChanged?.call();
+              if (mounted) {
+                await _load(reset: true);
+              }
             },
-            onToggleStatus: () {
-              Navigator.of(context).pop();
-              _toggleBranchStatus(branch);
-            },
-            onDelete: () {
-              Navigator.of(context).pop();
-              _deleteBranch(branch);
-            },
+            onEdit: _canManageBranches
+                ? () async {
+                    Navigator.of(context).pop();
+                    await widget.onOpenForm(
+                      _AdminFormType.branch,
+                      prefill: branch,
+                    );
+                  }
+                : null,
+            onToggleStatus: _canManageBranches
+                ? () {
+                    Navigator.of(context).pop();
+                    _toggleBranchStatus(branch);
+                  }
+                : null,
+            onDelete: _canManageBranches
+                ? () {
+                    Navigator.of(context).pop();
+                    _deleteBranch(branch);
+                  }
+                : null,
           );
         },
       ),
@@ -2499,6 +3496,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
 
     try {
       await widget.repository.toggleBranchStatus(branchId);
+      await widget.onContextChanged?.call();
       if (!mounted) {
         return;
       }
@@ -2539,6 +3537,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
 
     try {
       await widget.repository.deleteBranch(branchId);
+      await widget.onContextChanged?.call();
       if (!mounted) {
         return;
       }
@@ -2592,18 +3591,28 @@ class __CollectionSectionState extends State<_CollectionSection> {
           final staff = snapshot.data ?? item;
           return _GymStaffDetailSheet(
             user: staff,
-            onEdit: () async {
-              Navigator.of(context).pop();
-              await widget.onOpenForm(_AdminFormType.staff, prefill: staff);
-            },
-            onActivateOrDeactivate: () {
-              Navigator.of(context).pop();
-              _toggleStaffStatus(staff);
-            },
-            onDelete: () {
-              Navigator.of(context).pop();
-              _deleteStaff(staff);
-            },
+            activeGymId: widget.repository.activeGymId,
+            onEdit: _canManageStaff
+                ? () async {
+                    Navigator.of(context).pop();
+                    await widget.onOpenForm(
+                      _AdminFormType.staff,
+                      prefill: staff,
+                    );
+                  }
+                : null,
+            onActivateOrDeactivate: _canManageStaff
+                ? () {
+                    Navigator.of(context).pop();
+                    _toggleStaffStatus(staff);
+                  }
+                : null,
+            onDelete: _canManageStaff
+                ? () {
+                    Navigator.of(context).pop();
+                    _deleteStaff(staff);
+                  }
+                : null,
           );
         },
       ),
@@ -2761,7 +3770,8 @@ class __CollectionSectionState extends State<_CollectionSection> {
                       onSubmitted: (_) => _load(reset: true),
                     ),
                   ),
-                  if (widget.destination.formType != null)
+                  if (widget.destination.formType != null &&
+                      _canCreateForDestination())
                     SizedBox(
                       width: 140,
                       child: AppPrimaryButton(
@@ -2771,6 +3781,25 @@ class __CollectionSectionState extends State<_CollectionSection> {
                         label: 'New',
                       ),
                     ),
+                  if (widget.destination.title == 'Members') ...[
+                    if (_canManageMembers)
+                      OutlinedButton.icon(
+                        onPressed: _state.loading ? null : _importMembersCsv,
+                        icon: const Icon(Icons.upload_file_rounded),
+                        label: const Text('Import CSV'),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: _exportMembersBusy ? null : _exportMembersCsv,
+                      icon: _exportMembersBusy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.download_rounded),
+                      label: const Text('Export CSV'),
+                    ),
+                  ],
                   if (widget.destination.title == 'Scheduled Reminders')
                     SizedBox(
                       width: 190,
@@ -2866,10 +3895,16 @@ class __CollectionSectionState extends State<_CollectionSection> {
                             item['approval_status']?.toString() ??
                             '';
 
+                        final isMembershipItem =
+                            widget.destination.title == 'Memberships' ||
+                            widget.destination.title == 'Dues' ||
+                            widget.destination.title == 'Custom Fees';
+
                         return RevealOnBuild(
                           delay: Duration(milliseconds: 40 * (index % 8)),
                           child: _CollectionRecordCard(
                             appUser: widget.appUser,
+                            activeGymId: widget.repository.activeGymId,
                             destinationTitle: widget.destination.title,
                             item: item,
                             title: title,
@@ -2878,31 +3913,83 @@ class __CollectionSectionState extends State<_CollectionSection> {
                                 widget.onOpenMemberDetail(item),
                             onCollectPayment: () => widget.onOpenForm(
                               _AdminFormType.payment,
-                              prefill: {
-                                'member_id': (item['id'] as num?)?.toInt(),
-                                'member_membership_id':
-                                    (item['current_membership_id'] as num?)
-                                        ?.toInt(),
-                              },
+                              prefill: isMembershipItem
+                                  ? {
+                                      'member_id':
+                                          (item['member_id'] as num?)
+                                              ?.toInt() ??
+                                          (_recordMap(item['member'])['id']
+                                                  as num?)
+                                              ?.toInt(),
+                                      'member_membership_id':
+                                          (item['id'] as num?)?.toInt(),
+                                    }
+                                  : {
+                                      'member_id':
+                                          (item['id'] as num?)?.toInt(),
+                                      'member_membership_id':
+                                          (item['current_membership_id']
+                                                  as num?)
+                                              ?.toInt() ??
+                                          (_recordMap(
+                                                    item['member_profile'],
+                                                  )['current_membership_id']
+                                                  as num?)
+                                              ?.toInt(),
+                                    },
                             ),
                             onSetCustomFee: () => widget.onOpenForm(
                               _AdminFormType.customFee,
-                              prefill: {
-                                'member_id':
-                                    ((item['member_id'] as num?)?.toInt()) ??
-                                    ((item['id'] as num?)?.toInt()),
-                                'member_membership_id':
-                                    ((item['current_membership_id'] as num?)
-                                        ?.toInt()) ??
-                                    ((item['id'] as num?)?.toInt()),
-                              },
+                              prefill: isMembershipItem
+                                  ? {
+                                      'member_id':
+                                          (item['member_id'] as num?)
+                                              ?.toInt() ??
+                                          (_recordMap(item['member'])['id']
+                                                  as num?)
+                                              ?.toInt(),
+                                      'member_membership_id':
+                                          (item['id'] as num?)?.toInt(),
+                                    }
+                                  : {
+                                      'member_id':
+                                          (item['id'] as num?)?.toInt(),
+                                      'member_membership_id':
+                                          (item['current_membership_id']
+                                                  as num?)
+                                              ?.toInt() ??
+                                          (_recordMap(
+                                                    item['member_profile'],
+                                                  )['current_membership_id']
+                                                  as num?)
+                                              ?.toInt(),
+                                    },
                             ),
-                            onMarkAttendance: () => widget.onOpenForm(
-                              _AdminFormType.attendance,
-                              prefill: {
-                                'member_id': (item['id'] as num?)?.toInt(),
-                              },
-                            ),
+                            onMarkAttendance: () {
+                              final memberProfile = _recordMap(
+                                item['member_profile'],
+                              );
+                              widget.onOpenForm(
+                                _AdminFormType.manualAttendance,
+                                prefill: {
+                                  'gym_id':
+                                      (memberProfile['gym_id'] as num?)
+                                          ?.toInt() ??
+                                      (item['gym_id'] as num?)?.toInt() ??
+                                      widget.repository.activeGymId,
+                                  'branch_id':
+                                      (memberProfile['branch_id'] as num?)
+                                          ?.toInt() ??
+                                      (item['branch_id'] as num?)?.toInt() ??
+                                      widget.repository.activeBranchId ??
+                                      _selectedMemberBranchId,
+                                  'member_id': (item['id'] as num?)?.toInt(),
+                                  'checked_in_at': DateTime.now()
+                                      .toIso8601String(),
+                                  'notes': 'Front-desk manual check-in',
+                                },
+                              );
+                            },
                             onAssignTrainer: () =>
                                 _showAssignTrainerSheet(item),
                             onRenewMembership: () => widget.onOpenForm(
@@ -2911,21 +3998,37 @@ class __CollectionSectionState extends State<_CollectionSection> {
                                 'member_id': (item['id'] as num?)?.toInt(),
                               },
                             ),
-                            onSendReminder: () => widget.onOpenForm(
-                              _AdminFormType.announcement,
-                              prefill: {
-                                'audience_type': 'selected_members',
-                                'member_ids':
-                                    ((item['id'] as num?)?.toInt() ?? 0)
-                                        .toString(),
-                                'title': 'Friendly reminder',
-                              },
-                            ),
+                            onSendReminder: () {
+                              final memberProfile = _recordMap(
+                                item['member_profile'],
+                              );
+                              widget.onOpenForm(
+                                _AdminFormType.announcement,
+                                prefill: {
+                                  'audience_type': 'selected_members',
+                                  'gym_id':
+                                      (memberProfile['gym_id'] as num?)
+                                          ?.toInt() ??
+                                      (item['gym_id'] as num?)?.toInt() ??
+                                      widget.repository.activeGymId,
+                                  'branch_id':
+                                      (memberProfile['branch_id'] as num?)
+                                          ?.toInt() ??
+                                      (item['branch_id'] as num?)?.toInt() ??
+                                      widget.repository.activeBranchId,
+                                  'member_ids':
+                                      ((item['id'] as num?)?.toInt() ?? 0)
+                                          .toString(),
+                                  'title': 'Friendly reminder',
+                                },
+                              );
+                            },
                             onAssignMembers: () =>
                                 _showAssignMemberToTrainerSheet(item),
                             onViewTrainerPerformance: () =>
                                 _showTrainerPerformanceSheet(item),
                             onDeactivateTrainer: () => _deactivateTrainer(item),
+                            onDeleteTrainer: () => _deleteTrainer(item),
                             onPlatformApprove: () =>
                                 _updatePlatformGym(item, 'approve'),
                             onPlatformReject: () =>
@@ -2963,23 +4066,36 @@ class __CollectionSectionState extends State<_CollectionSection> {
                               prefill: item,
                             ),
                             onStaffViewDetails: () => _showStaffDetail(item),
-                            onStaffToggle: () => _toggleStaffStatus(item),
-                            onStaffDelete: () => _deleteStaff(item),
-                            onStaffEdit: () => widget.onOpenForm(
-                              _AdminFormType.staff,
-                              prefill: item,
-                            ),
+                            onStaffToggle: _canManageStaff
+                                ? () => _toggleStaffStatus(item)
+                                : null,
+                            onStaffDelete: _canManageStaff
+                                ? () => _deleteStaff(item)
+                                : null,
+                            onStaffEdit: _canManageStaff
+                                ? () => widget.onOpenForm(
+                                    _AdminFormType.staff,
+                                    prefill: item,
+                                  )
+                                : null,
                             onBranchViewDetails: () => _showBranchDetail(item),
-                            onBranchToggle: () => _toggleBranchStatus(item),
-                            onBranchDelete: () => _deleteBranch(item),
-                            onBranchEdit: () => widget.onOpenForm(
-                              _AdminFormType.branch,
-                              prefill: item,
-                            ),
+                            onBranchToggle: _canManageBranches
+                                ? () => _toggleBranchStatus(item)
+                                : null,
+                            onBranchDelete: _canManageBranches
+                                ? () => _deleteBranch(item)
+                                : null,
+                            onBranchEdit: _canManageBranches
+                                ? () => widget.onOpenForm(
+                                    _AdminFormType.branch,
+                                    prefill: item,
+                                  )
+                                : null,
                             onMembershipPlanViewDetails: () =>
                                 _showMembershipPlanDetail(item),
-                            onMembershipPlanToggle: () =>
-                                _toggleMembershipPlanStatus(item),
+                            onMembershipPlanToggle: _canManagePlans
+                                ? () => _toggleMembershipPlanStatus(item)
+                                : null,
                             onMembershipViewDetails: () =>
                                 _showMembershipDetail(item),
                             onTap: widget.destination.title == 'Members'
@@ -3088,6 +4204,12 @@ class __CollectionSectionState extends State<_CollectionSection> {
       case 'catalog_inactive':
         params['status'] = 'inactive';
         break;
+      case 'reminders_pending':
+        params['status'] = 'pending';
+        break;
+      case 'reminders_sent':
+        params['status'] = 'sent';
+        break;
       case 'exercises_approved':
         params['review_status'] = 'approved';
         break;
@@ -3107,10 +4229,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
         params['media'] = 'missing';
         break;
       case 'trainers_active':
-        params['is_active'] = true;
+        params['status'] = 'active';
         break;
       case 'trainers_inactive':
-        params['is_active'] = false;
+        params['status'] = 'inactive';
         break;
       case 'gyms_pending':
         params['approval_status'] = 'pending';
@@ -3197,10 +4319,14 @@ class __CollectionSectionState extends State<_CollectionSection> {
       case 'Fitness Goals':
       case 'Trainer Specializations':
       case 'Banners':
-      case 'Scheduled Reminders':
         return const [
           _QuickFilterOption('catalog_active', 'Active'),
           _QuickFilterOption('catalog_inactive', 'Inactive'),
+        ];
+      case 'Scheduled Reminders':
+        return const [
+          _QuickFilterOption('reminders_pending', 'Pending'),
+          _QuickFilterOption('reminders_sent', 'Sent'),
         ];
       case 'Exercises':
         return const [
@@ -3377,7 +4503,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
   }
 
   Widget? _emptyStateAction(BuildContext context) {
-    if (widget.destination.formType == null) {
+    if (widget.destination.formType == null || !_canCreateForDestination()) {
       return null;
     }
 
@@ -3454,7 +4580,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   bool _customFeeEnabled = false;
   bool _joiningFeeWaived = false;
   String _discountType = 'none';
-  String? _lastScannedQrPayload;
+  Uint8List? _pickedProfilePhotoBytes;
+  String _publicListingApprovalStatus = 'approved';
   Map<String, dynamic> _membershipDetail = const {};
   List<Map<String, dynamic>> _paymentHistory = const [];
   List<Map<String, dynamic>> _customFeeAudits = const [];
@@ -3478,14 +4605,22 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   bool _showPricing = true;
   bool _trialAvailable = false;
   bool _contactVisible = true;
+  bool _womenFriendly = false;
+  bool _womenOnly = false;
   List<Map<String, dynamic>> _gymBranches = const [];
   List<Map<String, dynamic>> _gymTrainers = const [];
   List<Map<String, dynamic>> _gymMembers = const [];
   List<Map<String, dynamic>> _gymMemberMemberships = const [];
   List<Map<String, dynamic>> _gymMembershipPlans = const [];
+  List<Map<String, dynamic>> _commissionRecipients = const [];
+  List<Map<String, dynamic>> _commissionAllocations = const [];
   String _staffUserMode = 'new';
   String _trainerUserMode = 'new';
   String _memberUserMode = 'new';
+  bool _eligibleLookupBusy = false;
+  String? _eligibleLookupError;
+  List<Map<String, dynamic>> _eligibleUsers = const [];
+  Map<String, dynamic>? _selectedEligibleUser;
   final Set<int> _selectedBranchIds = <int>{};
   final Set<String> _selectedStaffPermissions = <String>{};
 
@@ -3501,6 +4636,47 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     'manage_staff',
   ];
 
+  static const Map<String, String> _staffPermissionLabels = <String, String>{
+    'view_billing': 'View Billing & Pending Dues',
+    'collect_payment': 'Collect Payments & Payouts',
+    'edit_custom_fee': 'Edit Custom Fees & Discounts',
+    'manage_attendance': 'Manage Attendance & Devices',
+    'manage_members': 'Manage Members & Self-Enrollment',
+    'manage_trainers': 'Manage Trainers & Assignments',
+    'send_announcements': 'Send Announcements & Campaigns',
+    'view_reports': 'View Reports & Audit Logs',
+    'manage_staff': 'Manage Staff & Gym Settings',
+  };
+
+  static const Map<String, List<String>> _staffPermissionGrantEquivalents =
+      <String, List<String>>{
+        'view_billing': ['view_billing', 'payment.view', 'payment.manage'],
+        'collect_payment': ['collect_payment', 'payment.manage'],
+        'edit_custom_fee': ['edit_custom_fee', 'payment.manage'],
+        'manage_attendance': ['manage_attendance', 'attendance.manage'],
+        'manage_members': [
+          'manage_members',
+          'member.manage',
+          'membership.manage',
+        ],
+        'manage_trainers': ['manage_trainers', 'trainer.manage'],
+        'send_announcements': [
+          'send_announcements',
+          'announcement.manage',
+          'notification.manage',
+        ],
+        'view_reports': ['view_reports', 'report.view', 'audit.view'],
+        'manage_staff': ['manage_staff', 'staff.manage', 'gym.settings.manage'],
+      };
+
+  static String _normalizeTimeText(Object? raw) {
+    final text = raw?.toString().trim() ?? '';
+    if (RegExp(r'^\d{2}:\d{2}:\d{2}$').hasMatch(text)) {
+      return text.substring(0, 5);
+    }
+    return text;
+  }
+
   TextEditingController controllerFor(String key, [String initialValue = '']) {
     return _controllers.putIfAbsent(key, () {
       final controller = TextEditingController(
@@ -3511,7 +4687,15 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         controller.addListener(_handleMembershipSelectionChanged);
       }
 
-      if (key == 'membership_plan_id' || key == 'start_date') {
+      if (key == 'membership_plan_id' ||
+          key == 'start_date' ||
+          key == 'pt_custom_fee' ||
+          key == 'discount_amount' ||
+          key == 'custom_fee_amount' ||
+          key == 'custom_joining_fee' ||
+          key == 'partial_month_fee' ||
+          key == 'amount_paid' ||
+          key == 'amount') {
         controller.addListener(() {
           if (mounted) {
             setState(() {});
@@ -3571,6 +4755,13 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       _seedPaymentState();
       _loadPaymentOptions();
     }
+    if (widget.type == _AdminFormType.manualAttendance) {
+      _loadManualAttendanceOptions();
+    }
+    if (widget.type == _AdminFormType.announcement) {
+      _seedAnnouncementState();
+      _loadAnnouncementOptions();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final membershipId = int.tryParse(
         widget.prefill['member_membership_id']?.toString() ??
@@ -3580,6 +4771,72 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         _loadMembershipSupportData(membershipId);
       }
     });
+  }
+
+  void _seedAnnouncementState() {
+    final defaultAudience = widget.userRole == 'platform_admin'
+        ? 'platform_wide'
+        : (widget.userRole == 'branch_manager'
+              ? 'branch_specific'
+              : 'gym_wide');
+    controllerFor(
+      'audience_type',
+      widget.prefill['audience_type']?.toString() ?? defaultAudience,
+    );
+    final gymId =
+        (widget.prefill['gym_id'] as num?)?.toInt() ??
+        widget.repository.activeGymId;
+    if (gymId != null) {
+      controllerFor('gym_id').text = gymId.toString();
+    }
+    final branchId =
+        (widget.prefill['branch_id'] as num?)?.toInt() ??
+        widget.repository.activeBranchId;
+    if (branchId != null) {
+      controllerFor('branch_id').text = branchId.toString();
+    }
+    controllerFor('member_ids', widget.prefill['member_ids']?.toString() ?? '');
+  }
+
+  Future<void> _loadAnnouncementOptions() async {
+    if (widget.userRole == 'platform_admin') {
+      return;
+    }
+    setState(() => _optionsLoading = true);
+    try {
+      final branches = await widget.repository.fetchCollection(
+        '/gym/branches',
+        perPage: 100,
+      );
+      if (!mounted) {
+        return;
+      }
+      if (controllerFor('gym_id').text.trim().isEmpty) {
+        final resolvedGymId =
+            widget.repository.activeGymId ??
+            (branches.items.isNotEmpty
+                ? (branches.items.first['gym_id'] as num?)?.toInt()
+                : null);
+        if (resolvedGymId != null) {
+          controllerFor('gym_id').text = resolvedGymId.toString();
+        }
+      }
+      if (widget.userRole == 'branch_manager' &&
+          controllerFor('branch_id').text.trim().isEmpty &&
+          branches.items.isNotEmpty) {
+        final firstBranchId = (branches.items.first['id'] as num?)?.toInt();
+        if (firstBranchId != null) {
+          controllerFor('branch_id').text = firstBranchId.toString();
+        }
+      }
+      setState(() => _gymBranches = branches.items);
+    } catch (_) {
+      // Optional branch dropdown fallback
+    } finally {
+      if (mounted) {
+        setState(() => _optionsLoading = false);
+      }
+    }
   }
 
   void _seedPlatformGymState() {
@@ -3624,6 +4881,16 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     _showPricing = widget.prefill['show_pricing'] != false;
     _trialAvailable = widget.prefill['trial_available'] == true;
     _contactVisible = widget.prefill['contact_visible'] != false;
+    if (widget.prefill['opening_time'] != null) {
+      controllerFor('opening_time').text = _normalizeTimeText(
+        widget.prefill['opening_time'],
+      );
+    }
+    if (widget.prefill['closing_time'] != null) {
+      controllerFor('closing_time').text = _normalizeTimeText(
+        widget.prefill['closing_time'],
+      );
+    }
   }
 
   Future<void> _loadPlatformGymOptions() async {
@@ -3650,6 +4917,304 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         setState(() => _optionsLoading = false);
       }
     }
+  }
+
+  Future<void> _loadManualAttendanceOptions() async {
+    setState(() => _optionsLoading = true);
+    try {
+      final results = await Future.wait([
+        widget.repository.fetchCollection('/gym/branches', perPage: 100),
+        widget.repository.fetchCollection('/gym/members', perPage: 100),
+      ]);
+      if (!mounted) {
+        return;
+      }
+      final branches = results[0].items;
+      final members = results[1].items;
+      if (controllerFor('gym_id').text.trim().isEmpty) {
+        final gymId =
+            widget.repository.activeGymId ??
+            (branches.isNotEmpty
+                ? (branches.first['gym_id'] as num?)?.toInt()
+                : null);
+        if (gymId != null) {
+          controllerFor('gym_id').text = gymId.toString();
+        }
+      }
+      if (controllerFor('branch_id').text.trim().isEmpty) {
+        final branchId =
+            widget.repository.activeBranchId ??
+            (branches.isNotEmpty
+                ? (branches.first['id'] as num?)?.toInt()
+                : null);
+        if (branchId != null) {
+          controllerFor('branch_id').text = branchId.toString();
+        }
+      }
+      setState(() {
+        _gymBranches = branches;
+        _gymMembers = members;
+      });
+    } catch (_) {
+      // Keep manual numeric fallback fields functional if options fail
+    } finally {
+      if (mounted) {
+        setState(() => _optionsLoading = false);
+      }
+    }
+  }
+
+  Future<void> _searchEligibleUsers(String targetType) async {
+    final query = controllerFor('eligible_lookup_query').text.trim();
+    if (query.length < 2) {
+      setState(
+        () => _eligibleLookupError = targetType == 'staff'
+            ? 'Enter at least 2 characters (email, name or phone) to search.'
+            : 'Enter the exact email address (at least 2 characters).',
+      );
+      return;
+    }
+    setState(() {
+      _eligibleLookupBusy = true;
+      _eligibleLookupError = null;
+    });
+    try {
+      final users = await widget.repository.searchEligibleUsers(
+        targetType: targetType,
+        query: query,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _eligibleUsers = users;
+        if (users.isEmpty) {
+          _eligibleLookupError =
+              'No eligible Gym Atlas users matched "$query".';
+        } else if (users.length == 1) {
+          _selectedEligibleUser = users.first;
+          controllerFor('existing_user_id').text =
+              users.first['id']?.toString() ?? '';
+        }
+      });
+    } catch (exception) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _eligibleLookupError = userFacingError(exception));
+    } finally {
+      if (mounted) {
+        setState(() => _eligibleLookupBusy = false);
+      }
+    }
+  }
+
+  Widget _buildEligibleUserLookupSection(
+    BuildContext context, {
+    required String targetType,
+  }) {
+    final searchLabel = targetType == 'staff'
+        ? 'Search email, name or phone'
+        : 'Enter exact email';
+    final selectedIdText = controllerFor('existing_user_id').text.trim();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: TextFormField(
+                controller: controllerFor('eligible_lookup_query'),
+                decoration: InputDecoration(
+                  labelText: searchLabel,
+                  hintText: searchLabel,
+                  prefixIcon: const Icon(Icons.person_search_rounded),
+                ),
+                onFieldSubmitted: (_) => _searchEligibleUsers(targetType),
+              ),
+            ),
+            const SizedBox(width: 10),
+            SizedBox(
+              height: 54,
+              child: OutlinedButton.icon(
+                onPressed: _eligibleLookupBusy
+                    ? null
+                    : () => _searchEligibleUsers(targetType),
+                icon: _eligibleLookupBusy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.search_rounded),
+                label: const Text('Lookup'),
+              ),
+            ),
+          ],
+        ),
+        if (_eligibleLookupError != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _eligibleLookupError!,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: AppColors.warning),
+          ),
+        ],
+        if (_eligibleUsers.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _eligibleUsers.map((candidate) {
+              final id = candidate['id']?.toString() ?? '';
+              final isSelected = selectedIdText == id && id.isNotEmpty;
+              final name = candidate['name']?.toString() ?? 'User #$id';
+              final contact =
+                  candidate['email']?.toString().isNotEmpty == true
+                  ? candidate['email'].toString()
+                  : (candidate['phone']?.toString() ?? '#$id');
+              return ChoiceChip(
+                selected: isSelected,
+                label: Text('$name • $contact'),
+                onSelected: (_) {
+                  setState(() {
+                    _selectedEligibleUser = candidate;
+                    controllerFor('existing_user_id').text = id;
+                  });
+                },
+              );
+            }).toList(),
+          ),
+        ],
+        FormField<String>(
+          key: ValueKey<String>('selected_user_$selectedIdText'),
+          initialValue: selectedIdText,
+          validator: (_) {
+            if (controllerFor('existing_user_id').text.trim().isEmpty) {
+              return 'Lookup and select an eligible user above';
+            }
+            return null;
+          },
+          builder: (state) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (selectedIdText.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.success.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: AppColors.success.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.verified_user_rounded,
+                        color: AppColors.success,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _selectedEligibleUser != null &&
+                                  _selectedEligibleUser!['id']?.toString() ==
+                                      selectedIdText
+                              ? 'Selected: ${_selectedEligibleUser!['name'] ?? 'User'} '
+                                    '(${_selectedEligibleUser!['email'] ?? _selectedEligibleUser!['phone'] ?? 'ID #$selectedIdText'})'
+                              : 'Selected user ID #$selectedIdText',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Clear selection',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () {
+                          setState(() {
+                            _selectedEligibleUser = null;
+                            controllerFor('existing_user_id').clear();
+                          });
+                        },
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (state.hasError) ...[
+                const SizedBox(height: 8),
+                Text(
+                  state.errorText!,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: AppColors.error),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInvitationNoticeBanner(
+    BuildContext context, {
+    required String roleLabel,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.primary.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.mark_email_unread_rounded,
+            color: AppColors.primary,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Gym Atlas automatically sends an approval invitation email and in-app invite so this $roleLabel can confirm and activate access.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _extractGalleryPhotoUrlsText(Map<String, dynamic> source) {
+    final directPhotos = source['photo_urls'];
+    if (directPhotos is List) {
+      final urls = directPhotos
+          .map((item) => item?.toString().trim() ?? '')
+          .where((item) => item.isNotEmpty)
+          .toList();
+      if (urls.isNotEmpty) {
+        return urls.join('\n');
+      }
+    }
+    final gallery = source['gallery_photos'];
+    if (gallery is List) {
+      final urls = gallery
+          .whereType<Map>()
+          .map((item) => item['image_url']?.toString().trim() ?? '')
+          .where((item) => item.isNotEmpty)
+          .toList();
+      if (urls.isNotEmpty) {
+        return urls.join('\n');
+      }
+    }
+    return '';
   }
 
   void _seedGymScopedState() {
@@ -3679,25 +5244,66 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         widget.prefill['pricing_visible'] == true;
     _trialAvailable = widget.prefill['trial_available'] == true;
     _contactVisible = widget.prefill['contact_visible'] == true;
+    _publicListingApprovalStatus =
+        (widget.prefill['public_listing_approval_status'] ??
+                widget.prefill['approval_status'] ??
+                'approved')
+            .toString();
+    _womenOnly = widget.prefill['women_only'] == true;
+    _womenFriendly = _womenOnly || widget.prefill['women_friendly'] == true;
+    if (widget.prefill['address_line'] == null &&
+        widget.prefill['address'] != null) {
+      controllerFor('address_line').text = widget.prefill['address'].toString();
+    }
+    if (widget.prefill['opening_time'] != null) {
+      controllerFor('opening_time').text = _normalizeTimeText(
+        widget.prefill['opening_time'],
+      );
+    }
+    if (widget.prefill['closing_time'] != null) {
+      controllerFor('closing_time').text = _normalizeTimeText(
+        widget.prefill['closing_time'],
+      );
+    }
+    final seededPhotos = _extractGalleryPhotoUrlsText(widget.prefill);
+    if (seededPhotos.isNotEmpty) {
+      controllerFor('photo_urls_text').text = seededPhotos;
+    }
   }
 
   Future<void> _loadGymScopedOptions() async {
     setState(() => _optionsLoading = true);
     try {
+      List<Map<String, dynamic>> catalogFacilities = const [];
+      try {
+        catalogFacilities = await widget.repository.fetchGymFacilities();
+      } catch (_) {
+        // Fall back to gym['facilities'] below on error
+      }
       final gym = await widget.repository.fetchGymProfile();
       if (!mounted) {
         return;
       }
-      _platformFacilities = (gym['facilities'] as List<dynamic>? ?? const [])
-          .map((entry) => _recordMap(entry))
-          .toList();
-      if (widget.prefill.isEmpty) {
+      _platformFacilities = catalogFacilities.isNotEmpty
+          ? catalogFacilities
+          : (gym['facilities'] as List<dynamic>? ?? const [])
+                .map((entry) => _recordMap(entry))
+                .toList();
+      if (widget.type == _AdminFormType.gymProfile && widget.prefill.isEmpty) {
         controllerFor('name').text = gym['name']?.toString() ?? '';
         controllerFor('description').text =
             gym['description']?.toString() ?? '';
+        controllerFor('contact_number').text =
+            gym['contact_number']?.toString() ?? '';
+        controllerFor('instagram_profile').text =
+            gym['instagram_profile']?.toString() ?? '';
         controllerFor('logo_url').text = gym['logo_url']?.toString() ?? '';
         controllerFor('cover_image_url').text =
             gym['cover_image_url']?.toString() ?? '';
+        final gymPhotosText = _extractGalleryPhotoUrlsText(gym);
+        if (gymPhotosText.isNotEmpty) {
+          controllerFor('photo_urls_text').text = gymPhotosText;
+        }
         controllerFor('address_line').text =
             gym['address_line']?.toString() ?? gym['address']?.toString() ?? '';
         controllerFor('city').text = gym['city']?.toString() ?? '';
@@ -3709,33 +5315,58 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         controllerFor('longitude').text = gym['longitude']?.toString() ?? '';
         controllerFor('timezone', 'Asia/Kolkata').text =
             gym['timezone']?.toString() ?? 'Asia/Kolkata';
-        controllerFor('opening_time').text =
-            gym['opening_time']?.toString() ?? '';
-        controllerFor('closing_time').text =
-            gym['closing_time']?.toString() ?? '';
+        controllerFor('opening_time').text = _normalizeTimeText(
+          gym['opening_time'],
+        );
+        controllerFor('closing_time').text = _normalizeTimeText(
+          gym['closing_time'],
+        );
+      } else if (widget.type == _AdminFormType.gymProfile &&
+          controllerFor('photo_urls_text').text.trim().isEmpty) {
+        final gymPhotosText = _extractGalleryPhotoUrlsText(gym);
+        if (gymPhotosText.isNotEmpty) {
+          controllerFor('photo_urls_text').text = gymPhotosText;
+        }
+      } else if (widget.type == _AdminFormType.branch &&
+          widget.prefill.isEmpty) {
+        controllerFor('country', 'India').text =
+            gym['country']?.toString() ?? 'India';
+        controllerFor('timezone', 'Asia/Kolkata').text =
+            gym['timezone']?.toString() ?? 'Asia/Kolkata';
       }
       if (widget.type == _AdminFormType.gymProfile ||
           widget.type == _AdminFormType.publicListing) {
-        _selectedFacilityIds
-          ..clear()
-          ..addAll(
-            (gym['facilities'] as List<dynamic>? ?? const [])
-                .map((entry) => _recordMap(entry)['id'])
-                .whereType<num>()
-                .map((entry) => entry.toInt()),
-          );
-        _selectedWeeklyOff
-          ..clear()
-          ..addAll(
-            (gym['weekly_off'] as List<dynamic>? ?? const []).map(
-              (entry) => entry.toString(),
-            ),
-          );
-        _publicListingEnabled = gym['public_listing_enabled'] == true;
-        _showPricing =
-            gym['show_pricing'] == true || gym['pricing_visible'] == true;
-        _trialAvailable = gym['trial_available'] == true;
-        _contactVisible = gym['contact_visible'] == true;
+        if (widget.prefill.isEmpty) {
+          _selectedFacilityIds
+            ..clear()
+            ..addAll(
+              (gym['facilities'] as List<dynamic>? ?? const [])
+                  .map((entry) => _recordMap(entry)['id'])
+                  .whereType<num>()
+                  .map((entry) => entry.toInt()),
+            );
+          _selectedWeeklyOff
+            ..clear()
+            ..addAll(
+              (gym['weekly_off'] as List<dynamic>? ?? const []).map(
+                (entry) => entry.toString(),
+              ),
+            );
+          _womenOnly = gym['women_only'] == true;
+          _womenFriendly = _womenOnly || gym['women_friendly'] == true;
+          _publicListingEnabled = gym['public_listing_enabled'] == true;
+          _showPricing =
+              gym['show_pricing'] == true || gym['pricing_visible'] == true;
+          _trialAvailable = gym['trial_available'] == true;
+          _contactVisible = gym['contact_visible'] == true;
+        }
+        _publicListingApprovalStatus =
+            (widget.prefill['public_listing_approval_status'] ??
+                    widget.prefill['approval_status'] ??
+                    gym['public_listing_approval_status'] ??
+                    gym['approval_status'] ??
+                    'approved')
+                .toString();
       }
       if (mounted) {
         setState(() {});
@@ -3754,6 +5385,16 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
 
   void _seedStaffState() {
     final isEditing = (widget.prefill['id'] as num?) != null;
+    final activeGymId = widget.repository.activeGymId;
+    final scopedAssignments =
+        (widget.prefill['staff_assignments'] as List<dynamic>? ?? const [])
+            .map((entry) => _recordMap(entry))
+            .where(
+              (assignment) =>
+                  activeGymId == null ||
+                  (assignment['gym_id'] as num?)?.toInt() == activeGymId,
+            )
+            .toList();
     _staffUserMode = isEditing
         ? 'new'
         : (widget.prefill['existing_user_id'] != null ? 'existing' : 'new');
@@ -3774,11 +5415,18 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           .whereType<num>()
           .map((entry) => entry.toInt())),
       ...((widget.prefill['branches'] as List<dynamic>? ?? const [])
-          .map((entry) => _recordMap(entry)['id'])
+          .map((entry) => _recordMap(entry))
+          .where(
+            (branch) =>
+                activeGymId == null ||
+                branch['gym_id'] == null ||
+                (branch['gym_id'] as num?)?.toInt() == activeGymId,
+          )
+          .map((branch) => branch['id'])
           .whereType<num>()
           .map((entry) => entry.toInt())),
-      ...((widget.prefill['staff_assignments'] as List<dynamic>? ?? const [])
-          .map((entry) => _recordMap(entry)['branch_id'])
+      ...(scopedAssignments
+          .map((entry) => entry['branch_id'])
           .whereType<num>()
           .map((entry) => entry.toInt())),
     };
@@ -3788,13 +5436,12 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     final customPermissions = <String>{
       ...((widget.prefill['custom_permissions'] as List<dynamic>? ?? const [])
           .map((entry) => entry.toString())),
-      ...((widget.prefill['staff_assignments'] as List<dynamic>? ?? const [])
-          .expand(
-            (entry) =>
-                (_recordMap(entry)['custom_permissions'] as List<dynamic>? ??
-                        const [])
-                    .map((permission) => permission.toString()),
-          )),
+      ...(scopedAssignments.expand(
+        (entry) =>
+            (entry['custom_permissions'] as List<dynamic>? ?? const []).map(
+              (permission) => permission.toString(),
+            ),
+      )),
     };
     _selectedStaffPermissions
       ..clear()
@@ -3828,6 +5475,13 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
 
   void _seedTrainerState() {
     final isEditing = (widget.prefill['id'] as num?) != null;
+    final profile = _recordMap(
+      widget.prefill['trainer_profile'] ??
+          widget.prefill['managed_trainer_profile'],
+    );
+    final assignedBranch = _recordMap(
+      profile['assigned_branch'] ?? profile['branch'],
+    );
     _trainerUserMode = isEditing
         ? 'new'
         : (widget.prefill['existing_user_id'] != null ? 'existing' : 'new');
@@ -3837,29 +5491,21 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     controllerFor('phone', widget.prefill['phone']?.toString() ?? '');
     controllerFor(
       'branch_id',
-      (_recordMap(widget.prefill['managed_trainer_profile'])['branch_id'] ??
+      (profile['branch_id'] ??
+                  assignedBranch['id'] ??
                   widget.prefill['branch_id'])
               ?.toString() ??
           '',
     );
     controllerFor(
       'profile_photo_url',
-      (_recordMap(
-                    widget.prefill['managed_trainer_profile'],
-                  )['profile_photo_url'] ??
+      (profile['profile_photo_url'] ??
                   widget.prefill['avatar'] ??
                   widget.prefill['profile_photo_url'])
               ?.toString() ??
           '',
     );
-    controllerFor(
-      'bio',
-      _recordMap(
-            widget.prefill['managed_trainer_profile'],
-          )['bio']?.toString() ??
-          '',
-    );
-    final profile = _recordMap(widget.prefill['managed_trainer_profile']);
+    controllerFor('bio', profile['bio']?.toString() ?? '');
     final specializations =
         (profile['specializations'] as List<dynamic>? ?? const [])
             .map((entry) => entry.toString())
@@ -3925,6 +5571,15 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     controllerFor('email', widget.prefill['email']?.toString() ?? '');
     controllerFor('phone', widget.prefill['phone']?.toString() ?? '');
     controllerFor('avatar', widget.prefill['avatar']?.toString() ?? '');
+    final rawDob =
+        (widget.prefill['date_of_birth'] ?? profile['date_of_birth'])
+            ?.toString() ??
+        '';
+    final parsedDob = DateTime.tryParse(rawDob);
+    controllerFor(
+      'date_of_birth',
+      parsedDob != null ? DateFormat('yyyy-MM-dd').format(parsedDob) : rawDob,
+    );
     controllerFor(
       'branch_id',
       (profile['branch_id'] ?? widget.prefill['branch_id'])?.toString() ?? '',
@@ -3942,7 +5597,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           widget.prefill['fitness_goal']?.toString() ??
           '',
     );
-    controllerFor('gender', profile['gender']?.toString() ?? '');
+    controllerFor(
+      'gender',
+      (profile['gender'] ?? widget.prefill['gender'])?.toString() ?? '',
+    );
     controllerFor(
       'height_cm',
       (profile['height_cm'] ?? widget.prefill['height_cm'])?.toString() ?? '',
@@ -3998,9 +5656,48 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     }
   }
 
+  bool get _canCreateGymWidePlan =>
+      widget.userRole == 'gym_owner' || widget.userRole == 'platform_admin';
+
+  void _syncPlanDurationFromBilling() {
+    final period = controllerFor('billing_period', 'month').text.trim();
+    final count =
+        (int.tryParse(controllerFor('billing_interval_count', '1').text) ?? 1)
+            .clamp(1, 24);
+    final computed = switch (period) {
+      'month' => 30 * count,
+      'quarter' => 90 * count,
+      'year' => 365 * count,
+      'week' => 7 * count,
+      'day' => count,
+      _ => null,
+    };
+    if (computed != null) {
+      controllerFor('duration_days').text = computed.toString();
+    }
+  }
+
   void _seedPlanState() {
-    controllerFor('branch_id', widget.prefill['branch_id']?.toString() ?? '');
+    final defaultBranchId = _canCreateGymWidePlan
+        ? ''
+        : (widget.repository.activeBranchId?.toString() ?? '');
+    controllerFor(
+      'branch_id',
+      widget.prefill['branch_id']?.toString() ?? defaultBranchId,
+    );
     controllerFor('name', widget.prefill['name']?.toString() ?? '');
+    controllerFor(
+      'billing_type',
+      widget.prefill['billing_type']?.toString() ?? 'paid',
+    );
+    controllerFor(
+      'billing_period',
+      widget.prefill['billing_period']?.toString() ?? 'month',
+    );
+    controllerFor(
+      'billing_interval_count',
+      (widget.prefill['billing_interval_count'] ?? 1).toString(),
+    );
     controllerFor(
       'duration_days',
       (widget.prefill['duration_days'] ?? 30).toString(),
@@ -4034,6 +5731,12 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       final gym = results[0] as Map<String, dynamic>;
       final branches = results[1] as PaginatedResponse<Map<String, dynamic>>;
       controllerFor('gym_id').text = gym['id']?.toString() ?? '';
+      if (!_canCreateGymWidePlan &&
+          controllerFor('branch_id').text.trim().isEmpty &&
+          branches.items.isNotEmpty) {
+        controllerFor('branch_id').text =
+            branches.items.first['id']?.toString() ?? '';
+      }
       setState(() {
         _gymBranches = branches.items;
       });
@@ -4087,9 +5790,26 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     controllerFor('notes', widget.prefill['notes']?.toString() ?? '');
   }
 
+  Future<void> _loadCommissionRecipients({int? branchId}) async {
+    try {
+      final recipients = await widget.repository.fetchCommissionRecipients(
+        branchId: branchId,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() => _commissionRecipients = recipients);
+    } catch (_) {
+      // Keep membership assignment working if compensation recipients cannot be fetched.
+    }
+  }
+
   Future<void> _loadMembershipAssignOptions() async {
     setState(() => _optionsLoading = true);
     try {
+      final initialBranchId =
+          int.tryParse(controllerFor('branch_id').text.trim()) ??
+          widget.repository.activeBranchId;
       final results = await Future.wait([
         widget.repository.fetchGymProfile(),
         widget.repository.fetchCollection('/gym/branches', perPage: 100),
@@ -4112,6 +5832,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         _gymMembers = members.items;
         _gymMembershipPlans = plans.items;
       });
+      await _loadCommissionRecipients(branchId: initialBranchId);
     } catch (exception) {
       if (!mounted) {
         return;
@@ -4129,56 +5850,55 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     try {
       final results = await Future.wait([
         widget.repository.fetchCollection('/gym/members', perPage: 100),
-        widget.repository.fetchCollection(
-          '/gym/memberships',
-          perPage: 100,
-          queryParameters: {'status': 'active'},
-        ),
+        widget.repository.fetchGymDues(page: 1, perPage: 100),
       ]);
       if (!mounted) {
         return;
       }
       final members = results[0].items;
-      final memberships = results[1].items;
+      final memberships = List<Map<String, dynamic>>.from(results[1].items);
+      final prefilledMembershipId = int.tryParse(
+        controllerFor('member_membership_id').text.trim(),
+      );
+      if (prefilledMembershipId != null &&
+          prefilledMembershipId > 0 &&
+          !memberships.any(
+            (m) => (m['id'] as num?)?.toInt() == prefilledMembershipId,
+          )) {
+        try {
+          final detail = await widget.repository.fetchMembershipDetail(
+            prefilledMembershipId,
+          );
+          final membership = Map<String, dynamic>.from(
+            detail['member_membership'] as Map? ?? detail,
+          );
+          if (membership['id'] != null) {
+            memberships.insert(0, membership);
+          }
+        } catch (_) {
+          // Ignore if prefilled membership cannot be fetched
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      final prefilledMembership = memberships
+          .where((item) => item['id'] == prefilledMembershipId)
+          .firstOrNull;
+      final selectedMember =
+          int.tryParse(controllerFor('member_id').text.trim()) ??
+          (prefilledMembership == null
+              ? null
+              : _paymentMembershipMemberId(prefilledMembership));
       setState(() {
         _gymMembers = members;
         _gymMemberMemberships = memberships;
-      });
-
-      final selectedMemberId = int.tryParse(
-        controllerFor('member_id').text.trim(),
-      );
-      if ((controllerFor('member_membership_id').text.trim()).isEmpty &&
-          selectedMemberId != null) {
-        final selectedMember = members.cast<Map<String, dynamic>?>().firstWhere(
-          (member) => (member?['id'] as num?)?.toInt() == selectedMemberId,
-          orElse: () => null,
-        );
-        final candidateMembershipId =
-            (_recordMap(
-                      selectedMember?['member_profile'],
-                    )['current_membership_id']
-                    as num?)
-                ?.toInt() ??
-            (_recordMap(selectedMember?['current_membership'])['id'] as num?)
-                ?.toInt();
-        final fallbackMembership = memberships
-            .cast<Map<String, dynamic>?>()
-            .firstWhere(
-              (membership) =>
-                  (membership?['member_id'] as num?)?.toInt() ==
-                  selectedMemberId,
-              orElse: () => null,
-            );
-        final resolvedMembershipId =
-            candidateMembershipId ??
-            (fallbackMembership?['id'] as num?)?.toInt();
-        if (resolvedMembershipId != null) {
-          controllerFor('member_membership_id').text = resolvedMembershipId
-              .toString();
-          await _loadMembershipSupportData(resolvedMembershipId);
+        controllerFor('member_id').text = selectedMember?.toString() ?? '';
+        if (prefilledMembership == null ||
+            _paymentMembershipMemberId(prefilledMembership) != selectedMember) {
+          controllerFor('member_membership_id').text = '';
         }
-      }
+      });
     } catch (exception) {
       if (!mounted) {
         return;
@@ -4243,6 +5963,19 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     if (!_formKey.currentState!.validate()) {
       return;
     }
+    if (widget.type == _AdminFormType.staff &&
+        controllerFor('role', 'gym_staff').text == 'branch_manager' &&
+        _selectedBranchIds.isEmpty) {
+      setState(
+        () => _submitError = 'Select at least one branch for a branch manager.',
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select at least one branch for a branch manager.'),
+        ),
+      );
+      return;
+    }
 
     setState(() {
       _busy = true;
@@ -4250,6 +5983,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     });
     try {
       Map<String, dynamic>? savedPlatformGym;
+      String? postPopSnackMessage;
       switch (widget.type) {
         case _AdminFormType.platformGym:
           final gymId = (widget.prefill['id'] as num?)?.toInt();
@@ -4285,11 +6019,27 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         case _AdminFormType.platformReports:
           break;
         case _AdminFormType.gymProfile:
+          final photoUrls = controllerFor('photo_urls_text').text
+              .split(RegExp(r'[\r\n]+'))
+              .map((url) => url.trim())
+              .where((url) => url.isNotEmpty)
+              .toList();
+          final openingTime = _normalizeTimeText(
+            controllerFor('opening_time').text,
+          );
+          final closingTime = _normalizeTimeText(
+            controllerFor('closing_time').text,
+          );
           await widget.repository.updateGymProfile({
             'name': controllerFor('name').text.trim(),
             'description': controllerFor('description').text.trim(),
+            'contact_number': controllerFor('contact_number').text.trim(),
+            'instagram_profile': controllerFor('instagram_profile').text.trim(),
+            'women_friendly': _womenFriendly || _womenOnly,
+            'women_only': _womenOnly,
             'logo_url': controllerFor('logo_url').text.trim(),
             'cover_image_url': controllerFor('cover_image_url').text.trim(),
+            'photo_urls': photoUrls,
             'address_line': controllerFor('address_line').text.trim(),
             'city': controllerFor('city').text.trim(),
             'state': controllerFor('state').text.trim(),
@@ -4300,14 +6050,20 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               controllerFor('longitude').text.trim(),
             ),
             'timezone': controllerFor('timezone', 'Asia/Kolkata').text.trim(),
-            'opening_time': controllerFor('opening_time').text.trim(),
-            'closing_time': controllerFor('closing_time').text.trim(),
+            'opening_time': openingTime.isEmpty ? null : openingTime,
+            'closing_time': closingTime.isEmpty ? null : closingTime,
             'weekly_off': _selectedWeeklyOff.toList(),
             'facility_ids': _selectedFacilityIds.toList(),
           });
           break;
         case _AdminFormType.branch:
           final branchId = (widget.prefill['id'] as num?)?.toInt();
+          final branchOpening = _normalizeTimeText(
+            controllerFor('opening_time').text,
+          );
+          final branchClosing = _normalizeTimeText(
+            controllerFor('closing_time').text,
+          );
           final branchPayload = {
             'name': controllerFor('name').text.trim(),
             'slug': controllerFor('slug').text.trim(),
@@ -4321,8 +6077,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               controllerFor('longitude').text.trim(),
             ),
             'timezone': controllerFor('timezone', 'Asia/Kolkata').text.trim(),
-            'opening_time': controllerFor('opening_time').text.trim(),
-            'closing_time': controllerFor('closing_time').text.trim(),
+            'opening_time': branchOpening.isEmpty ? null : branchOpening,
+            'closing_time': branchClosing.isEmpty ? null : branchClosing,
             'weekly_off': _selectedWeeklyOff.toList(),
             'facility_ids': _selectedFacilityIds.toList(),
             'is_active':
@@ -4366,9 +6122,16 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             }
           }
           if (staffId == null) {
-            await widget.repository.createStaff(payload);
+            await widget.repository.createStaff(
+              payload,
+              profilePhotoBytes: _pickedProfilePhotoBytes,
+            );
           } else {
-            await widget.repository.updateStaff(staffId, payload);
+            await widget.repository.updateStaff(
+              staffId,
+              payload,
+              profilePhotoBytes: _pickedProfilePhotoBytes,
+            );
           }
           break;
         case _AdminFormType.trainer:
@@ -4409,21 +6172,25 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             if (controllerFor('phone').text.trim().isNotEmpty) {
               payload['phone'] = controllerFor('phone').text.trim();
             }
-            if (controllerFor('password').text.trim().isNotEmpty) {
-              payload['password'] = controllerFor('password').text.trim();
-              payload['password_confirmation'] = controllerFor(
-                'password_confirmation',
-              ).text.trim();
-            }
           }
           if (trainerId == null) {
-            await widget.repository.createTrainer(payload);
+            await widget.repository.createTrainer(
+              payload,
+              profilePhotoBytes: _pickedProfilePhotoBytes,
+            );
+            postPopSnackMessage = 'Trainer invitation sent';
           } else {
-            await widget.repository.updateTrainer(trainerId, payload);
+            await widget.repository.updateTrainer(
+              trainerId,
+              payload,
+              profilePhotoBytes: _pickedProfilePhotoBytes,
+            );
           }
           break;
         case _AdminFormType.member:
           final memberId = (widget.prefill['id'] as num?)?.toInt();
+          final dobText = controllerFor('date_of_birth').text.trim();
+          final genderText = controllerFor('gender').text.trim();
           final payload = <String, dynamic>{
             'avatar': controllerFor('avatar').text.trim(),
             'branch_id': int.tryParse(controllerFor('branch_id').text.trim()),
@@ -4431,7 +6198,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               controllerFor('assigned_trainer_user_id').text.trim(),
             ),
             'fitness_goal': controllerFor('fitness_goal').text.trim(),
-            'gender': controllerFor('gender').text.trim(),
+            'gender': genderText.isEmpty ? null : genderText,
+            if (dobText.isNotEmpty) 'date_of_birth': dobText,
             'height_cm': double.tryParse(
               controllerFor('height_cm').text.trim(),
             ),
@@ -4462,31 +6230,54 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             if (controllerFor('phone').text.trim().isNotEmpty) {
               payload['phone'] = controllerFor('phone').text.trim();
             }
-            if (controllerFor('password').text.trim().isNotEmpty) {
-              payload['password'] = controllerFor('password').text.trim();
-              payload['password_confirmation'] = controllerFor(
-                'password_confirmation',
-              ).text.trim();
-            }
           }
           if (memberId == null) {
-            await widget.repository.createMember(payload);
+            await widget.repository.createMember(
+              payload,
+              profilePhotoBytes: _pickedProfilePhotoBytes,
+            );
+            postPopSnackMessage = 'Enrollment invitation sent';
           } else {
-            await widget.repository.updateMember(memberId, payload);
+            await widget.repository.updateMember(
+              memberId,
+              payload,
+              profilePhotoBytes: _pickedProfilePhotoBytes,
+            );
           }
           break;
         case _AdminFormType.plan:
           final planId = (widget.prefill['id'] as num?)?.toInt();
+          final billingType = controllerFor('billing_type', 'paid').text.trim();
+          final billingPeriod = controllerFor(
+            'billing_period',
+            'month',
+          ).text.trim();
+          final billingIntervalCount =
+              (int.tryParse(
+                        controllerFor(
+                          'billing_interval_count',
+                          '1',
+                        ).text.trim(),
+                      ) ??
+                      1)
+                  .clamp(1, 24);
           final payload = {
             'gym_id': int.tryParse(controllerFor('gym_id').text),
             'branch_id': int.tryParse(controllerFor('branch_id').text),
             'name': controllerFor('name').text.trim(),
+            'billing_type': billingType,
+            'billing_period': billingPeriod,
+            'billing_interval_count': billingIntervalCount,
             'duration_days':
                 int.tryParse(controllerFor('duration_days').text.trim()) ?? 30,
-            'plan_price':
-                double.tryParse(controllerFor('plan_price').text.trim()) ?? 0,
-            'joining_fee':
-                double.tryParse(controllerFor('joining_fee').text.trim()) ?? 0,
+            'plan_price': billingType == 'free'
+                ? 0
+                : (double.tryParse(controllerFor('plan_price').text.trim()) ??
+                      0),
+            'joining_fee': billingType == 'free'
+                ? 0
+                : (double.tryParse(controllerFor('joining_fee').text.trim()) ??
+                      0),
             'pt_included': controllerFor('pt_included', 'false').text == 'true',
             'description': controllerFor('description').text.trim(),
             'status': controllerFor('status', 'active').text,
@@ -4501,6 +6292,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           final selectedMemberId = int.tryParse(
             controllerFor('member_id').text,
           );
+          final computedExpiry = _computedMembershipExpiryDate();
+          final dueDateText = controllerFor('due_date').text.trim();
           final payload = {
             'gym_id': int.tryParse(controllerFor('gym_id').text),
             'branch_id': int.tryParse(controllerFor('branch_id').text),
@@ -4512,13 +6305,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               'start_date',
               DateFormat('yyyy-MM-dd').format(DateTime.now()),
             ).text,
-            'expiry_date': controllerFor('expiry_date').text.trim().isEmpty
-                ? null
-                : controllerFor('expiry_date').text.trim(),
-            'due_date': controllerFor(
-              'due_date',
-              DateFormat('yyyy-MM-dd').format(DateTime.now()),
-            ).text,
+            'expiry_date': computedExpiry == '--' ? null : computedExpiry,
+            'due_date': dueDateText.isEmpty ? null : dueDateText,
             'amount_paid':
                 double.tryParse(
                   controllerFor('amount_paid', '0').text.trim(),
@@ -4545,6 +6333,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             'pt_custom_fee':
                 double.tryParse(controllerFor('pt_custom_fee', '0').text) ?? 0,
             'custom_fee_reason': controllerFor('custom_fee_reason').text,
+            if ((double.tryParse(controllerFor('pt_custom_fee', '0').text) ??
+                        0) >
+                    0 &&
+                _commissionAllocations.isNotEmpty)
+              'commissions': _commissionAllocations,
           };
           if (selectedMemberId != null) {
             await widget.repository.assignMembershipForMember(
@@ -4557,6 +6350,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           break;
         case _AdminFormType.customFee:
           final memberId = (widget.prefill['member_id'] as num?)?.toInt();
+          final dueDateText = controllerFor('due_date').text.trim();
           final customFeePayload = {
             'member_membership_id': int.tryParse(
               controllerFor('member_membership_id').text,
@@ -4582,7 +6376,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                 double.tryParse(controllerFor('pt_custom_fee', '0').text) ?? 0,
             'amount_paid':
                 double.tryParse(controllerFor('amount_paid', '0').text) ?? 0,
-            'due_date': controllerFor('due_date').text,
+            'due_date': dueDateText.isEmpty ? null : dueDateText,
             'custom_fee_reason': controllerFor('custom_fee_reason').text,
           };
           if (memberId != null) {
@@ -4603,10 +6397,9 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           );
           final paymentAmount =
               double.tryParse(controllerFor('amount').text.trim()) ?? 0;
-          if (membershipId == null || membershipId <= 0) {
-            throw Exception(
-              'Select an active membership before collecting payment.',
-            );
+          if (membershipId == null ||
+              !_availablePaymentMemberships().any((item) => item['id'] == membershipId)) {
+            throw Exception('Select an unpaid membership for this member.');
           }
           if (paymentAmount <= 0) {
             throw Exception('Enter a payment amount greater than zero.');
@@ -4624,54 +6417,62 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           });
           break;
         case _AdminFormType.manualAttendance:
+          final checkedInText = controllerFor('checked_in_at').text.trim();
           await widget.repository.manualAttendance({
-            'gym_id': int.tryParse(controllerFor('gym_id').text),
+            'gym_id':
+                int.tryParse(controllerFor('gym_id').text) ??
+                widget.repository.activeGymId,
             'branch_id': int.tryParse(controllerFor('branch_id').text),
             'member_id': int.tryParse(controllerFor('member_id').text),
-            'checked_in_at': controllerFor(
-              'checked_in_at',
-              DateTime.now().toIso8601String(),
-            ).text,
+            if (checkedInText.isNotEmpty) 'checked_in_at': checkedInText,
             'notes': controllerFor('notes').text,
             'source_device': 'flutter_admin_app',
           });
           break;
         case _AdminFormType.announcement:
+          final audienceType = controllerFor(
+            'audience_type',
+            widget.userRole == 'platform_admin'
+                ? 'platform_wide'
+                : (widget.userRole == 'branch_manager'
+                      ? 'branch_specific'
+                      : 'gym_wide'),
+          ).text.trim();
+          final resolvedGymId =
+              int.tryParse(controllerFor('gym_id').text.trim()) ??
+              widget.repository.activeGymId;
+          final resolvedBranchId =
+              int.tryParse(controllerFor('branch_id').text.trim()) ??
+              widget.repository.activeBranchId;
+          final memberIds = controllerFor('member_ids').text
+              .split(',')
+              .map((item) => int.tryParse(item.trim()))
+              .whereType<int>()
+              .toList();
           await widget.repository.publishAnnouncement(widget.userRole, {
-            'title': controllerFor('title').text,
-            'message': controllerFor('message').text,
-            'audience_type': controllerFor(
-              'audience_type',
-              widget.userRole == 'platform_admin'
-                  ? 'platform_wide'
-                  : 'gym_wide',
-            ).text,
-            'gym_id': int.tryParse(controllerFor('gym_id').text),
-            'branch_id': int.tryParse(controllerFor('branch_id').text),
-            'member_ids': controllerFor('member_ids').text
-                .split(',')
-                .map((item) => int.tryParse(item.trim()))
-                .whereType<int>()
-                .toList(),
+            'title': controllerFor('title').text.trim(),
+            'message': controllerFor('message').text.trim(),
+            'audience_type': audienceType,
+            if (resolvedGymId != null) 'gym_id': resolvedGymId,
+            if (audienceType != 'gym_wide' &&
+                audienceType != 'platform_wide' &&
+                resolvedBranchId != null)
+              'branch_id': resolvedBranchId,
+            if (memberIds.isNotEmpty) 'member_ids': memberIds,
           });
           break;
         case _AdminFormType.attendance:
-          await widget.repository.scanAttendance({
-            'gym_id': int.tryParse(controllerFor('gym_id').text),
-            'branch_id': int.tryParse(controllerFor('branch_id').text),
-            'qr_payload': controllerFor('qr_payload').text,
-            'notes': controllerFor('notes').text,
-            'source_device': 'flutter_admin_app',
-          });
           break;
         case _AdminFormType.publicListing:
-          await widget.repository.updateGymPublicListingSettings({
-            'public_listing_enabled': _publicListingEnabled,
-            'show_pricing': _showPricing,
-            'pricing_visible': _showPricing,
-            'trial_available': _trialAvailable,
-            'contact_visible': _contactVisible,
-          });
+          final response = await widget.repository
+              .updateGymPublicListingSettings({
+                'public_listing_enabled': _publicListingEnabled,
+                'show_pricing': _showPricing,
+                'pricing_visible': _showPricing,
+                'trial_available': _trialAvailable,
+                'contact_visible': _contactVisible,
+              });
+          postPopSnackMessage = response['message']?.toString();
           break;
       }
 
@@ -4682,7 +6483,14 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       if (!mounted) {
         return;
       }
-      Navigator.of(context).pop();
+      Navigator.of(context).pop(true);
+      if (postPopSnackMessage != null &&
+          postPopSnackMessage.trim().isNotEmpty &&
+          widget.parentContext.mounted) {
+        ScaffoldMessenger.of(widget.parentContext).showSnackBar(
+          SnackBar(content: Text(postPopSnackMessage)),
+        );
+      }
       if (savedPlatformGym != null && savedPlatformGym['id'] != null) {
         if (!widget.parentContext.mounted) {
           return;
@@ -5103,16 +6911,21 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           _field('Phone', 'phone', required: false),
         ]);
       case _AdminFormType.platformFacility:
+        final currentFacilityStatus = controllerFor(
+          'status',
+          widget.prefill['status']?.toString() ?? 'active',
+        ).text;
         return [
           ...textFields([
             _field('Facility name', 'name'),
             _field('Icon', 'icon', required: false),
           ]),
           DropdownButtonFormField<String>(
-            initialValue: controllerFor(
-              'status',
-              widget.prefill['status']?.toString() ?? 'active',
-            ).text,
+            initialValue: const ['active', 'inactive'].contains(
+                  currentFacilityStatus,
+                )
+                ? currentFacilityStatus
+                : 'active',
             decoration: const InputDecoration(labelText: 'Status'),
             items: const [
               DropdownMenuItem(value: 'active', child: Text('Active')),
@@ -5133,8 +6946,23 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       case _AdminFormType.platformReports:
         return const [];
       case _AdminFormType.customFee:
+        final isEmbeddedInAssign =
+            widget.type == _AdminFormType.membershipAssign;
+        final selectedCustomFeeMembershipVal = controllerFor(
+          'member_membership_id',
+        ).text.trim();
+        final customFeeMembershipMatches = _memberCustomFeeMemberships.any(
+          (m) => m['id']?.toString() == selectedCustomFeeMembershipVal,
+        );
+        final resolvedDiscountType = const [
+          'none',
+          'fixed',
+          'percentage',
+        ].contains(_discountType)
+            ? _discountType
+            : 'none';
         return [
-          if (_customFeeMemberName != null)
+          if (!isEmbeddedInAssign && _customFeeMemberName != null)
             _formSection(
               context,
               title: 'Member Pricing Context',
@@ -5150,10 +6978,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   const SizedBox(height: 12),
                   if (_memberCustomFeeMemberships.isNotEmpty)
                     DropdownButtonFormField<String>(
-                      initialValue:
-                          controllerFor('member_membership_id').text.isEmpty
-                          ? null
-                          : controllerFor('member_membership_id').text,
+                      initialValue: customFeeMembershipMatches
+                          ? selectedCustomFeeMembershipVal
+                          : null,
+                      isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Selected membership',
                       ),
@@ -5163,6 +6991,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                               value: membership['id']?.toString(),
                               child: Text(
                                 '${_recordMap(membership['membership_plan'])['name'] ?? 'Plan'} • ${membership['status'] ?? '--'}',
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           )
@@ -5186,86 +7015,142 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                 ],
               ),
             ),
-          if (_customFeeMemberName != null) const SizedBox(height: 16),
-          _field(
-            'Default plan price',
-            'default_plan_price',
-            required: widget.type != _AdminFormType.membershipAssign,
-          ),
-          _switchTile(
-            'Enable custom fee',
-            _customFeeEnabled,
-            (value) => setState(() => _customFeeEnabled = value),
-          ),
-          _field('Custom amount', 'custom_fee_amount', required: false),
-          DropdownButtonFormField<String>(
-            initialValue: _discountType,
-            items: const [
-              DropdownMenuItem(value: 'none', child: Text('No discount')),
-              DropdownMenuItem(value: 'fixed', child: Text('Fixed discount')),
-              DropdownMenuItem(
-                value: 'percentage',
-                child: Text('Percentage discount'),
-              ),
-            ],
-            onChanged: (value) =>
-                setState(() => _discountType = value ?? 'none'),
-            decoration: const InputDecoration(labelText: 'Discount type'),
-          ),
-          const SizedBox(height: 14),
-          _field('Discount amount', 'discount_amount', required: false),
-          _switchTile(
-            'Joining fee waived',
-            _joiningFeeWaived,
-            (value) => setState(() => _joiningFeeWaived = value),
-          ),
-          _field('Custom joining fee', 'custom_joining_fee', required: false),
-          _field('Partial month fee', 'partial_month_fee', required: false),
-          _field('PT custom trainer fee', 'pt_custom_fee', required: false),
-          _field(
-            'Final payable',
-            'final_payable_amount',
-            required: widget.type != _AdminFormType.membershipAssign,
-          ),
-          _field('Paid amount', 'amount_paid', required: false),
-          _field(
-            'Due amount',
-            'due_amount',
-            required: widget.type != _AdminFormType.membershipAssign,
-          ),
-          _field('Due date (YYYY-MM-DD)', 'due_date', required: false),
-          _field('Reason', 'custom_fee_reason', required: _customFeeEnabled),
-          if (widget.type != _AdminFormType.membershipAssign &&
-              _customFeeMemberName == null)
-            _field(
-              'Audit history reference membership id',
-              'member_membership_id',
+          if (!isEmbeddedInAssign && _customFeeMemberName != null)
+            const SizedBox(height: 16),
+          _formSection(
+            context,
+            title: 'Custom Fee & Discounts',
+            subtitle:
+                'Configure custom base pricing, discounts, joining fee overrides, and PT add-ons.',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _switchTile(
+                  'Enable custom fee',
+                  _customFeeEnabled,
+                  (value) => setState(() => _customFeeEnabled = value),
+                ),
+                _field('Custom amount', 'custom_fee_amount', required: false),
+                const SizedBox(height: 14),
+                _responsiveRow(
+                  DropdownButtonFormField<String>(
+                    initialValue: resolvedDiscountType,
+                    isExpanded: true,
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'none',
+                        child: Text('No discount'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'fixed',
+                        child: Text('Fixed discount'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'percentage',
+                        child: Text('Percentage discount'),
+                      ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => _discountType = value ?? 'none'),
+                    decoration: const InputDecoration(
+                      labelText: 'Discount type',
+                    ),
+                  ),
+                  _field('Discount amount', 'discount_amount', required: false),
+                ),
+                const SizedBox(height: 10),
+                _switchTile(
+                  'Joining fee waived',
+                  _joiningFeeWaived,
+                  (value) => setState(() => _joiningFeeWaived = value),
+                ),
+                _responsiveRow(
+                  _field(
+                    'Custom joining fee',
+                    'custom_joining_fee',
+                    required: false,
+                  ),
+                  _field(
+                    'Partial month fee',
+                    'partial_month_fee',
+                    required: false,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _field(
+                  'PT custom trainer fee',
+                  'pt_custom_fee',
+                  required: false,
+                ),
+                if (!isEmbeddedInAssign) ...[
+                  const SizedBox(height: 14),
+                  _responsiveRow(
+                    _field('Paid amount', 'amount_paid', required: false),
+                    _dateField(
+                      'Due date (YYYY-MM-DD)',
+                      'due_date',
+                      required: false,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                _field(
+                  'Reason',
+                  'custom_fee_reason',
+                  required: _customFeeEnabled,
+                ),
+                if (!isEmbeddedInAssign &&
+                    _customFeeMemberName == null &&
+                    selectedCustomFeeMembershipVal.isEmpty) ...[
+                  const SizedBox(height: 14),
+                  _field('Membership ID', 'member_membership_id'),
+                ],
+              ],
             ),
+          ),
         ];
       case _AdminFormType.payment:
         final availableMemberships = _availablePaymentMemberships();
         final canCollectPayment =
             widget.appUser.activeRole == 'gym_owner' ||
             widget.appUser.activeRole == 'branch_manager' ||
-            widget.appUser.hasAnyPermission(['collect_payment']);
+            widget.appUser.hasAnyPermission([
+              'payment.manage',
+              'collect_payment',
+            ]);
+        final selectedPaymentMemberVal = controllerFor('member_id').text.trim();
+        final paymentMemberMatches = _gymMembers.any(
+          (m) => m['id']?.toString() == selectedPaymentMemberVal,
+        );
+        final selectedPaymentMembershipVal = controllerFor(
+          'member_membership_id',
+        ).text.trim();
+        final paymentMembershipMatches = availableMemberships.any(
+          (m) => m['id']?.toString() == selectedPaymentMembershipVal,
+        );
+        final selectedPaymentMode = controllerFor('payment_mode', 'cash').text;
         return [
           _formSection(
             context,
             title: 'Collect Payment',
             subtitle:
-                'Select the member and active membership, then record the incoming amount against the current due.',
+                'Select the member and unpaid membership, then record the incoming amount against the current due.',
             child: Column(
               children: [
                 DropdownButtonFormField<String>(
-                  initialValue: controllerFor('member_id').text.isEmpty
-                      ? null
-                      : controllerFor('member_id').text,
+                  initialValue: paymentMemberMatches
+                      ? selectedPaymentMemberVal
+                      : null,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Member'),
                   items: _gymMembers
                       .map(
                         (member) => DropdownMenuItem<String>(
                           value: member['id']?.toString(),
-                          child: Text(member['name']?.toString() ?? 'Member'),
+                          child: Text(
+                            member['name']?.toString() ?? 'Member',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       )
                       .toList(),
@@ -5278,14 +7163,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                           if (selectedMemberId == null) {
                             return;
                           }
-                          final membership = _availablePaymentMemberships()
-                              .cast<Map<String, dynamic>?>()
-                              .firstWhere(
-                                (record) =>
-                                    (record?['member_id'] as num?)?.toInt() ==
-                                    selectedMemberId,
-                                orElse: () => null,
-                              );
+                          final eligible = _availablePaymentMemberships();
+                          final membership = eligible.length == 1 ? eligible.single : null;
                           final membershipId = (membership?['id'] as num?)
                               ?.toInt();
                           if (membershipId != null) {
@@ -5301,19 +7180,25 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  initialValue:
-                      controllerFor('member_membership_id').text.isEmpty
-                      ? null
-                      : controllerFor('member_membership_id').text,
-                  decoration: const InputDecoration(
-                    labelText: 'Active membership',
+                  key: ValueKey((selectedPaymentMemberVal, selectedPaymentMembershipVal)),
+                  initialValue: paymentMembershipMatches
+                      ? selectedPaymentMembershipVal
+                      : null,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: 'Unpaid / due membership',
+                    helperText: paymentMemberMatches && availableMemberships.isEmpty
+                        ? 'This member has no unpaid memberships in this list.'
+                        : null,
+                    helperMaxLines: 2,
                   ),
                   items: availableMemberships
                       .map(
                         (membership) => DropdownMenuItem<String>(
                           value: membership['id']?.toString(),
                           child: Text(
-                            '${_recordMap(membership['member'])['name'] ?? 'Member'} • ${_recordMap(membership['membership_plan'])['name'] ?? 'Plan'}',
+                            '${_recordMap(membership['member'])['name'] ?? 'Member'} • ${_recordMap(membership['membership_plan'])['name'] ?? 'Plan'} • Due ${_formatCurrency(membership['due_amount'])}',
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       )
@@ -5338,6 +7223,9 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                               );
                           final memberId =
                               (selectedMembership?['member_id'] as num?)
+                                  ?.toInt() ??
+                              (_recordMap(selectedMembership?['member'])['id']
+                                      as num?)
                                   ?.toInt();
                           if (memberId != null) {
                             controllerFor('member_id').text = memberId
@@ -5353,41 +7241,41 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                       : null,
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(child: _field('Amount', 'amount')),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: controllerFor(
-                          'payment_mode',
-                          'cash',
-                        ).text,
-                        decoration: const InputDecoration(
-                          labelText: 'Payment mode',
-                        ),
-                        items: const ['cash', 'upi', 'card', 'bank']
-                            .map(
-                              (mode) => DropdownMenuItem<String>(
-                                value: mode,
-                                child: Text(mode.toUpperCase()),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: canCollectPayment
-                            ? (value) {
-                                if (value != null) {
-                                  controllerFor('payment_mode').text = value;
-                                  setState(() {});
-                                }
-                              }
-                            : null,
-                      ),
+                _responsiveRow(
+                  _field('Amount', 'amount'),
+                  DropdownButtonFormField<String>(
+                    initialValue: const [
+                      'cash',
+                      'upi',
+                      'card',
+                      'bank',
+                    ].contains(selectedPaymentMode)
+                        ? selectedPaymentMode
+                        : 'cash',
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Payment mode',
                     ),
-                  ],
+                    items: const ['cash', 'upi', 'card', 'bank']
+                        .map(
+                          (mode) => DropdownMenuItem<String>(
+                            value: mode,
+                            child: Text(mode.toUpperCase()),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: canCollectPayment
+                        ? (value) {
+                            if (value != null) {
+                              controllerFor('payment_mode').text = value;
+                              setState(() {});
+                            }
+                          }
+                        : null,
+                  ),
                 ),
                 const SizedBox(height: 14),
-                _field(
+                _dateField(
                   'Payment date (YYYY-MM-DD)',
                   'payment_date',
                   initialValue: DateFormat('yyyy-MM-dd').format(DateTime.now()),
@@ -5410,76 +7298,21 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       case _AdminFormType.membershipAssign:
         final selectedPlan = _selectedMembershipPlanRecord();
         final computedExpiryDate = _computedMembershipExpiryDate();
-        controllerFor('expiry_date').text = computedExpiryDate == '--'
-            ? ''
-            : computedExpiryDate;
-        if (selectedPlan != null) {
-          controllerFor(
-            'default_plan_price',
-            selectedPlan['plan_price']?.toString() ?? '0',
-          ).text = selectedPlan['plan_price']?.toString() ?? '0';
-          controllerFor(
-            'default_joining_fee',
-            selectedPlan['joining_fee']?.toString() ?? '0',
-          ).text = selectedPlan['joining_fee']?.toString() ?? '0';
-          final basePrice = _toDouble(selectedPlan['plan_price']);
-          final joiningFee = _toDouble(selectedPlan['joining_fee']);
-          final customAmount =
-              double.tryParse(
-                controllerFor('custom_fee_amount', '0').text.trim(),
-              ) ??
-              0;
-          final discountAmount =
-              double.tryParse(
-                controllerFor('discount_amount', '0').text.trim(),
-              ) ??
-              0;
-          final customJoiningFee =
-              double.tryParse(
-                controllerFor('custom_joining_fee', '0').text.trim(),
-              ) ??
-              0;
-          final partialMonthFee =
-              double.tryParse(
-                controllerFor('partial_month_fee', '0').text.trim(),
-              ) ??
-              0;
-          final ptCustomFee =
-              double.tryParse(
-                controllerFor('pt_custom_fee', '0').text.trim(),
-              ) ??
-              0;
-          final paidAmount =
-              double.tryParse(controllerFor('amount_paid', '0').text.trim()) ??
-              0;
-          final effectivePlanPrice = _customFeeEnabled
-              ? customAmount
-              : basePrice;
-          final effectiveJoiningFee = _joiningFeeWaived
-              ? 0
-              : (customJoiningFee > 0 ? customJoiningFee : joiningFee);
-          final finalPayable =
-              (effectivePlanPrice +
-                      effectiveJoiningFee +
-                      partialMonthFee +
-                      ptCustomFee -
-                      discountAmount)
-                  .clamp(0, double.infinity);
-          controllerFor(
-            'final_payable_amount',
-            finalPayable.toStringAsFixed(2),
-          ).text = finalPayable.toStringAsFixed(
-            2,
-          );
-          controllerFor(
-            'due_amount',
-            (finalPayable - paidAmount)
-                .clamp(0, double.infinity)
-                .toStringAsFixed(2),
-          ).text = (finalPayable - paidAmount)
-              .clamp(0, double.infinity)
-              .toStringAsFixed(2);
-        }
+        final selectedAssignBranchVal = controllerFor('branch_id').text.trim();
+        final assignBranchMatches = _gymBranches.any(
+          (b) => b['id']?.toString() == selectedAssignBranchVal,
+        );
+        final selectedAssignMemberVal = controllerFor('member_id').text.trim();
+        final assignMemberMatches = _gymMembers.any(
+          (m) => m['id']?.toString() == selectedAssignMemberVal,
+        );
+        final selectedAssignPlanVal = controllerFor(
+          'membership_plan_id',
+        ).text.trim();
+        final assignPlanMatches = _gymMembershipPlans.any(
+          (p) => p['id']?.toString() == selectedAssignPlanVal,
+        );
+        final selectedAssignStatus = controllerFor('status', 'active').text;
         return [
           _formSection(
             context,
@@ -5489,32 +7322,45 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             child: Column(
               children: [
                 DropdownButtonFormField<String>(
-                  initialValue: controllerFor('branch_id').text.isEmpty
-                      ? null
-                      : controllerFor('branch_id').text,
+                  initialValue: assignBranchMatches
+                      ? selectedAssignBranchVal
+                      : null,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Branch'),
                   items: _gymBranches
                       .map(
                         (branch) => DropdownMenuItem<String>(
                           value: branch['id']?.toString(),
-                          child: Text(branch['name']?.toString() ?? 'Branch'),
+                          child: Text(
+                            branch['name']?.toString() ?? 'Branch',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       )
                       .toList(),
-                  onChanged: (value) =>
-                      controllerFor('branch_id').text = value ?? '',
+                  onChanged: (value) {
+                    controllerFor('branch_id').text = value ?? '';
+                    _loadCommissionRecipients(
+                      branchId: int.tryParse(value ?? ''),
+                    );
+                    setState(() {});
+                  },
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  initialValue: controllerFor('member_id').text.isEmpty
-                      ? null
-                      : controllerFor('member_id').text,
+                  initialValue: assignMemberMatches
+                      ? selectedAssignMemberVal
+                      : null,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Member'),
                   items: _gymMembers
                       .map(
                         (member) => DropdownMenuItem<String>(
                           value: member['id']?.toString(),
-                          child: Text(member['name']?.toString() ?? 'Member'),
+                          child: Text(
+                            member['name']?.toString() ?? 'Member',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       )
                       .toList(),
@@ -5533,15 +7379,19 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     if (memberProfile['branch_id'] != null) {
                       controllerFor('branch_id').text =
                           memberProfile['branch_id'].toString();
+                      _loadCommissionRecipients(
+                        branchId: (memberProfile['branch_id'] as num?)?.toInt(),
+                      );
                     }
                     setState(() {});
                   },
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  initialValue: controllerFor('membership_plan_id').text.isEmpty
-                      ? null
-                      : controllerFor('membership_plan_id').text,
+                  initialValue: assignPlanMatches
+                      ? selectedAssignPlanVal
+                      : null,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Membership Plan',
                   ),
@@ -5549,7 +7399,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                       .map(
                         (plan) => DropdownMenuItem<String>(
                           value: plan['id']?.toString(),
-                          child: Text(plan['name']?.toString() ?? 'Plan'),
+                          child: Text(
+                            plan['name']?.toString() ?? 'Plan',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       )
                       .toList(),
@@ -5585,56 +7438,44 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   ),
                 ],
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Start date (YYYY-MM-DD)',
-                        'start_date',
-                        initialValue: DateFormat(
-                          'yyyy-MM-dd',
-                        ).format(DateTime.now()),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextFormField(
-                        controller: controllerFor('expiry_date'),
-                        enabled: false,
-                        decoration: const InputDecoration(
-                          labelText: 'Expiry date',
-                        ),
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _dateField(
+                    'Start date (YYYY-MM-DD)',
+                    'start_date',
+                    initialValue: DateFormat(
+                      'yyyy-MM-dd',
+                    ).format(DateTime.now()),
+                  ),
+                  InputDecorator(
+                    decoration: const InputDecoration(labelText: 'Expiry date'),
+                    child: Text(computedExpiryDate),
+                  ),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Paid amount',
-                        'amount_paid',
-                        required: false,
-                        initialValue: '0',
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Due date (YYYY-MM-DD)',
-                        'due_date',
-                        required: false,
-                        initialValue: DateFormat(
-                          'yyyy-MM-dd',
-                        ).format(DateTime.now()),
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _field(
+                    'Paid amount',
+                    'amount_paid',
+                    required: false,
+                    initialValue: '0',
+                  ),
+                  _dateField(
+                    'Due date (YYYY-MM-DD)',
+                    'due_date',
+                    required: false,
+                  ),
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  initialValue: controllerFor('status', 'active').text,
+                  initialValue: const [
+                    'active',
+                    'expired',
+                    'frozen',
+                    'cancelled',
+                  ].contains(selectedAssignStatus)
+                      ? selectedAssignStatus
+                      : 'active',
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Status'),
                   items: const ['active', 'expired', 'frozen', 'cancelled']
                       .map(
@@ -5655,79 +7496,192 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           ),
           const SizedBox(height: 16),
           ..._fieldsFor(_AdminFormType.customFee),
+          if ((double.tryParse(
+                    controllerFor('pt_custom_fee', '0').text.trim(),
+                  ) ??
+                  0) >
+              0) ...[
+            const SizedBox(height: 16),
+            CommissionAllocationsEditor(
+              recipients: _commissionRecipients,
+              commissionableExtra:
+                  double.tryParse(
+                    controllerFor('pt_custom_fee', '0').text.trim(),
+                  ) ??
+                  0,
+              allocations: _commissionAllocations,
+              onChanged: (updated) =>
+                  setState(() => _commissionAllocations = updated),
+            ),
+          ],
         ];
       case _AdminFormType.plan:
+        final selectedPlanBranchVal = controllerFor('branch_id').text.trim();
+        final planBranchOptions = <DropdownMenuItem<String>>[
+          if (_canCreateGymWidePlan)
+            const DropdownMenuItem<String>(
+              value: '',
+              child: Text('Gym-wide plan'),
+            ),
+          ..._gymBranches.map(
+            (branch) => DropdownMenuItem<String>(
+              value: branch['id']?.toString() ?? '',
+              child: Text(
+                branch['name']?.toString() ?? 'Branch',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+        ];
+        final planBranchMatches = planBranchOptions.any(
+          (item) => item.value == selectedPlanBranchVal,
+        );
+        final currentBillingType = const ['paid', 'free'].contains(
+              controllerFor('billing_type', 'paid').text.trim(),
+            )
+            ? controllerFor('billing_type', 'paid').text.trim()
+            : 'paid';
+        final currentBillingPeriod = const [
+              'month',
+              'quarter',
+              'year',
+              'week',
+              'day',
+              'custom',
+            ].contains(controllerFor('billing_period', 'month').text.trim())
+            ? controllerFor('billing_period', 'month').text.trim()
+            : 'month';
+        final currentPlanStatus = const ['active', 'inactive'].contains(
+              controllerFor('status', 'active').text,
+            )
+            ? controllerFor('status', 'active').text
+            : 'active';
         return [
           _formSection(
             context,
             title: 'Plan Configuration',
             subtitle:
-                'Define the membership duration, pricing, onboarding fee, and PT access.',
+                'Define the membership billing cycle, duration, pricing, onboarding fee, and PT access.',
             child: Column(
               children: [
-                Row(
-                  children: [
-                    Expanded(child: _field('Plan name', 'name')),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: controllerFor('branch_id').text.isEmpty
-                            ? null
-                            : controllerFor('branch_id').text,
-                        decoration: const InputDecoration(labelText: 'Branch'),
-                        items: [
-                          const DropdownMenuItem<String>(
-                            value: '',
-                            child: Text('Gym-wide plan'),
-                          ),
-                          ..._gymBranches.map(
-                            (branch) => DropdownMenuItem<String>(
-                              value: branch['id']?.toString(),
-                              child: Text(
-                                branch['name']?.toString() ?? 'Branch',
-                              ),
-                            ),
-                          ),
-                        ],
-                        onChanged: (value) =>
-                            controllerFor('branch_id').text = value ?? '',
-                      ),
+                _responsiveRow(
+                  _field('Plan name', 'name'),
+                  DropdownButtonFormField<String>(
+                    initialValue: planBranchMatches
+                        ? selectedPlanBranchVal
+                        : (_canCreateGymWidePlan ? '' : null),
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Branch'),
+                    items: planBranchOptions,
+                    validator: (value) {
+                      if (!_canCreateGymWidePlan &&
+                          (value == null || value.trim().isEmpty)) {
+                        return 'Select a branch';
+                      }
+                      return null;
+                    },
+                    onChanged: (value) => setState(
+                      () => controllerFor('branch_id').text = value ?? '',
                     ),
-                  ],
+                  ),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(child: _field('Duration days', 'duration_days')),
-                    const SizedBox(width: 12),
-                    Expanded(child: _field('Plan price', 'plan_price')),
-                  ],
+                _responsiveRow(
+                  DropdownButtonFormField<String>(
+                    initialValue: currentBillingType,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Billing type',
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'paid', child: Text('Paid')),
+                      DropdownMenuItem(value: 'free', child: Text('Free')),
+                    ],
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() {
+                        controllerFor('billing_type').text = value;
+                        if (value == 'free') {
+                          controllerFor('plan_price').text = '0';
+                          controllerFor('joining_fee').text = '0';
+                        }
+                      });
+                    },
+                  ),
+                  DropdownButtonFormField<String>(
+                    initialValue: currentBillingPeriod,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Billing period',
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'month', child: Text('Month')),
+                      DropdownMenuItem(
+                        value: 'quarter',
+                        child: Text('Quarter'),
+                      ),
+                      DropdownMenuItem(value: 'year', child: Text('Year')),
+                      DropdownMenuItem(value: 'week', child: Text('Week')),
+                      DropdownMenuItem(value: 'day', child: Text('Day')),
+                      DropdownMenuItem(
+                        value: 'custom',
+                        child: Text('Custom days'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() {
+                        controllerFor('billing_period').text = value;
+                        _syncPlanDurationFromBilling();
+                      });
+                    },
+                  ),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(child: _field('Joining fee', 'joining_fee')),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: controllerFor('status', 'active').text,
-                        decoration: const InputDecoration(labelText: 'Status'),
-                        items: const ['active', 'inactive']
-                            .map(
-                              (status) => DropdownMenuItem<String>(
-                                value: status,
-                                child: Text(_dashboardTitleCase(status)),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (value) {
-                          if (value != null) {
-                            controllerFor('status').text = value;
-                          }
-                        },
-                      ),
+                _responsiveRow(
+                  TextFormField(
+                    controller: controllerFor('billing_interval_count', '1'),
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Billing interval count (1-24)',
                     ),
-                  ],
+                    validator: (value) {
+                      final parsed = int.tryParse((value ?? '').trim());
+                      if (parsed == null || parsed < 1 || parsed > 24) {
+                        return 'Enter a number from 1 to 24';
+                      }
+                      return null;
+                    },
+                    onChanged: (_) =>
+                        setState(_syncPlanDurationFromBilling),
+                  ),
+                  _field('Duration days', 'duration_days'),
+                ),
+                const SizedBox(height: 14),
+                if (currentBillingType != 'free') ...[
+                  _responsiveRow(
+                    _field('Plan price', 'plan_price'),
+                    _field('Joining fee', 'joining_fee'),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                DropdownButtonFormField<String>(
+                  initialValue: currentPlanStatus,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Status'),
+                  items: const ['active', 'inactive']
+                      .map(
+                        (status) => DropdownMenuItem<String>(
+                          value: status,
+                          child: Text(_dashboardTitleCase(status)),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) {
+                    if (value != null) {
+                      controllerFor('status').text = value;
+                    }
+                  },
                 ),
                 const SizedBox(height: 14),
                 _toggleSettingCard(
@@ -5766,37 +7720,38 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   ),
                 if (controllerFor('cover_image_url').text.trim().isNotEmpty)
                   const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(child: _field('Gym name', 'name')),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Timezone',
-                        'timezone',
-                        required: false,
-                        initialValue: 'Asia/Kolkata',
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _field('Gym name', 'name'),
+                  _field(
+                    'Timezone',
+                    'timezone',
+                    required: false,
+                    initialValue: 'Asia/Kolkata',
+                  ),
                 ),
                 const SizedBox(height: 14),
                 _field('Description', 'description', required: false),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field('Logo URL', 'logo_url', required: false),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Cover image URL',
-                        'cover_image_url',
-                        required: false,
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _field(
+                    'Contact number',
+                    'contact_number',
+                    required: false,
+                  ),
+                  _field(
+                    'Instagram profile / handle',
+                    'instagram_profile',
+                    required: false,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _responsiveRow(
+                  _field('Logo URL', 'logo_url', required: false),
+                  _field(
+                    'Cover image URL',
+                    'cover_image_url',
+                    required: false,
+                  ),
                 ),
                 if (controllerFor('logo_url').text.trim().isNotEmpty) ...[
                   const SizedBox(height: 12),
@@ -5807,6 +7762,43 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     compact: true,
                   ),
                 ],
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: controllerFor('photo_urls_text'),
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: const InputDecoration(
+                    labelText: 'Gallery image URLs (one per line)',
+                    alignLabelWithHint: true,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _toggleSettingCard(
+                  context,
+                  title: 'Women-friendly',
+                  subtitle:
+                      'Highlight women-friendly amenities and training environment on discovery.',
+                  value: _womenFriendly || _womenOnly,
+                  onChanged: _womenOnly
+                      ? (_) {}
+                      : (value) => setState(() => _womenFriendly = value),
+                  icon: Icons.female_rounded,
+                ),
+                const SizedBox(height: 12),
+                _toggleSettingCard(
+                  context,
+                  title: 'Women-only gym',
+                  subtitle:
+                      'Mark this gym as exclusively for women (automatically enables women-friendly).',
+                  value: _womenOnly,
+                  onChanged: (value) => setState(() {
+                    _womenOnly = value;
+                    if (value) {
+                      _womenFriendly = true;
+                    }
+                  }),
+                  icon: Icons.verified_user_rounded,
+                ),
               ],
             ),
           ),
@@ -5820,61 +7812,41 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               children: [
                 _field('Address line', 'address_line', required: false),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(child: _field('City', 'city')),
-                    const SizedBox(width: 12),
-                    Expanded(child: _field('State', 'state', required: false)),
-                  ],
+                _responsiveRow(
+                  _field('City', 'city'),
+                  _field('State', 'state', required: false),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Country',
-                        'country',
-                        required: false,
-                        initialValue: 'India',
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field('Pincode', 'pincode', required: false),
-                    ),
-                  ],
+                _responsiveRow(
+                  _field(
+                    'Country',
+                    'country',
+                    required: false,
+                    initialValue: 'India',
+                  ),
+                  _field('Pincode', 'pincode', required: false),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field('Latitude', 'latitude', required: false),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field('Longitude', 'longitude', required: false),
-                    ),
-                  ],
+                _responsiveRow(
+                  _coordinateField(
+                    'Latitude',
+                    'latitude',
+                    pairKey: 'longitude',
+                    min: -90,
+                    max: 90,
+                  ),
+                  _coordinateField(
+                    'Longitude',
+                    'longitude',
+                    pairKey: 'latitude',
+                    min: -180,
+                    max: 180,
+                  ),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Opening time (HH:MM)',
-                        'opening_time',
-                        required: false,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Closing time (HH:MM)',
-                        'closing_time',
-                        required: false,
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _timeField('Opening time (HH:MM)', 'opening_time'),
+                  _timeField('Closing time (HH:MM)', 'closing_time'),
                 ),
                 const SizedBox(height: 14),
                 _multiChipSelector(
@@ -5929,6 +7901,17 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           ),
         ];
       case _AdminFormType.branch:
+        final currentBranchStatus = const ['active', 'inactive'].contains(
+              controllerFor(
+                'status',
+                widget.prefill['status']?.toString() ?? 'active',
+              ).text,
+            )
+            ? controllerFor(
+                'status',
+                widget.prefill['status']?.toString() ?? 'active',
+              ).text
+            : 'active';
         return [
           _formSection(
             context,
@@ -5937,107 +7920,75 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                 'Configure the branch identity, address, and timing setup for this location.',
             child: Column(
               children: [
-                Row(
-                  children: [
-                    Expanded(child: _field('Branch name', 'name')),
-                    const SizedBox(width: 12),
-                    Expanded(child: _field('Slug', 'slug', required: false)),
-                  ],
+                _responsiveRow(
+                  _field('Branch name', 'name'),
+                  _field('Slug', 'slug', required: false),
                 ),
                 const SizedBox(height: 14),
                 _field('Address line', 'address_line', required: false),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(child: _field('City', 'city', required: false)),
-                    const SizedBox(width: 12),
-                    Expanded(child: _field('State', 'state', required: false)),
-                  ],
+                _responsiveRow(
+                  _field('City', 'city', required: false),
+                  _field('State', 'state', required: false),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Country',
-                        'country',
-                        required: false,
-                        initialValue: 'India',
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field('Pincode', 'pincode', required: false),
-                    ),
-                  ],
+                _responsiveRow(
+                  _field(
+                    'Country',
+                    'country',
+                    required: false,
+                    initialValue: 'India',
+                  ),
+                  _field('Pincode', 'pincode', required: false),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field('Latitude', 'latitude', required: false),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field('Longitude', 'longitude', required: false),
-                    ),
-                  ],
+                _responsiveRow(
+                  _coordinateField(
+                    'Latitude',
+                    'latitude',
+                    pairKey: 'longitude',
+                    min: -90,
+                    max: 90,
+                  ),
+                  _coordinateField(
+                    'Longitude',
+                    'longitude',
+                    pairKey: 'latitude',
+                    min: -180,
+                    max: 180,
+                  ),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Timezone',
-                        'timezone',
-                        required: false,
-                        initialValue: 'Asia/Kolkata',
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: controllerFor(
-                          'status',
-                          widget.prefill['status']?.toString() ?? 'active',
-                        ).text,
-                        decoration: const InputDecoration(labelText: 'Status'),
-                        items: const ['active', 'inactive']
-                            .map(
-                              (status) => DropdownMenuItem<String>(
-                                value: status,
-                                child: Text(_dashboardTitleCase(status)),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (value) {
-                          if (value != null) {
-                            controllerFor('status').text = value;
-                          }
-                        },
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _field(
+                    'Timezone',
+                    'timezone',
+                    required: false,
+                    initialValue: 'Asia/Kolkata',
+                  ),
+                  DropdownButtonFormField<String>(
+                    initialValue: currentBranchStatus,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Status'),
+                    items: const ['active', 'inactive']
+                        .map(
+                          (status) => DropdownMenuItem<String>(
+                            value: status,
+                            child: Text(_dashboardTitleCase(status)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        controllerFor('status').text = value;
+                      }
+                    },
+                  ),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Opening time (HH:MM)',
-                        'opening_time',
-                        required: false,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Closing time (HH:MM)',
-                        'closing_time',
-                        required: false,
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _timeField('Opening time (HH:MM)', 'opening_time'),
+                  _timeField('Closing time (HH:MM)', 'closing_time'),
                 ),
                 const SizedBox(height: 14),
                 _multiChipSelector(
@@ -6093,23 +8044,44 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         ];
       case _AdminFormType.staff:
         final isEditing = (widget.prefill['id'] as num?) != null;
-        final availablePermissions = widget.userRole == 'gym_owner'
+        final availablePermissions =
+            widget.userRole == 'gym_owner' ||
+                (widget.userRole == 'branch_manager' &&
+                    widget.appUser.permissions.isEmpty)
             ? _staffPermissionOptions
             : _staffPermissionOptions
                   .where(
-                    (permission) =>
-                        widget.appUser.hasAnyPermission([permission]),
+                    (permission) => widget.appUser.hasAnyPermission(
+                      _staffPermissionGrantEquivalents[permission] ??
+                          [permission],
+                    ),
                   )
                   .toList();
+        final staffRoleOptions = widget.userRole == 'gym_owner'
+            ? const ['branch_manager', 'gym_staff']
+            : const ['gym_staff'];
+        final currentStaffRole = staffRoleOptions.contains(
+              controllerFor('role', 'gym_staff').text,
+            )
+            ? controllerFor('role', 'gym_staff').text
+            : staffRoleOptions.first;
         return [
           _formSection(
             context,
             title: 'Identity',
             subtitle:
-                'Use an existing user id or create a fresh branch manager or gym staff account.',
+                'Look up an existing Gym Atlas user by email/phone or create a fresh branch manager or gym staff account.',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                AdminProfilePhotoField(
+                  label: 'staff photo',
+                  selectedBytes: _pickedProfilePhotoBytes,
+                  existingUrl: widget.prefill['avatar']?.toString(),
+                  onPicked: (bytes) =>
+                      setState(() => _pickedProfilePhotoBytes = bytes),
+                ),
+                const SizedBox(height: 16),
                 SegmentedButton<String>(
                   segments: const [
                     ButtonSegment(value: 'new', label: Text('Create User')),
@@ -6121,12 +8093,15 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   selected: {_staffUserMode},
                   onSelectionChanged: isEditing
                       ? null
-                      : (selection) =>
-                            setState(() => _staffUserMode = selection.first),
+                      : (selection) => setState(() {
+                          _staffUserMode = selection.first;
+                          _eligibleUsers = const [];
+                          _eligibleLookupError = null;
+                        }),
                 ),
                 const SizedBox(height: 16),
                 if (_staffUserMode == 'existing') ...[
-                  _field('Existing user id', 'existing_user_id'),
+                  _buildEligibleUserLookupSection(context, targetType: 'staff'),
                 ] else ...[
                   _field('Name', 'name'),
                   const SizedBox(height: 14),
@@ -6134,32 +8109,54 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   const SizedBox(height: 14),
                   _field('Phone', 'phone', required: false),
                   const SizedBox(height: 14),
-                  _field('Password', 'password', required: !isEditing),
-                  const SizedBox(height: 14),
-                  _field(
-                    'Confirm password',
-                    'password_confirmation',
-                    required: !isEditing,
+                  _responsiveRow(
+                    TextFormField(
+                      controller: controllerFor('password'),
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Password (optional)',
+                      ),
+                      validator: (value) {
+                        final text = (value ?? '').trim();
+                        if (text.isNotEmpty && text.length < 8) {
+                          return 'Password must be at least 8 characters';
+                        }
+                        return null;
+                      },
+                    ),
+                    TextFormField(
+                      controller: controllerFor('password_confirmation'),
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Confirm password',
+                      ),
+                      validator: (value) {
+                        final pwd = controllerFor('password').text.trim();
+                        final confirm = (value ?? '').trim();
+                        if (pwd.isNotEmpty && confirm != pwd) {
+                          return 'Passwords do not match';
+                        }
+                        return null;
+                      },
+                    ),
                   ),
                 ],
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  initialValue: controllerFor('role', 'gym_staff').text,
+                  initialValue: currentStaffRole,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Role'),
-                  items:
-                      (widget.userRole == 'gym_owner'
-                              ? const ['branch_manager', 'gym_staff']
-                              : const ['gym_staff'])
-                          .map(
-                            (role) => DropdownMenuItem<String>(
-                              value: role,
-                              child: Text(_dashboardTitleCase(role)),
-                            ),
-                          )
-                          .toList(),
+                  items: staffRoleOptions
+                      .map(
+                        (role) => DropdownMenuItem<String>(
+                          value: role,
+                          child: Text(_dashboardTitleCase(role)),
+                        ),
+                      )
+                      .toList(),
                   onChanged: (value) {
                     if (value != null) {
-                      controllerFor('role').text = value;
+                      setState(() => controllerFor('role').text = value);
                     }
                   },
                 ),
@@ -6221,7 +8218,9 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                         width: 260,
                         child: _permissionToggleCard(
                           context,
-                          label: _dashboardTitleCase(permission),
+                          label:
+                              _staffPermissionLabels[permission] ??
+                              _dashboardTitleCase(permission),
                           value: selected,
                           onChanged: (value) {
                             setState(() {
@@ -6240,6 +8239,15 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         ];
       case _AdminFormType.trainer:
         final isEditing = (widget.prefill['id'] as num?) != null;
+        final selectedTrainerBranchVal = controllerFor('branch_id').text.trim();
+        final trainerBranchMatches = _gymBranches.any(
+          (b) => b['id']?.toString() == selectedTrainerBranchVal,
+        );
+        final currentTrainerStatus = const ['active', 'inactive'].contains(
+              controllerFor('status', 'active').text,
+            )
+            ? controllerFor('status', 'active').text
+            : 'active';
         return [
           _formSection(
             context,
@@ -6260,26 +8268,28 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   selected: {_trainerUserMode},
                   onSelectionChanged: isEditing
                       ? null
-                      : (selection) =>
-                            setState(() => _trainerUserMode = selection.first),
+                      : (selection) => setState(() {
+                          _trainerUserMode = selection.first;
+                          _eligibleUsers = const [];
+                          _eligibleLookupError = null;
+                        }),
                 ),
+                if (!isEditing) ...[
+                  const SizedBox(height: 12),
+                  _buildInvitationNoticeBanner(context, roleLabel: 'trainer'),
+                ],
                 const SizedBox(height: 16),
                 if (_trainerUserMode == 'existing') ...[
-                  _field('Existing user id', 'existing_user_id'),
+                  _buildEligibleUserLookupSection(
+                    context,
+                    targetType: 'trainer',
+                  ),
                 ] else ...[
                   _field('Name', 'name'),
                   const SizedBox(height: 14),
                   _field('Email', 'email'),
                   const SizedBox(height: 14),
                   _field('Phone', 'phone', required: false),
-                  const SizedBox(height: 14),
-                  _field('Password', 'password', required: !isEditing),
-                  const SizedBox(height: 14),
-                  _field(
-                    'Confirm password',
-                    'password_confirmation',
-                    required: !isEditing,
-                  ),
                 ],
               ],
             ),
@@ -6291,50 +8301,55 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             subtitle:
                 'Core trainer profile information used in operations and public/internal profile surfaces.',
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String?>(
-                        initialValue: controllerFor('branch_id').text.isEmpty
-                            ? null
-                            : controllerFor('branch_id').text,
-                        decoration: const InputDecoration(labelText: 'Branch'),
-                        items: _gymBranches
-                            .map(
-                              (branch) => DropdownMenuItem<String?>(
-                                value: branch['id']?.toString(),
-                                child: Text(
-                                  branch['name']?.toString() ?? 'Branch',
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (value) =>
-                            controllerFor('branch_id').text = value ?? '',
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: controllerFor('status', 'active').text,
-                        decoration: const InputDecoration(labelText: 'Status'),
-                        items: const ['active', 'inactive']
-                            .map(
-                              (status) => DropdownMenuItem<String>(
-                                value: status,
-                                child: Text(_dashboardTitleCase(status)),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (value) {
-                          if (value != null) {
-                            controllerFor('status').text = value;
-                          }
-                        },
-                      ),
-                    ),
-                  ],
+                AdminProfilePhotoField(
+                  label: 'trainer photo',
+                  selectedBytes: _pickedProfilePhotoBytes,
+                  existingUrl: controllerFor('profile_photo_url').text,
+                  onPicked: (bytes) =>
+                      setState(() => _pickedProfilePhotoBytes = bytes),
+                ),
+                const SizedBox(height: 14),
+                _responsiveRow(
+                  DropdownButtonFormField<String?>(
+                    initialValue: trainerBranchMatches
+                        ? selectedTrainerBranchVal
+                        : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Branch'),
+                    items: _gymBranches
+                        .map(
+                          (branch) => DropdownMenuItem<String?>(
+                            value: branch['id']?.toString(),
+                            child: Text(
+                              branch['name']?.toString() ?? 'Branch',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) =>
+                        controllerFor('branch_id').text = value ?? '',
+                  ),
+                  DropdownButtonFormField<String>(
+                    initialValue: currentTrainerStatus,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Status'),
+                    items: const ['active', 'inactive']
+                        .map(
+                          (status) => DropdownMenuItem<String>(
+                            value: status,
+                            child: Text(_dashboardTitleCase(status)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        controllerFor('status').text = value;
+                      }
+                    },
+                  ),
                 ),
                 const SizedBox(height: 14),
                 _field('Photo URL', 'profile_photo_url', required: false),
@@ -6349,31 +8364,63 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   required: false,
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Experience years',
-                        'experience_years',
-                        required: false,
-                        initialValue: '0',
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Certifications (comma separated)',
-                        'certifications',
-                        required: false,
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _field(
+                    'Experience years',
+                    'experience_years',
+                    required: false,
+                    initialValue: '0',
+                  ),
+                  _field(
+                    'Certifications (comma separated)',
+                    'certifications',
+                    required: false,
+                  ),
                 ),
               ],
             ),
           ),
         ];
       case _AdminFormType.member:
+        final selectedMemberBranchVal = controllerFor('branch_id').text.trim();
+        final memberBranchMatches = _gymBranches.any(
+          (b) => b['id']?.toString() == selectedMemberBranchVal,
+        );
+        final currentMemberStatus = const [
+          'active',
+          'inactive',
+          'expired',
+        ].contains(controllerFor('status', 'active').text)
+            ? controllerFor('status', 'active').text
+            : 'active';
+        final selectedMemberTrainerVal = controllerFor(
+          'assigned_trainer_user_id',
+        ).text.trim();
+        final memberTrainerMatches =
+            selectedMemberTrainerVal.isEmpty ||
+            _gymTrainers.any(
+              (t) => t['id']?.toString() == selectedMemberTrainerVal,
+            );
+        final rawGender = controllerFor('gender').text.trim();
+        final resolvedGender = const [
+          'male',
+          'female',
+          'non_binary',
+          'prefer_not_to_say',
+        ].contains(rawGender)
+            ? rawGender
+            : null;
+        final rawExperience = controllerFor(
+          'experience_level',
+          'beginner',
+        ).text.trim();
+        final resolvedExperience = const [
+          'beginner',
+          'intermediate',
+          'advanced',
+        ].contains(rawExperience)
+            ? rawExperience
+            : 'beginner';
         return [
           PremiumCard(
             child: Column(
@@ -6393,26 +8440,33 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     ),
                   ],
                   selected: {_memberUserMode},
-                  onSelectionChanged: (selection) {
-                    setState(() => _memberUserMode = selection.first);
-                  },
+                  onSelectionChanged: (widget.prefill['id'] as num?) != null
+                      ? null
+                      : (selection) {
+                          setState(() {
+                            _memberUserMode = selection.first;
+                            _eligibleUsers = const [];
+                            _eligibleLookupError = null;
+                          });
+                        },
                 ),
+                if ((widget.prefill['id'] as num?) == null) ...[
+                  const SizedBox(height: 12),
+                  _buildInvitationNoticeBanner(context, roleLabel: 'member'),
+                ],
                 const SizedBox(height: 16),
                 if (_memberUserMode == 'existing' &&
                     (widget.prefill['id'] as num?) == null)
-                  _field('Existing user id', 'existing_user_id')
+                  _buildEligibleUserLookupSection(
+                    context,
+                    targetType: 'member',
+                  )
                 else ...[
                   _field('Name', 'name'),
                   const SizedBox(height: 14),
                   _field('Email', 'email'),
                   const SizedBox(height: 14),
                   _field('Phone', 'phone', required: false),
-                  if ((widget.prefill['id'] as num?) == null) ...[
-                    const SizedBox(height: 14),
-                    _field('Password', 'password'),
-                    const SizedBox(height: 14),
-                    _field('Confirm password', 'password_confirmation'),
-                  ],
                 ],
               ],
             ),
@@ -6427,58 +8481,62 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
+                AdminProfilePhotoField(
+                  label: 'member photo',
+                  selectedBytes: _pickedProfilePhotoBytes,
+                  existingUrl: controllerFor('avatar').text,
+                  onPicked: (bytes) =>
+                      setState(() => _pickedProfilePhotoBytes = bytes),
+                ),
+                const SizedBox(height: 14),
                 _field('Photo URL', 'avatar', required: false),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: controllerFor('branch_id').text.isEmpty
-                            ? null
-                            : controllerFor('branch_id').text,
-                        decoration: const InputDecoration(labelText: 'Branch'),
-                        items: _gymBranches
-                            .map(
-                              (branch) => DropdownMenuItem<String>(
-                                value: branch['id']?.toString(),
-                                child: Text(
-                                  branch['name']?.toString() ?? 'Branch',
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (value) =>
-                            controllerFor('branch_id').text = value ?? '',
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: controllerFor('status', 'active').text,
-                        decoration: const InputDecoration(labelText: 'Status'),
-                        items: const ['active', 'inactive', 'expired']
-                            .map(
-                              (status) => DropdownMenuItem<String>(
-                                value: status,
-                                child: Text(_dashboardTitleCase(status)),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (value) {
-                          if (value != null) {
-                            controllerFor('status').text = value;
-                          }
-                        },
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  DropdownButtonFormField<String>(
+                    initialValue: memberBranchMatches
+                        ? selectedMemberBranchVal
+                        : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Branch'),
+                    items: _gymBranches
+                        .map(
+                          (branch) => DropdownMenuItem<String>(
+                            value: branch['id']?.toString(),
+                            child: Text(
+                              branch['name']?.toString() ?? 'Branch',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) =>
+                        controllerFor('branch_id').text = value ?? '',
+                  ),
+                  DropdownButtonFormField<String>(
+                    initialValue: currentMemberStatus,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Status'),
+                    items: const ['active', 'inactive', 'expired']
+                        .map(
+                          (status) => DropdownMenuItem<String>(
+                            value: status,
+                            child: Text(_dashboardTitleCase(status)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        controllerFor('status').text = value;
+                      }
+                    },
+                  ),
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  initialValue:
-                      controllerFor('assigned_trainer_user_id').text.isEmpty
-                      ? null
-                      : controllerFor('assigned_trainer_user_id').text,
+                  initialValue: memberTrainerMatches
+                      ? selectedMemberTrainerVal
+                      : '',
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Assigned Trainer',
                   ),
@@ -6489,8 +8547,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     ),
                     ..._gymTrainers.map(
                       (trainer) => DropdownMenuItem<String>(
-                        value: trainer['id']?.toString(),
-                        child: Text(trainer['name']?.toString() ?? 'Trainer'),
+                        value: trainer['id']?.toString() ?? '',
+                        child: Text(
+                          trainer['name']?.toString() ?? 'Trainer',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                   ],
@@ -6499,101 +8560,309 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                           value ?? '',
                 ),
                 const SizedBox(height: 14),
-                _field('Fitness Goal', 'fitness_goal', required: false),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Height (cm)',
-                        'height_cm',
-                        required: false,
+                _responsiveRow(
+                  _dateField(
+                    'Date of birth (YYYY-MM-DD)',
+                    'date_of_birth',
+                    required: false,
+                    firstDate: DateTime(1920),
+                    lastDate: DateTime.now(),
+                  ),
+                  DropdownButtonFormField<String?>(
+                    initialValue: resolvedGender,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Gender'),
+                    items: const [
+                      DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('Not specified'),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Weight (kg)',
-                        'weight_kg',
-                        required: false,
+                      DropdownMenuItem(value: 'male', child: Text('Male')),
+                      DropdownMenuItem(value: 'female', child: Text('Female')),
+                      DropdownMenuItem(
+                        value: 'non_binary',
+                        child: Text('Non-binary'),
                       ),
-                    ),
-                  ],
+                      DropdownMenuItem(
+                        value: 'prefer_not_to_say',
+                        child: Text('Prefer not to say'),
+                      ),
+                    ],
+                    onChanged: (value) =>
+                        controllerFor('gender').text = value ?? '',
+                  ),
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Experience Level',
-                        'experience_level',
-                        required: false,
-                        initialValue: 'beginner',
+                _responsiveRow(
+                  _field('Fitness Goal', 'fitness_goal', required: false),
+                  DropdownButtonFormField<String>(
+                    initialValue: resolvedExperience,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Experience Level',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'beginner',
+                        child: Text('Beginner'),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field('Gender', 'gender', required: false),
-                    ),
-                  ],
+                      DropdownMenuItem(
+                        value: 'intermediate',
+                        child: Text('Intermediate'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'advanced',
+                        child: Text('Advanced'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        controllerFor('experience_level').text = value;
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _responsiveRow(
+                  _field('Height (cm)', 'height_cm', required: false),
+                  _field('Weight (kg)', 'weight_kg', required: false),
                 ),
                 const SizedBox(height: 14),
                 _field('Medical Notes', 'medical_notes', required: false),
                 const SizedBox(height: 14),
                 _field('Injury Notes', 'injury_notes', required: false),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Emergency Contact Name',
-                        'emergency_contact_name',
-                        required: false,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Emergency Contact Phone',
-                        'emergency_contact_phone',
-                        required: false,
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _field(
+                    'Emergency Contact Name',
+                    'emergency_contact_name',
+                    required: false,
+                  ),
+                  _field(
+                    'Emergency Contact Phone',
+                    'emergency_contact_phone',
+                    required: false,
+                  ),
                 ),
               ],
             ),
           ),
         ];
       case _AdminFormType.manualAttendance:
-        return textFields([
-          _field('Gym id', 'gym_id'),
-          _field('Branch id', 'branch_id'),
-          _field('Member id', 'member_id'),
-          _field(
-            'Check-in at (ISO datetime)',
-            'checked_in_at',
-            initialValue: DateTime.now().toIso8601String(),
+        final selectedBranchVal = controllerFor('branch_id').text.trim();
+        final selectedMemberVal = controllerFor('member_id').text.trim();
+        final branchMatches = _gymBranches.any(
+          (b) => b['id']?.toString() == selectedBranchVal,
+        );
+        final memberMatches = _gymMembers.any(
+          (m) => m['id']?.toString() == selectedMemberVal,
+        );
+        return [
+          _formSection(
+            context,
+            title: 'Manual Check-in',
+            subtitle:
+                'Record a front-desk check-in for a member at the selected branch.',
+            child: Column(
+              children: [
+                if (_gymBranches.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    initialValue: branchMatches ? selectedBranchVal : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Branch'),
+                    items: _gymBranches
+                        .map(
+                          (branch) => DropdownMenuItem<String>(
+                            value: branch['id']?.toString() ?? '',
+                            child: Text(
+                              branch['name']?.toString() ?? 'Branch',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      setState(() {
+                        controllerFor('branch_id').text = value ?? '';
+                        final matched = _gymBranches.firstWhere(
+                          (b) => b['id']?.toString() == value,
+                          orElse: () => const {},
+                        );
+                        if (matched['gym_id'] != null) {
+                          controllerFor('gym_id').text =
+                              matched['gym_id'].toString();
+                        }
+                      });
+                    },
+                  )
+                else
+                  _field('Branch id', 'branch_id'),
+                const SizedBox(height: 14),
+                if (_gymMembers.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    initialValue: memberMatches ? selectedMemberVal : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Member'),
+                    items: _gymMembers
+                        .map(
+                          (member) => DropdownMenuItem<String>(
+                            value: member['id']?.toString() ?? '',
+                            child: Text(
+                              '${member['name'] ?? 'Member'} (${member['email'] ?? '#${member['id']}'})',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) => setState(
+                      () => controllerFor('member_id').text = value ?? '',
+                    ),
+                  )
+                else
+                  _field('Member id', 'member_id'),
+                const SizedBox(height: 14),
+                _dateTimeField(
+                  'Check-in time (optional)',
+                  'checked_in_at',
+                  required: false,
+                ),
+                const SizedBox(height: 14),
+                _field('Notes', 'notes', required: false),
+              ],
+            ),
           ),
-          _field('Notes', 'notes'),
-        ]);
+        ];
       case _AdminFormType.announcement:
-        return textFields([
-          _field('Title', 'title'),
-          _field('Message', 'message'),
-          _field(
-            'Audience type',
-            'audience_type',
-            initialValue: widget.userRole == 'platform_admin'
-                ? 'platform_wide'
-                : 'gym_wide',
+        final audienceOptions = widget.userRole == 'platform_admin'
+            ? const ['platform_wide', 'gym_wide', 'selected_members']
+            : (widget.userRole == 'branch_manager'
+                  ? const ['branch_specific', 'selected_members']
+                  : const ['gym_wide', 'branch_specific', 'selected_members']);
+        final currentAudience = audienceOptions.contains(
+              controllerFor('audience_type').text.trim(),
+            )
+            ? controllerFor('audience_type').text.trim()
+            : audienceOptions.first;
+        final selectedAnnouncementBranch = controllerFor(
+          'branch_id',
+        ).text.trim();
+        final announcementBranchMatches = _gymBranches.any(
+          (b) => b['id']?.toString() == selectedAnnouncementBranch,
+        );
+        return [
+          _formSection(
+            context,
+            title: 'Send Announcement / Reminder',
+            subtitle:
+                'Deliver an in-app and push notification to the selected audience.',
+            child: Column(
+              children: [
+                _field('Title', 'title'),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: controllerFor('message'),
+                  minLines: 3,
+                  maxLines: 5,
+                  validator: (value) {
+                    if ((value ?? '').trim().isEmpty) {
+                      return 'Message is required';
+                    }
+                    return null;
+                  },
+                  decoration: const InputDecoration(
+                    labelText: 'Message',
+                    alignLabelWithHint: true,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                DropdownButtonFormField<String>(
+                  initialValue: currentAudience,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Audience'),
+                  items: audienceOptions
+                      .map(
+                        (opt) => DropdownMenuItem<String>(
+                          value: opt,
+                          child: Text(_dashboardTitleCase(opt)),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) {
+                    if (value != null) {
+                      setState(
+                        () => controllerFor('audience_type').text = value,
+                      );
+                    }
+                  },
+                ),
+                if (currentAudience == 'branch_specific' &&
+                    _gymBranches.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  DropdownButtonFormField<String>(
+                    initialValue: announcementBranchMatches
+                        ? selectedAnnouncementBranch
+                        : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Branch'),
+                    items: _gymBranches
+                        .map(
+                          (branch) => DropdownMenuItem<String>(
+                            value: branch['id']?.toString() ?? '',
+                            child: Text(
+                              branch['name']?.toString() ?? 'Branch',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) => setState(
+                      () => controllerFor('branch_id').text = value ?? '',
+                    ),
+                  ),
+                ],
+                if (currentAudience == 'selected_members') ...[
+                  const SizedBox(height: 14),
+                  _field(
+                    'Recipient member IDs (comma separated)',
+                    'member_ids',
+                    required: false,
+                  ),
+                ],
+              ],
+            ),
           ),
-          _field('Gym id', 'gym_id'),
-          _field('Branch id', 'branch_id'),
-          _field('Member ids (comma separated)', 'member_ids'),
-        ]);
+        ];
       case _AdminFormType.publicListing:
         return [
+          if (_publicListingApprovalStatus != 'approved') ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppColors.warning.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.info_outline_rounded,
+                    color: AppColors.warning,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Listing approval status is currently "$_publicListingApprovalStatus". Changes are saved immediately and go live on public discovery once platform approval is granted.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
           _formSection(
             context,
             title: 'Discovery and Visibility',
@@ -6647,29 +8916,9 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         ];
       case _AdminFormType.attendance:
         return [
-          ...textFields([
-            _field('Gym id', 'gym_id'),
-            _field('Branch id', 'branch_id'),
-            _field('QR payload', 'qr_payload'),
-            _field('Notes', 'notes', required: false),
-          ]),
           Text(
-            'Scan a member QR code live or paste the fallback payload manually.',
+            'Use Manual Check-in or Smart Hub / Biometric sync from the Attendance workspace.',
             style: Theme.of(context).textTheme.bodyMedium,
-          ),
-          const SizedBox(height: 12),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(18),
-            child: SizedBox(
-              height: 280,
-              child: MobileScanner(onDetect: _onQrDetected),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            controllerFor('qr_payload').text.isEmpty
-                ? 'No QR captured yet.'
-                : 'QR payload captured and ready to submit.',
           ),
         ];
     }
@@ -6687,6 +8936,23 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
 
   List<Widget> _platformGymFields(BuildContext context) {
     final isEditing = (widget.prefill['id'] as num?) != null;
+    final ownerMatches = _platformOwners.any(
+      (o) => (o['id'] as num?)?.toInt() == _selectedOwnerId,
+    );
+    final platformStatusOptions = isEditing
+        ? const ['pending', 'active', 'rejected', 'inactive', 'suspended']
+        : const ['pending', 'active'];
+    final currentPlatformStatus = platformStatusOptions.contains(
+          controllerFor(
+            'status',
+            widget.prefill['status']?.toString() ?? 'pending',
+          ).text,
+        )
+        ? controllerFor(
+            'status',
+            widget.prefill['status']?.toString() ?? 'pending',
+          ).text
+        : platformStatusOptions.first;
 
     return [
       _formSection(
@@ -6715,7 +8981,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               const LoadingState(label: 'Loading gym owners...')
             else if (_ownerMode == 'existing')
               DropdownButtonFormField<int>(
-                initialValue: _selectedOwnerId,
+                initialValue: ownerMatches ? _selectedOwnerId : null,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Existing owner'),
                 items: _platformOwners
                     .map(
@@ -6763,46 +9030,33 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             const SizedBox(height: 14),
             _field('Address', 'address', required: false),
             const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(child: _field('City', 'city')),
-                const SizedBox(width: 12),
-                Expanded(child: _field('State', 'state', required: false)),
-              ],
+            _responsiveRow(
+              _field('City', 'city'),
+              _field('State', 'state', required: false),
             ),
             const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(child: _field('Pincode', 'pincode', required: false)),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _field('Latitude', 'latitude', required: false),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _field('Longitude', 'longitude', required: false),
-                ),
-              ],
+            _field('Pincode', 'pincode', required: false),
+            const SizedBox(height: 14),
+            _responsiveRow(
+              _coordinateField(
+                'Latitude',
+                'latitude',
+                pairKey: 'longitude',
+                min: -90,
+                max: 90,
+              ),
+              _coordinateField(
+                'Longitude',
+                'longitude',
+                pairKey: 'latitude',
+                min: -180,
+                max: 180,
+              ),
             ),
             const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: _field(
-                    'Opening time (HH:MM)',
-                    'opening_time',
-                    required: false,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _field(
-                    'Closing time (HH:MM)',
-                    'closing_time',
-                    required: false,
-                  ),
-                ),
-              ],
+            _responsiveRow(
+              _timeField('Opening time (HH:MM)', 'opening_time'),
+              _timeField('Closing time (HH:MM)', 'closing_time'),
             ),
             const SizedBox(height: 14),
             _multiChipSelector(
@@ -6843,28 +9097,17 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             ),
             const SizedBox(height: 14),
             DropdownButtonFormField<String>(
-              initialValue: controllerFor(
-                'status',
-                widget.prefill['status']?.toString() ?? 'pending',
-              ).text,
+              initialValue: currentPlatformStatus,
+              isExpanded: true,
               decoration: const InputDecoration(labelText: 'Status'),
-              items:
-                  (isEditing
-                          ? const [
-                              'pending',
-                              'active',
-                              'rejected',
-                              'inactive',
-                              'suspended',
-                            ]
-                          : const ['pending', 'active'])
-                      .map(
-                        (status) => DropdownMenuItem<String>(
-                          value: status,
-                          child: Text(_dashboardTitleCase(status)),
-                        ),
-                      )
-                      .toList(),
+              items: platformStatusOptions
+                  .map(
+                    (status) => DropdownMenuItem<String>(
+                      value: status,
+                      child: Text(_dashboardTitleCase(status)),
+                    ),
+                  )
+                  .toList(),
               onChanged: (value) {
                 if (value != null) {
                   controllerFor('status').text = value;
@@ -6936,73 +9179,34 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                 if (!_branchSameAsGym) ...[
                   _field('Branch address', 'branch_address', required: false),
                   const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _field(
-                          'Branch city',
-                          'branch_city',
-                          required: false,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _field(
-                          'Branch state',
-                          'branch_state',
-                          required: false,
-                        ),
-                      ),
-                    ],
+                  _responsiveRow(
+                    _field('Branch city', 'branch_city', required: false),
+                    _field('Branch state', 'branch_state', required: false),
                   ),
                   const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _field(
-                          'Branch pincode',
-                          'branch_pincode',
-                          required: false,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _field(
-                          'Branch latitude',
-                          'branch_latitude',
-                          required: false,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _field(
-                          'Branch longitude',
-                          'branch_longitude',
-                          required: false,
-                        ),
-                      ),
-                    ],
+                  _field('Branch pincode', 'branch_pincode', required: false),
+                  const SizedBox(height: 14),
+                  _responsiveRow(
+                    _coordinateField(
+                      'Branch latitude',
+                      'branch_latitude',
+                      pairKey: 'branch_longitude',
+                      min: -90,
+                      max: 90,
+                    ),
+                    _coordinateField(
+                      'Branch longitude',
+                      'branch_longitude',
+                      pairKey: 'branch_latitude',
+                      min: -180,
+                      max: 180,
+                    ),
                   ),
                   const SizedBox(height: 14),
                 ],
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        'Branch opening time',
-                        'branch_opening_time',
-                        required: false,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _field(
-                        'Branch closing time',
-                        'branch_closing_time',
-                        required: false,
-                      ),
-                    ),
-                  ],
+                _responsiveRow(
+                  _timeField('Branch opening time', 'branch_opening_time'),
+                  _timeField('Branch closing time', 'branch_closing_time'),
                 ),
                 const SizedBox(height: 14),
                 _multiChipSelector(
@@ -7024,6 +9228,27 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         ),
       ],
     ];
+  }
+
+  Widget _responsiveRow(Widget first, Widget second) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 520) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [first, const SizedBox(height: 14), second],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: first),
+            const SizedBox(width: 12),
+            Expanded(child: second),
+          ],
+        );
+      },
+    );
   }
 
   Widget _formSection(
@@ -7084,9 +9309,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     String key, {
     bool required = true,
     String initialValue = '',
+    bool obscureText = false,
   }) {
     return TextFormField(
       controller: controllerFor(key, initialValue),
+      obscureText: obscureText,
       validator: required
           ? (value) {
               if ((value ?? '').trim().isEmpty) {
@@ -7096,6 +9323,191 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             }
           : null,
       decoration: InputDecoration(labelText: label),
+    );
+  }
+
+  Widget _coordinateField(
+    String label,
+    String key, {
+    required String pairKey,
+    required double min,
+    required double max,
+  }) {
+    return TextFormField(
+      controller: controllerFor(key),
+      keyboardType: const TextInputType.numberWithOptions(
+        signed: true,
+        decimal: true,
+      ),
+      validator: (value) {
+        final selfText = (value ?? '').trim();
+        final pairText = controllerFor(pairKey).text.trim();
+        if (selfText.isEmpty && pairText.isEmpty) {
+          return null;
+        }
+        if (selfText.isEmpty && pairText.isNotEmpty) {
+          return 'Enter both latitude and longitude';
+        }
+        final parsed = double.tryParse(selfText);
+        if (parsed == null || parsed < min || parsed > max) {
+          return 'Enter a valid number ($min to $max)';
+        }
+        return null;
+      },
+      decoration: InputDecoration(labelText: label),
+    );
+  }
+
+  Widget _dateField(
+    String label,
+    String key, {
+    bool required = true,
+    String initialValue = '',
+    DateTime? firstDate,
+    DateTime? lastDate,
+  }) {
+    final controller = controllerFor(key, initialValue);
+    return TextFormField(
+      controller: controller,
+      readOnly: true,
+      onTap: () async {
+        final now = DateTime.now();
+        final minDate = firstDate ?? DateTime(1920);
+        final maxDate = lastDate ?? DateTime(now.year + 10);
+        var initial = DateTime.tryParse(controller.text.trim()) ?? now;
+        if (initial.isBefore(minDate)) initial = minDate;
+        if (initial.isAfter(maxDate)) initial = maxDate;
+        final picked = await showDatePicker(
+          context: context,
+          initialDate: initial,
+          firstDate: minDate,
+          lastDate: maxDate,
+        );
+        if (picked != null && mounted) {
+          setState(
+            () => controller.text = DateFormat('yyyy-MM-dd').format(picked),
+          );
+        }
+      },
+      validator: required
+          ? (value) {
+              if ((value ?? '').trim().isEmpty) {
+                return '$label is required';
+              }
+              return null;
+            }
+          : null,
+      decoration: InputDecoration(
+        labelText: label,
+        suffixIcon: !required && controller.text.trim().isNotEmpty
+            ? IconButton(
+                tooltip: 'Clear date',
+                onPressed: () => setState(() => controller.clear()),
+                icon: const Icon(Icons.close_rounded, size: 18),
+              )
+            : const Icon(Icons.calendar_today_rounded, size: 18),
+      ),
+    );
+  }
+
+  Widget _timeField(String label, String key, {bool required = false}) {
+    final controller = controllerFor(key);
+    return TextFormField(
+      controller: controller,
+      readOnly: true,
+      onTap: () async {
+        final normalized = _normalizeTimeText(controller.text);
+        final parts = normalized.split(':');
+        final initialTime = parts.length >= 2
+            ? TimeOfDay(
+                hour: (int.tryParse(parts[0]) ?? 6).clamp(0, 23),
+                minute: (int.tryParse(parts[1]) ?? 0).clamp(0, 59),
+              )
+            : const TimeOfDay(hour: 6, minute: 0);
+        final picked = await showTimePicker(
+          context: context,
+          initialTime: initialTime,
+        );
+        if (picked != null && mounted) {
+          setState(() {
+            controller.text =
+                '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+          });
+        }
+      },
+      validator: required
+          ? (value) {
+              if ((value ?? '').trim().isEmpty) {
+                return '$label is required';
+              }
+              return null;
+            }
+          : null,
+      decoration: InputDecoration(
+        labelText: label,
+        suffixIcon: !required && controller.text.trim().isNotEmpty
+            ? IconButton(
+                tooltip: 'Clear time',
+                onPressed: () => setState(() => controller.clear()),
+                icon: const Icon(Icons.close_rounded, size: 18),
+              )
+            : const Icon(Icons.schedule_rounded, size: 18),
+      ),
+    );
+  }
+
+  Widget _dateTimeField(
+    String label,
+    String key, {
+    bool required = false,
+    String initialValue = '',
+  }) {
+    final controller = controllerFor(key, initialValue);
+    return TextFormField(
+      controller: controller,
+      readOnly: true,
+      onTap: () async {
+        final now = DateTime.now();
+        final current = DateTime.tryParse(controller.text.trim()) ?? now;
+        final date = await showDatePicker(
+          context: context,
+          initialDate: current,
+          firstDate: DateTime(now.year - 2),
+          lastDate: DateTime(now.year + 2),
+        );
+        if (date == null || !mounted) return;
+        final time = await showTimePicker(
+          context: context,
+          initialTime: TimeOfDay.fromDateTime(current),
+        );
+        if (time == null || !mounted) return;
+        final combined = DateTime(
+          date.year,
+          date.month,
+          date.day,
+          time.hour,
+          time.minute,
+        );
+        setState(() => controller.text = combined.toIso8601String());
+      },
+      validator: required
+          ? (value) {
+              if ((value ?? '').trim().isEmpty) {
+                return '$label is required';
+              }
+              return null;
+            }
+          : null,
+      decoration: InputDecoration(
+        labelText: label,
+        suffixIcon: !required && controller.text.trim().isNotEmpty
+            ? IconButton(
+                tooltip: 'Clear',
+                onPressed: () => setState(() => controller.clear()),
+                icon: const Icon(Icons.close_rounded, size: 18),
+              )
+            : const Icon(Icons.event_available_rounded, size: 18),
+      ),
     );
   }
 
@@ -7239,26 +9651,18 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     );
   }
 
-  void _onQrDetected(BarcodeCapture capture) {
-    final rawValue = capture.barcodes.firstOrNull?.rawValue?.trim();
-
-    if (rawValue == null ||
-        rawValue.isEmpty ||
-        rawValue == _lastScannedQrPayload) {
-      return;
-    }
-
-    setState(() {
-      _lastScannedQrPayload = rawValue;
-      controllerFor('qr_payload').text = rawValue;
-    });
-  }
-
   Widget _buildAnimatedSummaryCard(BuildContext context) {
-    final planPrice =
-        double.tryParse(controllerFor('default_plan_price', '0').text) ?? 0;
-    final joiningFee =
-        double.tryParse(controllerFor('default_joining_fee', '0').text) ?? 0;
+    final selectedPlan = widget.type == _AdminFormType.membershipAssign
+        ? _selectedMembershipPlanRecord()
+        : null;
+    final planPrice = selectedPlan != null
+        ? _toDouble(selectedPlan['plan_price'])
+        : (double.tryParse(controllerFor('default_plan_price', '0').text) ??
+              _toDouble(_membershipDetail['default_plan_price']));
+    final joiningFee = selectedPlan != null
+        ? _toDouble(selectedPlan['joining_fee'])
+        : (double.tryParse(controllerFor('default_joining_fee', '0').text) ??
+              _toDouble(_membershipDetail['default_joining_fee']));
     final customAmount =
         double.tryParse(controllerFor('custom_fee_amount', '0').text) ?? 0;
     final discountAmount =
@@ -7284,10 +9688,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         ? 0
         : (customJoiningFee > 0 ? customJoiningFee : joiningFee);
     final finalPayable =
-        (basePrice - percentageDiscount - fixedDiscount) +
-        effectiveJoiningFee +
-        partialMonthFee +
-        ptFee;
+        ((basePrice - percentageDiscount - fixedDiscount) +
+                effectiveJoiningFee +
+                partialMonthFee +
+                ptFee)
+            .clamp(0.0, double.infinity);
     final dueAmount = widget.type == _AdminFormType.payment
         ? (finalPayable - (paid + paymentAmount)).clamp(-9999999, 9999999)
         : (finalPayable - paid).clamp(-9999999, 9999999);
@@ -7413,6 +9818,31 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       final membership = Map<String, dynamic>.from(
         detail['member_membership'] as Map? ?? detail,
       );
+      controllerFor('default_plan_price').text =
+          membership['default_plan_price']?.toString() ?? '0';
+      controllerFor('default_joining_fee').text =
+          membership['default_joining_fee']?.toString() ?? '0';
+      controllerFor('final_payable_amount').text =
+          membership['final_payable_amount']?.toString() ?? '0';
+      controllerFor('due_amount').text =
+          membership['due_amount']?.toString() ?? '0';
+      controllerFor('amount_paid').text =
+          membership['amount_paid']?.toString() ?? '0';
+      controllerFor('due_date').text =
+          membership['due_date']?.toString() ?? '';
+      controllerFor('custom_fee_amount').text =
+          (membership['custom_fee_amount'] ?? 0).toString();
+      controllerFor('discount_amount').text =
+          (membership['discount_amount'] ?? 0).toString();
+      controllerFor('custom_joining_fee').text =
+          (membership['custom_joining_fee'] ?? 0).toString();
+      controllerFor('partial_month_fee').text =
+          (membership['partial_month_fee'] ?? 0).toString();
+      controllerFor('pt_custom_fee').text =
+          (membership['pt_custom_fee'] ?? 0).toString();
+      controllerFor('custom_fee_reason').text =
+          membership['custom_fee_reason']?.toString() ?? '';
+
       setState(() {
         _membershipDetail = membership;
         _paymentHistory = payments;
@@ -7421,38 +9851,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             (detail['activity_timeline'] as List<dynamic>? ?? const [])
                 .map((item) => Map<String, dynamic>.from(item as Map))
                 .toList();
+        _customFeeEnabled = membership['custom_fee_enabled'] == true;
+        _joiningFeeWaived = membership['joining_fee_waived'] == true;
+        _discountType = membership['discount_type']?.toString() ?? 'none';
       });
-
-      controllerFor(
-        'default_plan_price',
-        membership['default_plan_price']?.toString() ?? '0',
-      ).text = membership['default_plan_price']?.toString() ?? '0';
-      controllerFor(
-        'default_joining_fee',
-        membership['default_joining_fee']?.toString() ?? '0',
-      ).text = membership['default_joining_fee']?.toString() ?? '0';
-      controllerFor(
-        'final_payable_amount',
-        membership['final_payable_amount']?.toString() ?? '0',
-      ).text = membership['final_payable_amount']?.toString() ?? '0';
-      controllerFor(
-        'due_amount',
-        membership['due_amount']?.toString() ?? '0',
-      ).text = membership['due_amount']?.toString() ?? '0';
-      controllerFor(
-        'amount_paid',
-        membership['amount_paid']?.toString() ?? '0',
-      ).text = membership['amount_paid']?.toString() ?? '0';
-      controllerFor('due_date', membership['due_date']?.toString() ?? '').text =
-          membership['due_date']?.toString() ?? '';
-      controllerFor(
-        'custom_fee_reason',
-        membership['custom_fee_reason']?.toString() ?? '',
-      );
-
-      _customFeeEnabled = membership['custom_fee_enabled'] == true;
-      _joiningFeeWaived = membership['joining_fee_waived'] == true;
-      _discountType = membership['discount_type']?.toString() ?? 'none';
     } catch (_) {
       if (!mounted) {
         return;
@@ -7492,20 +9894,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   }
 
   List<Map<String, dynamic>> _availablePaymentMemberships() {
-    final selectedMemberId = int.tryParse(
-      controllerFor('member_id').text.trim(),
-    );
-    if (selectedMemberId == null) {
-      return _gymMemberMemberships;
-    }
-
-    final memberships = _gymMemberMemberships
-        .where(
-          (membership) =>
-              (membership['member_id'] as num?)?.toInt() == selectedMemberId,
-        )
+    final memberId = int.tryParse(controllerFor('member_id').text.trim());
+    if (memberId == null) return const [];
+    return _gymMemberMemberships
+        .where((membership) => _paymentMembershipMemberId(membership) == memberId)
         .toList();
-    return memberships.isEmpty ? _gymMemberMemberships : memberships;
   }
 }
 
@@ -7514,17 +9907,42 @@ class _DashboardWorkspace extends StatelessWidget {
     required this.appUser,
     required this.role,
     required this.dashboard,
+    required this.visibleDestinationTitles,
     required this.onRefresh,
     required this.onOpenOnboardingStep,
     required this.onOpenSection,
+    required this.onOpenForm,
   });
 
   final AppUser appUser;
   final String role;
   final Map<String, dynamic> dashboard;
+  final Set<String> visibleDestinationTitles;
   final Future<void> Function() onRefresh;
   final ValueChanged<String> onOpenOnboardingStep;
   final ValueChanged<String> onOpenSection;
+  final ValueChanged<_AdminFormType> onOpenForm;
+
+  List<MetricChartPoint> _chartPoints(Object? rawSeries) {
+    final entries = (rawSeries as List<dynamic>? ?? const []).whereType<Map>();
+    return entries.map((entry) {
+      final rawDate =
+          entry['date']?.toString() ?? entry['label']?.toString() ?? '';
+      final parsedDate = DateTime.tryParse(rawDate);
+      final label = parsedDate != null
+          ? DateFormat('dd MMM').format(parsedDate)
+          : rawDate;
+      final value =
+          (entry['value'] as num?)?.toDouble() ??
+          double.tryParse('${entry['value']}') ??
+          0.0;
+      return MetricChartPoint(
+        label: label,
+        value: value,
+        timestamp: parsedDate,
+      );
+    }).toList();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -7533,12 +9951,38 @@ class _DashboardWorkspace extends StatelessWidget {
     );
     final stats = _map(dashboard['stats']);
     final visibility = _map(dashboard['visibility']);
+    final charts = _map(dashboard['charts']);
     final onboardingCompleted = (onboarding['completed'] as bool?) ?? false;
     final metrics = role == 'platform_admin'
         ? _platformMetrics(stats)
         : _gymMetrics(visibility);
     final gymQuickActions = _gymQuickActions();
-    final compact = MediaQuery.sizeOf(context).width < 980;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final compact = screenWidth < 980;
+    final trendWidgets = <Widget>[
+      if (role != 'platform_admin' && _canSeeBilling(visibility))
+        MetricTrendChart(
+          title: 'Collections Trend',
+          subtitle: 'Daily recorded collections over the last 30 days',
+          points: _chartPoints(charts['collections']),
+          accentColor: AppColors.success,
+          unit: 'Rs',
+          emptyMessage:
+              'Collections trend will appear once payments are recorded.',
+        ),
+      if (role != 'platform_admin' && _canSeeAttendance(visibility))
+        MetricTrendChart(
+          title: 'Attendance Trend',
+          subtitle: 'Daily member check-ins over the last 30 days',
+          points: _chartPoints(charts['attendance']),
+          accentColor: AppColors.primaryBright,
+          unit: 'visits',
+          emptyMessage:
+              'Attendance trend will appear once check-ins are logged.',
+        ),
+    ];
+    final branchSnapshots = _list(dashboard['branch_snapshots']);
+    final panels = _sectionPanels(context);
 
     return RefreshIndicator(
       onRefresh: onRefresh,
@@ -7556,17 +10000,10 @@ class _DashboardWorkspace extends StatelessWidget {
                         Text(
                           role == 'platform_admin'
                               ? 'Platform operations at a glance'
-                              : 'Gym operations control room',
+                              : 'Gym overview',
                           style: Theme.of(context).textTheme.headlineSmall,
                         ),
-                        const SizedBox(height: 10),
-                        Text(
-                          role == 'platform_admin'
-                              ? 'Keep approvals, listings, growth, and report shortcuts moving from one premium command surface.'
-                              : 'Track members, dues, attendance, trials, and trainer capacity from one scoped premium command surface.',
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
-                        const SizedBox(height: 18),
+                        const SizedBox(height: 12),
                         Wrap(
                           spacing: 12,
                           runSpacing: 12,
@@ -7588,64 +10025,36 @@ class _DashboardWorkspace extends StatelessWidget {
                                   ),
                                 ]
                               : [
-                                  _MiniHighlight(
-                                    label: 'Revenue',
-                                    value: _formatCurrency(
-                                      dashboard['monthly_collection'] ??
-                                          dashboard['revenue'] ??
-                                          0,
-                                    ),
-                                  ),
-                                  _MiniHighlight(
-                                    label: 'Overdue',
-                                    value: _formatCurrency(
-                                      dashboard['overdue_dues'] ?? 0,
-                                    ),
-                                  ),
-                                  _MiniHighlight(
-                                    label: 'Attendance',
-                                    value:
-                                        '${dashboard['today_check_ins'] ?? dashboard['today_checkins'] ?? 0} today',
-                                  ),
-                                ],
-                        ),
-                        const SizedBox(height: 16),
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 10,
-                          children: role == 'platform_admin'
-                              ? [
-                                  QuickActionButton(
-                                    label: 'Add Gym',
-                                    icon: Icons.add_business_rounded,
-                                    onPressed: () => onOpenSection('Gyms'),
-                                  ),
-                                  QuickActionButton(
-                                    label: 'Facilities',
-                                    icon: Icons.spa_rounded,
-                                    onPressed: () =>
-                                        onOpenSection('Facilities'),
-                                  ),
-                                  QuickActionButton(
-                                    label: 'Reports',
-                                    icon: Icons.analytics_rounded,
-                                    onPressed: () => onOpenSection('Reports'),
-                                  ),
-                                  QuickActionButton(
-                                    label: 'Listings',
-                                    icon: Icons.view_carousel_rounded,
-                                    onPressed: () => onOpenSection('Listings'),
-                                  ),
-                                ]
-                              : gymQuickActions
-                                    .map(
-                                      (action) => QuickActionButton(
-                                        label: action.label,
-                                        icon: action.icon,
-                                        onPressed: action.onPressed,
+                                  if (_canSeeBilling(visibility))
+                                    _MiniHighlight(
+                                      label: 'Monthly collection',
+                                      value: _formatCurrency(
+                                        dashboard['monthly_collection'] ??
+                                            dashboard['revenue'] ??
+                                            0,
                                       ),
-                                    )
-                                    .toList(),
+                                    ),
+                                  if (_canSeeBilling(visibility))
+                                    _MiniHighlight(
+                                      label: 'Overdue',
+                                      value: _formatCurrency(
+                                        dashboard['overdue_dues'] ?? 0,
+                                      ),
+                                    ),
+                                  if (_canSeeAttendance(visibility))
+                                    _MiniHighlight(
+                                      label: 'Attendance',
+                                      value:
+                                          '${dashboard['today_check_ins'] ?? dashboard['today_checkins'] ?? 0} today',
+                                    ),
+                                  if (_canSeeAttendance(visibility) &&
+                                      dashboard['members_in_gym_count'] != null)
+                                    _MiniHighlight(
+                                      label: 'In Gym Now',
+                                      value:
+                                          '${dashboard['members_in_gym_count']}',
+                                    ),
+                                ],
                         ),
                       ],
                     ),
@@ -7655,42 +10064,200 @@ class _DashboardWorkspace extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
+          if (gymQuickActions.isNotEmpty) ...[
+            Text('Quick actions', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 10),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth >= 300 &&
+                    MediaQuery.textScalerOf(context).scale(14) < 19 ? 2 : 1;
+                final width = (constraints.maxWidth - (columns - 1) * 8) / columns;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final action in gymQuickActions)
+                      SizedBox(
+                        width: width,
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 48),
+                            alignment: AlignmentDirectional.centerStart,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          ),
+                          onPressed: action.onPressed,
+                          child: Row(
+                            children: [
+                              Icon(action.icon, size: 18),
+                              const SizedBox(width: 7),
+                              Expanded(child: Text(action.label)),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 18),
+          ],
           if (role != 'platform_admin' && !onboardingCompleted) ...[
             _GymOnboardingCard(
               onboarding: onboarding,
+              visibleDestinationTitles: visibleDestinationTitles,
               onOpenStep: onOpenOnboardingStep,
             ),
             const SizedBox(height: 18),
           ],
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: MediaQuery.sizeOf(context).width > 1200 ? 4 : 2,
-              mainAxisSpacing: 18,
-              crossAxisSpacing: 18,
-              childAspectRatio: 1.12,
-            ),
-            itemCount: metrics.length,
-            itemBuilder: (context, index) => RevealOnBuild(
-              delay: Duration(milliseconds: 70 * index),
-              child: DashboardStatCard(
-                label: metrics[index].label,
-                value: metrics[index].value,
-                icon: metrics[index].icon,
+          LayoutBuilder(
+            builder: (context, constraints) => GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: constraints.maxWidth > 1200 ? 4 : 2,
+                mainAxisSpacing: 14,
+                crossAxisSpacing: 14,
+                mainAxisExtent: 204,
+              ),
+              itemCount: metrics.length,
+              itemBuilder: (context, index) => RevealOnBuild(
+                delay: Duration(milliseconds: 70 * index),
+                child: DashboardStatCard(
+                  label: metrics[index].label,
+                  value: metrics[index].value,
+                  icon: metrics[index].icon,
+                ),
               ),
             ),
           ),
+          if (trendWidgets.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            if (compact || trendWidgets.length == 1)
+              Column(
+                children: [
+                  for (var i = 0; i < trendWidgets.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 16),
+                    trendWidgets[i],
+                  ],
+                ],
+              )
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: trendWidgets[0]),
+                  const SizedBox(width: 18),
+                  Expanded(child: trendWidgets[1]),
+                ],
+              ),
+          ],
+          if (role != 'platform_admin' && branchSnapshots.length > 1) ...[
+            const SizedBox(height: 18),
+            PremiumCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Branch Snapshots',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      if (visibleDestinationTitles.contains('Branches'))
+                        TextButton(
+                          onPressed: () => onOpenSection('Branches'),
+                          child: const Text('View Branches'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 14,
+                    runSpacing: 14,
+                    children: branchSnapshots.map((snapshot) {
+                      final active = snapshot['is_active'] != false;
+                      final fullWidth = screenWidth < 600;
+                      return SizedBox(
+                        width: fullWidth ? double.infinity : 280,
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceSoft,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: AppColors.strokeStrong),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      snapshot['name']?.toString() ?? 'Branch',
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.titleMedium,
+                                    ),
+                                  ),
+                                  StatusBadge(
+                                    label: active ? 'Active' : 'Inactive',
+                                    color: active
+                                        ? AppColors.success
+                                        : AppColors.warning,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 8,
+                                children: [
+                                  if (_canSeeMemberData(visibility))
+                                    _InlineBadge(
+                                      label:
+                                          '${snapshot['members_count'] ?? 0} members',
+                                    ),
+                                  if (_canSeeAttendance(visibility))
+                                    _InlineBadge(
+                                      label:
+                                          '${snapshot['today_check_ins'] ?? 0} today',
+                                    ),
+                                  if (_canSeeBilling(visibility))
+                                    _InlineBadge(
+                                      label:
+                                          'Dues ${_formatCurrency(snapshot['pending_dues'] ?? 0)}',
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 18),
           Wrap(spacing: 18, runSpacing: 18, children: _actionCards(context)),
           const SizedBox(height: 18),
           if (compact)
-            Column(children: _sectionPanels(context))
+            Column(
+              children: [
+                for (var i = 0; i < panels.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 16),
+                  panels[i],
+                ],
+              ],
+            )
           else
             Wrap(
               spacing: 18,
               runSpacing: 18,
-              children: _sectionPanels(context),
+              children: panels,
             ),
         ],
       ),
@@ -7738,6 +10305,24 @@ class _DashboardWorkspace extends StatelessWidget {
           Icons.qr_code_scanner_rounded,
         ),
       );
+      if (dashboard['members_in_gym_count'] != null) {
+        metrics.add(
+          _MetricConfig(
+            'In Gym Now',
+            '${dashboard['members_in_gym_count']}',
+            Icons.sensor_occupied_rounded,
+          ),
+        );
+      }
+      if (dashboard['pending_corrections_count'] != null) {
+        metrics.add(
+          _MetricConfig(
+            'Pending Corrections',
+            '${dashboard['pending_corrections_count']}',
+            Icons.rule_rounded,
+          ),
+        );
+      }
     }
 
     if (canSeeBilling) {
@@ -7911,8 +10496,8 @@ class _DashboardWorkspace extends StatelessWidget {
               '${dashboard['pending_trial_requests'] ?? dashboard['trial_requests_waiting'] ?? 0}',
           description:
               'Leads waiting for follow-up, assignment, and conversion.',
-          cta: 'Open Announcements',
-          onTap: () => onOpenSection('Announcements'),
+          cta: 'Review Trials',
+          onTap: () => onOpenSection('Trial Requests'),
         ),
       if (_canSeeAttendance(_map(dashboard['visibility'])))
         _ActionCenterCard(
@@ -7921,6 +10506,16 @@ class _DashboardWorkspace extends StatelessWidget {
               '${dashboard['today_check_ins'] ?? dashboard['today_checkins'] ?? 0}',
           description:
               'Track attendance momentum and spot missing member visits fast.',
+          cta: 'Open Attendance',
+          onTap: () => onOpenSection('Attendance'),
+        ),
+      if (_canSeeAttendance(_map(dashboard['visibility'])) &&
+          dashboard['pending_corrections_count'] != null)
+        _ActionCenterCard(
+          title: 'Pending Corrections',
+          value: '${dashboard['pending_corrections_count']}',
+          description:
+              'Attendance correction requests waiting for review and approval.',
           cta: 'Open Attendance',
           onTap: () => onOpenSection('Attendance'),
         ),
@@ -8148,12 +10743,13 @@ class _DashboardWorkspace extends StatelessWidget {
     final visibility = _map(dashboard['visibility']);
     final actions = <_QuickDashboardAction>[];
 
-    if (_canSeeMemberData(visibility)) {
+    if (visibility['manage_members_action'] == true ||
+        appUser.activeRole == 'gym_owner') {
       actions.add(
         _QuickDashboardAction(
           label: 'Add Member',
           icon: Icons.person_add_alt_1_rounded,
-          onPressed: () => onOpenSection('Members'),
+          onPressed: () => onOpenForm(_AdminFormType.member),
         ),
       );
     }
@@ -8165,7 +10761,7 @@ class _DashboardWorkspace extends StatelessWidget {
         _QuickDashboardAction(
           label: 'Collect Payment',
           icon: Icons.payments_rounded,
-          onPressed: () => onOpenSection('Payments'),
+          onPressed: () => onOpenForm(_AdminFormType.payment),
         ),
       );
     }
@@ -8177,7 +10773,7 @@ class _DashboardWorkspace extends StatelessWidget {
         _QuickDashboardAction(
           label: 'Mark Attendance',
           icon: Icons.qr_code_scanner_rounded,
-          onPressed: () => onOpenSection('Attendance'),
+          onPressed: () => onOpenForm(_AdminFormType.manualAttendance),
         ),
       );
     }
@@ -8188,7 +10784,7 @@ class _DashboardWorkspace extends StatelessWidget {
         _QuickDashboardAction(
           label: 'Send Announcement',
           icon: Icons.campaign_rounded,
-          onPressed: () => onOpenSection('Announcements'),
+          onPressed: () => onOpenForm(_AdminFormType.announcement),
         ),
       );
     }
@@ -8200,7 +10796,7 @@ class _DashboardWorkspace extends StatelessWidget {
         _QuickDashboardAction(
           label: 'Add Trainer',
           icon: Icons.fitness_center_rounded,
-          onPressed: () => onOpenSection('Trainers'),
+          onPressed: () => onOpenForm(_AdminFormType.trainer),
         ),
       );
     }
@@ -8211,7 +10807,7 @@ class _DashboardWorkspace extends StatelessWidget {
         _QuickDashboardAction(
           label: 'Create Plan',
           icon: Icons.workspace_premium_rounded,
-          onPressed: () => onOpenSection('Membership Plans'),
+          onPressed: () => onOpenForm(_AdminFormType.plan),
         ),
       );
     }
@@ -8259,8 +10855,9 @@ class _ActionCenterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fullWidth = MediaQuery.sizeOf(context).width < 600;
     return SizedBox(
-      width: 290,
+      width: fullWidth ? double.infinity : 290,
       child: PremiumCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -8296,8 +10893,9 @@ class _DashboardSectionPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fullWidth = MediaQuery.sizeOf(context).width < 600;
     return SizedBox(
-      width: 360,
+      width: fullWidth ? double.infinity : 360,
       child: PremiumCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -8376,11 +10974,20 @@ class _DashboardLineItem extends StatelessWidget {
 class _GymOnboardingCard extends StatelessWidget {
   const _GymOnboardingCard({
     required this.onboarding,
+    required this.visibleDestinationTitles,
     required this.onOpenStep,
   });
 
   final Map<String, dynamic> onboarding;
+  final Set<String> visibleDestinationTitles;
   final ValueChanged<String> onOpenStep;
+
+  bool _canAccessStep(Map<String, dynamic> step) {
+    final targetTitle = _onboardingStepTargetTitle(
+      step['key']?.toString() ?? '',
+    );
+    return visibleDestinationTitles.contains(targetTitle);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -8390,7 +10997,10 @@ class _GymOnboardingCard extends StatelessWidget {
     final progress =
         ((onboarding['progress_percent'] as num?)?.toDouble() ?? 0) / 100;
     final nextStep = steps.cast<Map<String, dynamic>?>().firstWhere(
-      (step) => (step?['completed'] as bool?) != true,
+      (step) =>
+          step != null &&
+          (step['completed'] as bool?) != true &&
+          _canAccessStep(step),
       orElse: () => null,
     );
 
@@ -8466,7 +11076,8 @@ class _GymOnboardingCard extends StatelessWidget {
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
                       ),
-                      if (!(step['completed'] as bool? ?? false))
+                      if (!(step['completed'] as bool? ?? false) &&
+                          _canAccessStep(step))
                         TextButton(
                           onPressed: () =>
                               onOpenStep(step['key']?.toString() ?? ''),
@@ -8512,6 +11123,63 @@ class _AdminDashboardSkeleton extends StatelessWidget {
   }
 }
 
+Future<void> _pickIsoDateInto(
+  BuildContext context,
+  TextEditingController controller, {
+  DateTime? firstDate,
+  DateTime? lastDate,
+  VoidCallback? onChanged,
+}) async {
+  final now = DateTime.now();
+  final parsed = DateTime.tryParse(controller.text.trim());
+  final minDate = firstDate ?? DateTime(2000);
+  final maxDate = lastDate ?? DateTime(now.year + 10, 12, 31);
+  var initial = parsed ?? now;
+  if (initial.isBefore(minDate)) initial = minDate;
+  if (initial.isAfter(maxDate)) initial = maxDate;
+  final picked = await showDatePicker(
+    context: context,
+    initialDate: initial,
+    firstDate: minDate,
+    lastDate: maxDate,
+  );
+  if (picked == null) return;
+  controller.text = DateFormat('yyyy-MM-dd').format(picked);
+  onChanged?.call();
+}
+
+Future<void> _pickDateTimeInto(
+  BuildContext context,
+  TextEditingController controller, {
+  String pattern = 'yyyy-MM-dd HH:mm:ss',
+  VoidCallback? onChanged,
+}) async {
+  final now = DateTime.now();
+  final raw = controller.text.trim();
+  final parsed = DateTime.tryParse(raw.replaceFirst(' ', 'T')) ?? now;
+  final date = await showDatePicker(
+    context: context,
+    initialDate: parsed,
+    firstDate: DateTime(2000),
+    lastDate: DateTime(now.year + 5, 12, 31),
+  );
+  if (date == null || !context.mounted) return;
+  final time = await showTimePicker(
+    context: context,
+    initialTime: TimeOfDay.fromDateTime(parsed),
+  );
+  if (time == null) return;
+  final combined = DateTime(
+    date.year,
+    date.month,
+    date.day,
+    time.hour,
+    time.minute,
+  );
+  controller.text = DateFormat(pattern).format(combined);
+  onChanged?.call();
+}
+
 enum _BillingWorkspaceTab {
   allPayments,
   collectPayment,
@@ -8529,10 +11197,14 @@ class _PaymentsAndDuesSection extends StatefulWidget {
     required this.repository,
     required this.onOpenForm,
     required this.onOpenMemberDetail,
+    required this.canCollectPayment,
+    this.initialTab = _BillingWorkspaceTab.allPayments,
   });
 
   final AppUser appUser;
   final AdminRepository repository;
+  final _BillingWorkspaceTab initialTab;
+  final bool canCollectPayment;
   final Future<void> Function(
     _AdminFormType? type, {
     Map<String, dynamic>? prefill,
@@ -8547,7 +11219,7 @@ class _PaymentsAndDuesSection extends StatefulWidget {
 
 class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
   final TextEditingController _searchController = TextEditingController();
-  _BillingWorkspaceTab _selectedTab = _BillingWorkspaceTab.allPayments;
+  late _BillingWorkspaceTab _selectedTab = widget.initialTab;
   final List<Map<String, dynamic>> _items = <Map<String, dynamic>>[];
   bool _loading = true;
   String? _error;
@@ -8555,17 +11227,24 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
   int _lastPage = 1;
   String _paymentMode = '';
   bool _paymentActionBusy = false;
+  String _ledgerDirection = '';
+  String _ledgerEntryType = '';
+  Map<String, dynamic> _ledgerSummary = const {};
+  bool _ledgerExportBusy = false;
+  _BillingDueSummary _cachedDueSummary = const _BillingDueSummary(
+    pending: 0,
+    overdue: 0,
+    memberCount: 0,
+  );
 
   bool get _hasMore => _page < _lastPage;
 
-  bool get _canCollectPayment =>
-      widget.appUser.activeRole == 'gym_owner' ||
-      widget.appUser.activeRole == 'branch_manager' ||
-      widget.appUser.hasAnyPermission(['collect_payment']);
+  bool get _canCollectPayment => widget.canCollectPayment;
 
   @override
   void initState() {
     super.initState();
+    _loadDueSummary();
     _load(reset: true);
   }
 
@@ -8575,7 +11254,77 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     super.dispose();
   }
 
+  Future<void> _loadDueSummary() async {
+    try {
+      final results = await Future.wait([
+        widget.repository.fetchGymPaymentReports(),
+        widget.repository.fetchGymDues(page: 1, perPage: 1),
+      ]);
+      if (!mounted) {
+        return;
+      }
+      final reports = results[0] as Map<String, dynamic>;
+      final duesResponse =
+          results[1] as PaginatedResponse<Map<String, dynamic>>;
+      setState(() {
+        _cachedDueSummary = _BillingDueSummary(
+          pending: _toDouble(reports['pending_dues']),
+          overdue: _toDouble(reports['overdue_dues']),
+          memberCount: duesResponse.total,
+        );
+      });
+    } catch (_) {
+      // Fall back to existing cached summary on error
+    }
+  }
+
+  Map<String, dynamic>? _ledgerQueryParameters() {
+    final params = <String, dynamic>{};
+    final search = _searchController.text.trim();
+    if (search.isNotEmpty) {
+      params['search'] = search;
+      params['ledger_search'] = search;
+    }
+    if (_ledgerDirection.isNotEmpty) {
+      params['direction'] = _ledgerDirection;
+      params['ledger_direction'] = _ledgerDirection;
+    }
+    if (_ledgerEntryType.isNotEmpty) {
+      params['entry_type'] = _ledgerEntryType;
+      params['ledger_entry_type'] = _ledgerEntryType;
+    }
+    return params.isEmpty ? null : params;
+  }
+
+  Future<void> _exportLedgerCsv() async {
+    setState(() => _ledgerExportBusy = true);
+    try {
+      final bytes = await widget.repository.exportGymLedgerEntries(
+        filters: _ledgerQueryParameters(),
+      );
+      final stamp = DateFormat('yyyy-MM-dd').format(DateTime.now());
+      await shareAdminExport(
+        bytes: bytes,
+        fileName: 'gym-finance-ledger-$stamp.csv',
+        mimeType: 'text/csv',
+      );
+    } catch (exception) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _ledgerExportBusy = false);
+      }
+    }
+  }
+
   Future<void> _load({bool reset = false}) async {
+    if (reset) {
+      _loadDueSummary();
+    }
     if (_selectedTab == _BillingWorkspaceTab.collectPayment) {
       setState(() {
         _loading = false;
@@ -8600,25 +11349,31 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     });
 
     try {
-      final response = await (_selectedTab == _BillingWorkspaceTab.financeLedger
-          ? widget.repository.fetchCollection(
-              '/gym/payments/ledger-entries',
+      PaginatedResponse<Map<String, dynamic>> response;
+      if (_selectedTab == _BillingWorkspaceTab.financeLedger) {
+        final ledgerResult = await widget.repository
+            .fetchGymLedgerEntriesWithMeta(
               page: _page,
-              perPage: 15,
-            )
-          : _usesPaymentEndpoint()
-          ? widget.repository.fetchGymPayments(
-              page: _page,
-              perPage: 15,
-              queryParameters: _queryParameters(),
-            )
-          : widget.repository.fetchGymDues(
-              page: _page,
-              perPage: 15,
-              queryParameters: _queryParameters(),
-            ));
+              perPage: 20,
+              queryParameters: _ledgerQueryParameters(),
+            );
+        response =
+            ledgerResult['page'] as PaginatedResponse<Map<String, dynamic>>;
+        _ledgerSummary = _recordMap(ledgerResult['summary']);
+      } else if (_usesPaymentEndpoint()) {
+        response = await widget.repository.fetchGymPayments(
+          page: _page,
+          perPage: 15,
+          queryParameters: _queryParameters(),
+        );
+      } else {
+        response = await widget.repository.fetchGymDues(
+          page: _page,
+          perPage: 15,
+          queryParameters: _queryParameters(),
+        );
+      }
 
-      final filteredItems = _filterItemsForTab(response.items);
       if (!mounted) {
         return;
       }
@@ -8626,9 +11381,9 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
         if (_page == 1) {
           _items
             ..clear()
-            ..addAll(filteredItems);
+            ..addAll(response.items);
         } else {
-          _items.addAll(filteredItems);
+          _items.addAll(response.items);
         }
         _page = response.currentPage;
         _lastPage = response.lastPage;
@@ -8674,6 +11429,8 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
         params['payment_status'] = 'partial';
         break;
       case _BillingWorkspaceTab.pendingDues:
+        params['exclude_overdue'] = 1;
+        break;
       case _BillingWorkspaceTab.allPayments:
       case _BillingWorkspaceTab.collectPayment:
       case _BillingWorkspaceTab.financeLedger:
@@ -8681,20 +11438,6 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     }
 
     return params.isEmpty ? null : params;
-  }
-
-  List<Map<String, dynamic>> _filterItemsForTab(
-    List<Map<String, dynamic>> items,
-  ) {
-    if (_selectedTab == _BillingWorkspaceTab.pendingDues) {
-      return items
-          .where(
-            (item) =>
-                item['payment_status']?.toString().toLowerCase() != 'overdue',
-          )
-          .toList();
-    }
-    return items;
   }
 
   Future<void> _openCollectPaymentForRecord(Map<String, dynamic> item) async {
@@ -8740,26 +11483,29 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     final reasonController = TextEditingController();
     final reason = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Reverse payment'),
-        content: TextField(
-          controller: reasonController,
-          autofocus: true,
-          minLines: 2,
-          maxLines: 4,
-          decoration: const InputDecoration(labelText: 'Reason for reversal'),
+      builder: (context) => DisposableControllerScope(
+        controllers: [reasonController],
+        child: AlertDialog(
+          title: const Text('Reverse payment'),
+          content: TextField(
+            controller: reasonController,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 4,
+            decoration: const InputDecoration(labelText: 'Reason for reversal'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(context, reasonController.text.trim()),
+              child: const Text('Reverse payment'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(context, reasonController.text.trim()),
-            child: const Text('Reverse payment'),
-          ),
-        ],
       ),
     );
     if (reason == null || reason.trim().isEmpty || !mounted) return;
@@ -8811,6 +11557,7 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     final category = TextEditingController();
     final title = TextEditingController();
     final amount = TextEditingController();
+    final reference = TextEditingController();
     final occurredAt = TextEditingController(
       text: DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
     );
@@ -8818,7 +11565,7 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     var entryType = 'expense';
     var paymentMode = 'cash';
     var adjustmentDirection = 'outflow';
-    int? branchId;
+    int? branchId = widget.repository.activeBranchId;
     List<Map<String, dynamic>> branches = const [];
     try {
       branches = (await widget.repository.fetchCollection(
@@ -8828,169 +11575,219 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     } catch (_) {
       // The current API scope still accepts an unassigned gym-wide entry.
     }
+    if (!branches.any((b) => (b['id'] as num?)?.toInt() == branchId)) {
+      branchId = null;
+    }
     if (!mounted) return;
     final formKey = GlobalKey<FormState>();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            22,
-            22,
-            22,
-            MediaQuery.of(context).viewInsets.bottom + 22,
-          ),
-          child: Form(
-            key: formKey,
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                Text(
-                  'New ledger entry',
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                const SizedBox(height: 14),
-                DropdownButtonFormField<String>(
-                  initialValue: entryType,
-                  decoration: const InputDecoration(labelText: 'Entry type'),
-                  items: const [
-                    DropdownMenuItem(value: 'expense', child: Text('Expense')),
-                    DropdownMenuItem(
-                      value: 'other_income',
-                      child: Text('Other income'),
-                    ),
-                    DropdownMenuItem(value: 'refund', child: Text('Refund')),
-                    DropdownMenuItem(
-                      value: 'adjustment',
-                      child: Text('Adjustment'),
-                    ),
-                  ],
-                  onChanged: (value) =>
-                      setSheetState(() => entryType = value ?? 'expense'),
-                ),
-                if (entryType == 'adjustment')
+      builder: (sheetContext) => DisposableControllerScope(
+        controllers: [
+          category,
+          title,
+          amount,
+          reference,
+          occurredAt,
+          description,
+        ],
+        child: StatefulBuilder(
+          builder: (context, setSheetState) => Padding(
+            padding: EdgeInsets.fromLTRB(
+              22,
+              22,
+              22,
+              MediaQuery.of(context).viewInsets.bottom + 22,
+            ),
+            child: Form(
+              key: formKey,
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  Text(
+                    'New ledger entry',
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: 14),
                   DropdownButtonFormField<String>(
-                    initialValue: adjustmentDirection,
-                    decoration: const InputDecoration(labelText: 'Direction'),
+                    initialValue: entryType,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Entry type'),
                     items: const [
                       DropdownMenuItem(
-                        value: 'inflow',
-                        child: Text('Money in'),
+                        value: 'expense',
+                        child: Text('Expense'),
                       ),
                       DropdownMenuItem(
-                        value: 'outflow',
-                        child: Text('Money out'),
+                        value: 'other_income',
+                        child: Text('Other income'),
+                      ),
+                      DropdownMenuItem(value: 'refund', child: Text('Refund')),
+                      DropdownMenuItem(
+                        value: 'adjustment',
+                        child: Text('Adjustment'),
                       ),
                     ],
-                    onChanged: (value) => setSheetState(
-                      () => adjustmentDirection = value ?? 'outflow',
+                    onChanged: (value) =>
+                        setSheetState(() => entryType = value ?? 'expense'),
+                  ),
+                  if (entryType == 'adjustment') ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: adjustmentDirection,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Direction'),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'inflow',
+                          child: Text('Money in'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'outflow',
+                          child: Text('Money out'),
+                        ),
+                      ],
+                      onChanged: (value) => setSheetState(
+                        () => adjustmentDirection = value ?? 'outflow',
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: category,
+                    decoration: const InputDecoration(labelText: 'Category *'),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Enter a category'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: title,
+                    decoration: const InputDecoration(labelText: 'Title *'),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Enter a title'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: amount,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: const InputDecoration(labelText: 'Amount *'),
+                    validator: (value) =>
+                        (double.tryParse(value ?? '') ?? 0) <= 0
+                        ? 'Enter an amount greater than zero'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: reference,
+                    decoration: const InputDecoration(
+                      labelText: 'Reference / receipt # (optional)',
                     ),
                   ),
-                TextFormField(
-                  controller: category,
-                  decoration: const InputDecoration(labelText: 'Category *'),
-                  validator: (value) => value == null || value.trim().isEmpty
-                      ? 'Enter a category'
-                      : null,
-                ),
-                TextFormField(
-                  controller: title,
-                  decoration: const InputDecoration(labelText: 'Title *'),
-                  validator: (value) => value == null || value.trim().isEmpty
-                      ? 'Enter a title'
-                      : null,
-                ),
-                TextFormField(
-                  controller: amount,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: occurredAt,
+                    readOnly: true,
+                    onTap: () => _pickDateTimeInto(
+                      context,
+                      occurredAt,
+                      onChanged: () => setSheetState(() {}),
+                    ),
+                    decoration: const InputDecoration(
+                      labelText: 'Date and time *',
+                      suffixIcon: Icon(Icons.calendar_today_rounded, size: 18),
+                    ),
                   ),
-                  decoration: const InputDecoration(labelText: 'Amount *'),
-                  validator: (value) => (double.tryParse(value ?? '') ?? 0) <= 0
-                      ? 'Enter an amount greater than zero'
-                      : null,
-                ),
-                TextFormField(
-                  controller: occurredAt,
-                  decoration: const InputDecoration(
-                    labelText: 'Date and time *',
-                  ),
-                ),
-                DropdownButtonFormField<String>(
-                  initialValue: paymentMode,
-                  decoration: const InputDecoration(labelText: 'Payment mode'),
-                  items: const [
-                    DropdownMenuItem(value: 'cash', child: Text('Cash')),
-                    DropdownMenuItem(value: 'upi', child: Text('UPI')),
-                    DropdownMenuItem(value: 'card', child: Text('Card')),
-                    DropdownMenuItem(value: 'bank', child: Text('Bank')),
-                  ],
-                  onChanged: (value) =>
-                      setSheetState(() => paymentMode = value ?? 'cash'),
-                ),
-                if (branches.isNotEmpty)
-                  DropdownButtonFormField<int?>(
-                    initialValue: branchId,
-                    decoration: const InputDecoration(labelText: 'Branch'),
-                    items: [
-                      const DropdownMenuItem(
-                        value: null,
-                        child: Text('Gym wide'),
-                      ),
-                      ...branches.map(
-                        (branch) => DropdownMenuItem(
-                          value: (branch['id'] as num).toInt(),
-                          child: Text(branch['name']?.toString() ?? 'Branch'),
-                        ),
-                      ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: paymentMode,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Payment mode',
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'cash', child: Text('Cash')),
+                      DropdownMenuItem(value: 'upi', child: Text('UPI')),
+                      DropdownMenuItem(value: 'card', child: Text('Card')),
+                      DropdownMenuItem(value: 'bank', child: Text('Bank')),
                     ],
-                    onChanged: (value) => setSheetState(() => branchId = value),
+                    onChanged: (value) =>
+                        setSheetState(() => paymentMode = value ?? 'cash'),
                   ),
-                TextFormField(
-                  controller: description,
-                  minLines: 2,
-                  maxLines: 4,
-                  decoration: const InputDecoration(labelText: 'Description'),
-                ),
-                const SizedBox(height: 14),
-                FilledButton(
-                  onPressed: () async {
-                    if (!(formKey.currentState?.validate() ?? false)) return;
-                    final navigator = Navigator.of(sheetContext);
-                    try {
-                      await widget.repository.createGymLedgerEntry({
-                        'entry_type': entryType,
-                        if (entryType == 'adjustment')
-                          'adjustment_direction': adjustmentDirection,
-                        'category': category.text.trim(),
-                        'title': title.text.trim(),
-                        'amount': double.parse(amount.text.trim()),
-                        'payment_mode': paymentMode,
-                        'occurred_at': occurredAt.text.trim(),
-                        'description': description.text.trim(),
-                        if (branchId != null) 'branch_id': branchId,
-                      });
-                      if (sheetContext.mounted) navigator.pop();
-                      if (mounted) {
-                        ScaffoldMessenger.of(this.context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Ledger entry recorded.'),
+                  if (branches.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int?>(
+                      initialValue: branchId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Branch'),
+                      items: [
+                        const DropdownMenuItem(
+                          value: null,
+                          child: Text('Gym wide'),
+                        ),
+                        ...branches.map(
+                          (branch) => DropdownMenuItem(
+                            value: (branch['id'] as num).toInt(),
+                            child: Text(branch['name']?.toString() ?? 'Branch'),
                           ),
-                        );
-                        await _load(reset: true);
+                        ),
+                      ],
+                      onChanged: (value) =>
+                          setSheetState(() => branchId = value),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: description,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: const InputDecoration(labelText: 'Description'),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton(
+                    onPressed: () async {
+                      if (!(formKey.currentState?.validate() ?? false)) return;
+                      final navigator = Navigator.of(sheetContext);
+                      try {
+                        await widget.repository.createGymLedgerEntry({
+                          'entry_type': entryType,
+                          if (entryType == 'adjustment')
+                            'adjustment_direction': adjustmentDirection,
+                          'category': category.text.trim(),
+                          'title': title.text.trim(),
+                          'amount': double.parse(amount.text.trim()),
+                          'payment_mode': paymentMode,
+                          'occurred_at': occurredAt.text.trim(),
+                          if (reference.text.trim().isNotEmpty)
+                            'reference': reference.text.trim(),
+                          'description': description.text.trim(),
+                          if (branchId != null) 'branch_id': branchId,
+                        });
+                        if (sheetContext.mounted) navigator.pop();
+                        if (mounted) {
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Ledger entry recorded.'),
+                            ),
+                          );
+                          await _load(reset: true);
+                        }
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            SnackBar(content: Text(userFacingError(e))),
+                          );
+                        }
                       }
-                    } catch (e) {
-                      if (mounted) {
-                        ScaffoldMessenger.of(this.context).showSnackBar(
-                          SnackBar(content: Text(userFacingError(e))),
-                        );
-                      }
-                    }
-                  },
-                  child: const Text('Record entry'),
-                ),
-              ],
+                    },
+                    child: const Text('Record entry'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -9004,25 +11801,28 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     final reasonController = TextEditingController();
     final reason = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Reverse ledger entry'),
-        content: TextField(
-          controller: reasonController,
-          minLines: 2,
-          maxLines: 4,
-          decoration: const InputDecoration(labelText: 'Reason *'),
+      builder: (context) => DisposableControllerScope(
+        controllers: [reasonController],
+        child: AlertDialog(
+          title: const Text('Reverse ledger entry'),
+          content: TextField(
+            controller: reasonController,
+            minLines: 2,
+            maxLines: 4,
+            decoration: const InputDecoration(labelText: 'Reason *'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(context, reasonController.text.trim()),
+              child: const Text('Reverse'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(context, reasonController.text.trim()),
-            child: const Text('Reverse'),
-          ),
-        ],
       ),
     );
     if (reason == null || reason.isEmpty || !mounted) return;
@@ -9046,139 +11846,309 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
   @override
   Widget build(BuildContext context) {
     final dueSummary = _dueSummary();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Payments and Dues',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Track collections, review outstanding dues, and record partial or full payments without leaving the gym billing workspace.',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  _MiniHighlight(
-                    label: 'Due members',
-                    value: '${dueSummary.memberCount}',
-                  ),
-                  _MiniHighlight(
-                    label: 'Pending dues',
-                    value: _formatCurrency(dueSummary.pending),
-                  ),
-                  _MiniHighlight(
-                    label: 'Overdue dues',
-                    value: _formatCurrency(dueSummary.overdue),
+    return RefreshIndicator(
+      onRefresh: () => _load(reset: true),
+      child: ListView(
+        key: const PageStorageKey('billing-workspace'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          PremiumCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    _MiniHighlight(
+                      label: 'Due members',
+                      value: '${dueSummary.memberCount}',
+                    ),
+                    _MiniHighlight(
+                      label: 'Pending dues',
+                      value: _formatCurrency(dueSummary.pending),
+                    ),
+                    _MiniHighlight(
+                      label: 'Overdue dues',
+                      value: _formatCurrency(dueSummary.overdue),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<_BillingWorkspaceTab>(
+                  initialValue: _selectedTab,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Billing view'),
+                  items: [
+                    for (final tab in _BillingWorkspaceTab.values)
+                      if (tab != _BillingWorkspaceTab.collectPayment ||
+                          _canCollectPayment)
+                        DropdownMenuItem(
+                          value: tab,
+                          child: Text(_billingTabLabel(tab)),
+                        ),
+                  ],
+                  onChanged: (tab) {
+                    if (tab == null || tab == _selectedTab) return;
+                    setState(() => _selectedTab = tab);
+                    _load(reset: true);
+                  },
+                ),
+                if (_selectedTab == _BillingWorkspaceTab.financeLedger) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: [
+                          _MiniHighlight(
+                            label: 'Inflow',
+                            value: _formatCurrency(
+                              _ledgerSummary['inflow'] ?? 0,
+                            ),
+                          ),
+                          _MiniHighlight(
+                            label: 'Outflow',
+                            value: _formatCurrency(
+                              _ledgerSummary['outflow'] ?? 0,
+                            ),
+                          ),
+                          _MiniHighlight(
+                            label: 'Net',
+                            value: _formatCurrency(_ledgerSummary['net'] ?? 0),
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _ledgerExportBusy
+                                ? null
+                                : _exportLedgerCsv,
+                            icon: _ledgerExportBusy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.download_rounded),
+                            label: const Text('Export Ledger CSV'),
+                          ),
+                          if (_canCollectPayment)
+                            AppPrimaryButton(
+                              onPressed: _paymentActionBusy
+                                  ? null
+                                  : _showLedgerEntryForm,
+                              icon: Icons.add_rounded,
+                              label: 'New ledger entry',
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
                 ],
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: _BillingWorkspaceTab.values.map((tab) {
-                  final selected = tab == _selectedTab;
-                  return ChoiceChip(
-                    label: Text(_billingTabLabel(tab)),
-                    selected: selected,
-                    onSelected: (_) {
-                      setState(() => _selectedTab = tab);
-                      _load(reset: true);
-                    },
-                  );
-                }).toList(),
-              ),
-              if (_selectedTab == _BillingWorkspaceTab.financeLedger &&
-                  _canCollectPayment) ...[
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: AppPrimaryButton(
-                    onPressed: _paymentActionBusy ? null : _showLedgerEntryForm,
-                    icon: Icons.add_rounded,
-                    label: 'New ledger entry',
-                  ),
-                ),
               ],
-            ],
+            ),
           ),
-        ),
-        const SizedBox(height: 16),
-        if (_selectedTab == _BillingWorkspaceTab.collectPayment)
-          Expanded(
-            child: _BillingCollectPaymentTab(
+          const SizedBox(height: 16),
+          if (_selectedTab == _BillingWorkspaceTab.collectPayment)
+            _BillingCollectPaymentTab(
               appUser: widget.appUser,
               repository: widget.repository,
               canCollectPayment: _canCollectPayment,
               onPaymentRecorded: () => _load(reset: true),
-            ),
-          )
-        else ...[
-          if (_selectedTab != _BillingWorkspaceTab.financeLedger)
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
+            )
+          else ...[
+            if (_selectedTab == _BillingWorkspaceTab.financeLedger)
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final narrow = constraints.maxWidth < 520;
+                  const entryTypeValues = <String>[
+                    '',
+                    'membership_collection',
+                    'payroll',
+                    'expense',
+                    'other_income',
+                    'refund',
+                    'adjustment',
+                  ];
+                  final searchField = TextField(
+                    controller: _searchController,
+                    onSubmitted: (_) => _load(reset: true),
+                    decoration: const InputDecoration(
+                      hintText: 'Search ledger title, category, or notes',
+                      prefixIcon: Icon(Icons.search_rounded),
+                    ),
+                  );
+                  final directionField = DropdownButtonFormField<String>(
+                    initialValue:
+                        const [
+                          '',
+                          'inflow',
+                          'outflow',
+                        ].contains(_ledgerDirection)
+                        ? _ledgerDirection
+                        : '',
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Direction'),
+                    items: const [
+                      DropdownMenuItem(value: '', child: Text('All')),
+                      DropdownMenuItem(value: 'inflow', child: Text('Inflow')),
+                      DropdownMenuItem(
+                        value: 'outflow',
+                        child: Text('Outflow'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      setState(() => _ledgerDirection = value ?? '');
+                      _load(reset: true);
+                    },
+                  );
+                  final entryTypeField = DropdownButtonFormField<String>(
+                    initialValue: entryTypeValues.contains(_ledgerEntryType)
+                        ? _ledgerEntryType
+                        : '',
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Entry type'),
+                    items: const [
+                      DropdownMenuItem(value: '', child: Text('All')),
+                      DropdownMenuItem(
+                        value: 'membership_collection',
+                        child: Text('Membership collection'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'payroll',
+                        child: Text('Payroll'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'expense',
+                        child: Text('Expense'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'other_income',
+                        child: Text('Other income'),
+                      ),
+                      DropdownMenuItem(value: 'refund', child: Text('Refund')),
+                      DropdownMenuItem(
+                        value: 'adjustment',
+                        child: Text('Adjustment'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      setState(() => _ledgerEntryType = value ?? '');
+                      _load(reset: true);
+                    },
+                  );
+                  if (narrow) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        searchField,
+                        const SizedBox(height: 12),
+                        directionField,
+                        const SizedBox(height: 12),
+                        entryTypeField,
+                      ],
+                    );
+                  }
+                  return Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      SizedBox(width: 320, child: searchField),
+                      SizedBox(width: 180, child: directionField),
+                      SizedBox(width: 220, child: entryTypeField),
+                    ],
+                  );
+                },
+              )
+            else
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final narrow = constraints.maxWidth < 520;
+                  final searchField = TextField(
                     controller: _searchController,
                     onSubmitted: (_) => _load(reset: true),
                     decoration: const InputDecoration(
                       hintText: 'Search member by name, email, or phone',
                       prefixIcon: Icon(Icons.search_rounded),
                     ),
-                  ),
-                ),
-                if (_usesPaymentEndpoint()) ...[
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    width: 180,
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _paymentMode.isEmpty ? null : _paymentMode,
-                      decoration: const InputDecoration(
-                        labelText: 'Payment mode',
-                      ),
-                      items: const [
-                        DropdownMenuItem<String>(
-                          value: '',
-                          child: Text('All modes'),
-                        ),
-                        DropdownMenuItem<String>(
-                          value: 'cash',
-                          child: Text('Cash'),
-                        ),
-                        DropdownMenuItem<String>(
-                          value: 'upi',
-                          child: Text('UPI'),
-                        ),
-                        DropdownMenuItem<String>(
-                          value: 'card',
-                          child: Text('Card'),
-                        ),
-                        DropdownMenuItem<String>(
-                          value: 'bank',
-                          child: Text('Bank'),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        setState(() => _paymentMode = value ?? '');
-                        _load(reset: true);
-                      },
+                  );
+                  if (!_usesPaymentEndpoint()) {
+                    return searchField;
+                  }
+                  final modeField = DropdownButtonFormField<String>(
+                    initialValue:
+                        const [
+                          '',
+                          'cash',
+                          'upi',
+                          'card',
+                          'bank',
+                        ].contains(_paymentMode)
+                        ? (_paymentMode.isEmpty ? null : _paymentMode)
+                        : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Payment mode',
                     ),
-                  ),
-                ],
-              ],
-            ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: _isPermissionError(_error)
+                    items: const [
+                      DropdownMenuItem<String>(
+                        value: '',
+                        child: Text('All modes'),
+                      ),
+                      DropdownMenuItem<String>(
+                        value: 'cash',
+                        child: Text('Cash'),
+                      ),
+                      DropdownMenuItem<String>(
+                        value: 'upi',
+                        child: Text('UPI'),
+                      ),
+                      DropdownMenuItem<String>(
+                        value: 'card',
+                        child: Text('Card'),
+                      ),
+                      DropdownMenuItem<String>(
+                        value: 'bank',
+                        child: Text('Bank'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      setState(() => _paymentMode = value ?? '');
+                      _load(reset: true);
+                    },
+                  );
+                  if (narrow) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        searchField,
+                        const SizedBox(height: 12),
+                        modeField,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: searchField),
+                      const SizedBox(width: 12),
+                      SizedBox(width: 180, child: modeField),
+                    ],
+                  );
+                },
+              ),
+            const SizedBox(height: 16),
+            _isPermissionError(_error)
                 ? const EmptyState(
                     title: 'Permission denied',
                     message:
@@ -9189,9 +12159,7 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
                     isLoading: _loading && _items.isEmpty,
                     error: _error,
                     onRetry: () => _load(reset: true),
-                    loadingChild: const _CollectionLoadingSkeleton(
-                      destinationTitle: 'Payments',
-                    ),
+                    loadingChild: const SkeletonHistoryList(items: 4),
                     isEmpty: _items.isEmpty && !_loading,
                     emptyTitle: _selectedTab == _BillingWorkspaceTab.paid
                         ? 'No paid payments yet'
@@ -9209,91 +12177,70 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
                         ? 'Outstanding dues will appear here when memberships still have a remaining balance.'
                         : 'This billing view does not have any records for the current filters yet.',
                     emptyIcon: Icons.payments_outlined,
-                    child: RefreshIndicator(
-                      onRefresh: () => _load(reset: true),
-                      child: ListView.separated(
-                        itemCount: _items.length + (_hasMore ? 1 : 0),
-                        separatorBuilder: (_, __) => const SizedBox(height: 10),
-                        itemBuilder: (context, index) {
-                          if (index >= _items.length) {
-                            return Center(
-                              child: OutlinedButton(
-                                onPressed: () {
-                                  setState(() => _page += 1);
-                                  _load();
-                                },
-                                child: const Text('Load more'),
-                              ),
-                            );
-                          }
-
-                          final item = _items[index];
-                          return RevealOnBuild(
-                            delay: Duration(milliseconds: 40 * (index % 8)),
-                            child:
-                                _selectedTab ==
-                                    _BillingWorkspaceTab.financeLedger
-                                ? _GymLedgerEntryCard(
-                                    entry: item,
-                                    onReverse:
-                                        _canCollectPayment &&
-                                            item['status'] == 'posted'
-                                        ? () => _reverseLedgerEntry(item)
-                                        : null,
-                                  )
-                                : _usesPaymentEndpoint()
-                                ? _GymPaymentRecordCard(
-                                    item: item,
-                                    onOpenMemberHistory: () =>
-                                        _openMemberHistory(item),
-                                    onInvoice: () => _shareInvoice(item),
-                                    onReverse:
-                                        _canCollectPayment &&
-                                            item['status'] == 'recorded'
-                                        ? () => _reversePayment(item)
-                                        : null,
-                                    busy: _paymentActionBusy,
-                                  )
-                                : _GymDueRecordCard(
-                                    item: item,
-                                    canCollectPayment: _canCollectPayment,
-                                    onCollectPayment: () =>
-                                        _openCollectPaymentForRecord(item),
-                                    onOpenMemberHistory: () =>
-                                        _openMemberHistory(item),
-                                  ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: _items.length + (_hasMore ? 1 : 0),
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        if (index >= _items.length) {
+                          return Center(
+                            child: OutlinedButton(
+                              onPressed: () {
+                                setState(() => _page += 1);
+                                _load();
+                              },
+                              child: const Text('Load more'),
+                            ),
                           );
-                        },
-                      ),
+                        }
+
+                        final item = _items[index];
+                        return RevealOnBuild(
+                          delay: Duration(milliseconds: 40 * (index % 8)),
+                          child:
+                              _selectedTab == _BillingWorkspaceTab.financeLedger
+                              ? _GymLedgerEntryCard(
+                                  entry: item,
+                                  onReverse:
+                                      _canCollectPayment &&
+                                          item['status'] == 'posted' &&
+                                          item['source_type'] == 'manual'
+                                      ? () => _reverseLedgerEntry(item)
+                                      : null,
+                                )
+                              : _usesPaymentEndpoint()
+                              ? _GymPaymentRecordCard(
+                                  item: item,
+                                  onOpenMemberHistory: () =>
+                                      _openMemberHistory(item),
+                                  onInvoice: () => _shareInvoice(item),
+                                  onReverse:
+                                      _canCollectPayment &&
+                                          item['status'] == 'recorded'
+                                      ? () => _reversePayment(item)
+                                      : null,
+                                  busy: _paymentActionBusy,
+                                )
+                              : _GymDueRecordCard(
+                                  item: item,
+                                  canCollectPayment: _canCollectPayment,
+                                  onCollectPayment: () =>
+                                      _openCollectPaymentForRecord(item),
+                                  onOpenMemberHistory: () =>
+                                      _openMemberHistory(item),
+                                ),
+                        );
+                      },
                     ),
                   ),
-          ),
+          ],
         ],
-      ],
+      ),
     );
   }
 
-  _BillingDueSummary _dueSummary() {
-    double pending = 0;
-    double overdue = 0;
-    final memberIds = <int>{};
-    for (final item in _items) {
-      final due = _toDouble(item['due_amount']);
-      final memberId = (item['member_id'] as num?)?.toInt();
-      if (memberId != null) {
-        memberIds.add(memberId);
-      }
-      pending += due;
-      if (item['payment_status']?.toString().toLowerCase() == 'overdue') {
-        overdue += due;
-      }
-    }
-    return _BillingDueSummary(
-      pending: pending,
-      overdue: overdue,
-      memberCount: memberIds.length,
-    );
-  }
+  _BillingDueSummary _dueSummary() => _cachedDueSummary;
 
   String _billingTabLabel(_BillingWorkspaceTab tab) {
     switch (tab) {
@@ -9373,36 +12320,33 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
     try {
       final results = await Future.wait([
         widget.repository.fetchCollection('/gym/members', perPage: 100),
-        widget.repository.fetchCollection(
-          '/gym/memberships',
-          perPage: 100,
-          queryParameters: {'status': 'active'},
-        ),
+        widget.repository.fetchGymDues(page: 1, perPage: 100),
       ]);
       if (!mounted) {
         return;
       }
-      setState(() {
-        _members = results[0].items;
-        _memberships = results[1].items;
-      });
-      if (_memberships.isNotEmpty) {
-        final defaultMembership = _memberships.firstWhere(
-          (membership) =>
-              membership['payment_status']?.toString().toLowerCase() != 'paid',
-          orElse: () => _memberships.first,
-        );
-        final defaultMembershipId = (defaultMembership['id'] as num?)?.toInt();
-        final defaultMemberId = (defaultMembership['member_id'] as num?)
-            ?.toInt();
-        if (defaultMemberId != null) {
-          _selectedMemberId = defaultMemberId;
-        }
-        if (defaultMembershipId != null) {
-          _selectedMembershipId = defaultMembershipId;
-          await _loadMembershipContext(defaultMembershipId);
+      final loadedMembers = List<Map<String, dynamic>>.from(results[0].items);
+      final seenMemberIds = loadedMembers
+          .map((m) => (m['id'] as num?)?.toInt())
+          .whereType<int>()
+          .toSet();
+      final dueMemberships = results[1].items;
+      for (final due in dueMemberships) {
+        final memberMap = _recordMap(due['member']);
+        final memberId =
+            (due['member_id'] as num?)?.toInt() ??
+            (memberMap['id'] as num?)?.toInt();
+        if (memberId != null && seenMemberIds.add(memberId)) {
+          loadedMembers.add({
+            'id': memberId,
+            'name': memberMap['name'] ?? due['member_name'] ?? 'Member',
+          });
         }
       }
+      setState(() {
+        _members = loadedMembers;
+        _memberships = dueMemberships;
+      });
     } catch (exception) {
       if (!mounted) {
         return;
@@ -9416,16 +12360,13 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
   }
 
   List<Map<String, dynamic>> _availableMemberships() {
-    if (_selectedMemberId == null) {
-      return _memberships;
-    }
-    final memberships = _memberships
+    final memberId = _selectedMemberId;
+    if (memberId == null) return const [];
+    return _memberships
         .where(
-          (membership) =>
-              (membership['member_id'] as num?)?.toInt() == _selectedMemberId,
+          (membership) => _paymentMembershipMemberId(membership) == memberId,
         )
         .toList();
-    return memberships.isEmpty ? _memberships : memberships;
   }
 
   Future<void> _loadMembershipContext(int membershipId) async {
@@ -9434,7 +12375,7 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
         membershipId,
       );
       final history = await widget.repository.fetchPaymentHistory(membershipId);
-      if (!mounted) {
+      if (!mounted || _selectedMembershipId != membershipId) {
         return;
       }
       setState(() {
@@ -9444,7 +12385,7 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
         _history = history;
       });
     } catch (exception) {
-      if (!mounted) {
+      if (!mounted || _selectedMembershipId != membershipId) {
         return;
       }
       setState(() => _error = userFacingError(exception));
@@ -9452,6 +12393,7 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final amount = double.tryParse(_amountController.text.trim()) ?? 0;
     if (!widget.canCollectPayment) {
       setState(
@@ -9460,10 +12402,11 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
       );
       return;
     }
-    if (_selectedMembershipId == null) {
-      setState(
-        () => _error = 'Select an active membership before collecting payment.',
-      );
+    if (_selectedMembershipId == null ||
+        !_availableMemberships().any(
+          (item) => item['id'] == _selectedMembershipId,
+        )) {
+      setState(() => _error = 'Select an unpaid membership for this member.');
       return;
     }
     if (amount <= 0) {
@@ -9538,9 +12481,9 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
     if (_memberships.isEmpty) {
       return const PremiumCard(
         child: EmptyState(
-          title: 'No active memberships',
+          title: 'No unpaid memberships',
           message:
-              'A member needs an active membership before the gym can collect a payment here.',
+              'All memberships are currently settled, or assign a membership before collecting a payment here.',
           icon: Icons.workspace_premium_outlined,
         ),
       );
@@ -9549,8 +12492,22 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
     final membership = _membershipDetail;
     final member = _recordMap(membership['member']);
     final plan = _recordMap(membership['membership_plan']);
+    final availableMemberships = _availableMemberships();
+    final safeMemberId =
+        _members.any(
+          (item) => (item['id'] as num?)?.toInt() == _selectedMemberId,
+        )
+        ? _selectedMemberId
+        : null;
+    final safeMembershipId =
+        availableMemberships.any(
+          (item) => (item['id'] as num?)?.toInt() == _selectedMembershipId,
+        )
+        ? _selectedMembershipId
+        : null;
 
-    return ListView(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         PremiumCard(
           child: Column(
@@ -9579,34 +12536,35 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<int>(
-                initialValue: _selectedMemberId,
+                initialValue: safeMemberId,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Member'),
                 items: _members
+                    .where((m) => (m['id'] as num?)?.toInt() != null)
                     .map(
                       (member) => DropdownMenuItem<int>(
-                        value: (member['id'] as num?)?.toInt(),
+                        value: (member['id'] as num).toInt(),
                         child: Text(member['name']?.toString() ?? 'Member'),
                       ),
                     )
                     .toList(),
-                onChanged: widget.canCollectPayment
+                onChanged: widget.canCollectPayment && !_busy
                     ? (value) async {
                         setState(() {
                           _selectedMemberId = value;
+                          _selectedMembershipId = null;
+                          _membershipDetail = const {};
+                          _history = const [];
+                          _error = null;
                           _showSuccess = false;
+                          _amountController.clear();
                         });
-                        final membership = _availableMemberships()
-                            .cast<Map<String, dynamic>?>()
-                            .firstWhere(
-                              (record) =>
-                                  (record?['member_id'] as num?)?.toInt() ==
-                                  value,
-                              orElse: () => null,
-                            );
-                        final membershipId = (membership?['id'] as num?)
-                            ?.toInt();
-                        setState(() => _selectedMembershipId = membershipId);
+                        final eligible = _availableMemberships();
+                        final membershipId = eligible.length == 1
+                            ? (eligible.single['id'] as num?)?.toInt()
+                            : null;
                         if (membershipId != null) {
+                          setState(() => _selectedMembershipId = membershipId);
                           await _loadMembershipContext(membershipId);
                         }
                       }
@@ -9614,24 +12572,36 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
               ),
               const SizedBox(height: 14),
               DropdownButtonFormField<int>(
-                initialValue: _selectedMembershipId,
-                decoration: const InputDecoration(
-                  labelText: 'Active membership',
+                key: ValueKey((_selectedMemberId, safeMembershipId)),
+                initialValue: safeMembershipId,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: 'Unpaid membership',
+                  helperText:
+                      _selectedMemberId != null && availableMemberships.isEmpty
+                      ? 'This member has no unpaid memberships in this list.'
+                      : null,
+                  helperMaxLines: 2,
                 ),
-                items: _availableMemberships()
+                items: availableMemberships
+                    .where((m) => (m['id'] as num?)?.toInt() != null)
                     .map(
                       (membership) => DropdownMenuItem<int>(
-                        value: (membership['id'] as num?)?.toInt(),
+                        value: (membership['id'] as num).toInt(),
                         child: Text(
-                          '${_recordMap(membership['member'])['name'] ?? 'Member'} • ${_recordMap(membership['membership_plan'])['name'] ?? 'Plan'}',
+                          '${_recordMap(membership['member'])['name'] ?? 'Member'} • ${_recordMap(membership['membership_plan'])['name'] ?? 'Plan'} (${_formatCurrency(membership['due_amount'])} due)',
                         ),
                       ),
                     )
                     .toList(),
-                onChanged: widget.canCollectPayment
+                onChanged: widget.canCollectPayment && !_busy
                     ? (value) async {
                         setState(() {
                           _selectedMembershipId = value;
+                          _membershipDetail = const {};
+                          _history = const [];
+                          _error = null;
+                          _amountController.clear();
                           _showSuccess = false;
                         });
                         if (value != null) {
@@ -9641,45 +12611,75 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
                     : null,
               ),
               const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: _amountController,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: const InputDecoration(labelText: 'Amount'),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final amountField = TextFormField(
+                    controller: _amountController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _paymentMode,
-                      decoration: const InputDecoration(
-                        labelText: 'Payment mode',
-                      ),
-                      items: const ['cash', 'upi', 'card', 'bank']
-                          .map(
-                            (mode) => DropdownMenuItem<String>(
-                              value: mode,
-                              child: Text(mode.toUpperCase()),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: widget.canCollectPayment
-                          ? (value) =>
-                                setState(() => _paymentMode = value ?? 'cash')
-                          : null,
+                    decoration: const InputDecoration(labelText: 'Amount'),
+                  );
+                  final modeField = DropdownButtonFormField<String>(
+                    initialValue:
+                        const [
+                          'cash',
+                          'upi',
+                          'card',
+                          'bank',
+                        ].contains(_paymentMode)
+                        ? _paymentMode
+                        : 'cash',
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Payment mode',
                     ),
-                  ),
-                ],
+                    items: const ['cash', 'upi', 'card', 'bank']
+                        .map(
+                          (mode) => DropdownMenuItem<String>(
+                            value: mode,
+                            child: Text(mode.toUpperCase()),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: widget.canCollectPayment
+                        ? (value) =>
+                              setState(() => _paymentMode = value ?? 'cash')
+                        : null,
+                  );
+                  if (constraints.maxWidth < 520) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        amountField,
+                        const SizedBox(height: 14),
+                        modeField,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: amountField),
+                      const SizedBox(width: 12),
+                      Expanded(child: modeField),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 14),
               TextFormField(
                 controller: _dateController,
+                readOnly: true,
+                onTap: widget.canCollectPayment
+                    ? () => _pickIsoDateInto(
+                        context,
+                        _dateController,
+                        onChanged: () => setState(() {}),
+                      )
+                    : null,
                 decoration: const InputDecoration(
                   labelText: 'Payment date (YYYY-MM-DD)',
+                  suffixIcon: Icon(Icons.calendar_today_rounded, size: 18),
                 ),
               ),
               const SizedBox(height: 14),
@@ -9743,7 +12743,12 @@ class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
                 icon: Icons.currency_rupee_rounded,
                 loading: _busy,
                 expanded: true,
-                onPressed: widget.canCollectPayment ? _submit : null,
+                onPressed:
+                    widget.canCollectPayment &&
+                        safeMembershipId != null &&
+                        !_busy
+                    ? _submit
+                    : null,
               ),
               if (!widget.canCollectPayment) ...[
                 const SizedBox(height: 12),
@@ -9822,7 +12827,11 @@ class _GymPaymentRecordCard extends StatelessWidget {
     final plan = _recordMap(membership['membership_plan']);
     final branch = _recordMap(item['branch']);
     final collector = _recordMap(item['collector']);
-    final paymentStatus = item['payment_status']?.toString() ?? 'paid';
+    final isReversed =
+        item['status']?.toString().toLowerCase() == 'reversed';
+    final paymentStatus = isReversed
+        ? 'reversed'
+        : (item['payment_status']?.toString() ?? 'paid');
 
     return PremiumCard(
       onTap: onOpenMemberHistory,
@@ -9906,6 +12915,7 @@ class _GymPaymentRecordCard extends StatelessWidget {
                 label:
                     'Date ${prettyDateTime(item['payment_date'] ?? item['paid_at'])}',
               ),
+              if (isReversed) const _InlineBadge(label: 'Reversed'),
               if (membership['custom_fee_enabled'] == true)
                 const _InlineBadge(label: 'Custom fee applied'),
               if (collector['name']?.toString().isNotEmpty == true)
@@ -9975,6 +12985,13 @@ class _GymLedgerEntryCard extends StatelessWidget {
                 label: direction == 'inflow' ? 'Money in' : 'Money out',
               ),
               _InlineBadge(label: entry['status']?.toString() ?? 'posted'),
+              if (entry['running_balance'] != null)
+                _InlineBadge(
+                  label:
+                      'Balance ${_formatCurrency(entry['running_balance'])}',
+                ),
+              if (entry['reference']?.toString().trim().isNotEmpty == true)
+                _InlineBadge(label: 'Ref ${entry['reference']}'),
               _InlineBadge(label: prettyDateTime(entry['occurred_at'])),
             ],
           ),
@@ -10043,39 +13060,51 @@ class _GymDueRecordCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: _MiniMetric(
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final metrics = [
+                _MiniMetric(
                   label: 'Final payable',
                   value: _formatCurrency(item['final_payable_amount']),
                   icon: Icons.receipt_long_rounded,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _MiniMetric(
+                _MiniMetric(
                   label: 'Paid',
                   value: _formatCurrency(item['amount_paid']),
                   icon: Icons.check_circle_outline_rounded,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _MiniMetric(
+                _MiniMetric(
                   label: 'Due',
                   value: _formatCurrency(dueAmount),
                   icon: Icons.payments_outlined,
                 ),
-              ),
-            ],
+              ];
+              if (constraints.maxWidth < 480) {
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: metrics,
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: metrics[0]),
+                  const SizedBox(width: 10),
+                  Expanded(child: metrics[1]),
+                  const SizedBox(width: 10),
+                  Expanded(child: metrics[2]),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 14),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              _InlineBadge(label: 'Due date ${item['due_date'] ?? '--'}'),
+              _InlineBadge(
+                label: 'Due date ${_formatDate(item['due_date'])}',
+              ),
               _InlineBadge(label: branchName),
               if (item['custom_fee_enabled'] == true)
                 const _InlineBadge(label: 'Custom fee'),
@@ -10083,25 +13112,37 @@ class _GymDueRecordCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: onOpenMemberHistory,
-                  icon: const Icon(Icons.history_rounded),
-                  label: const Text('History'),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: GradientButton(
-                  label: 'Collect Payment',
-                  icon: Icons.currency_rupee_rounded,
-                  expanded: true,
-                  onPressed: canCollectPayment ? onCollectPayment : null,
-                ),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final historyButton = OutlinedButton.icon(
+                onPressed: onOpenMemberHistory,
+                icon: const Icon(Icons.history_rounded),
+                label: const Text('History'),
+              );
+              final collectButton = GradientButton(
+                label: 'Collect Payment',
+                icon: Icons.currency_rupee_rounded,
+                expanded: true,
+                onPressed: canCollectPayment ? onCollectPayment : null,
+              );
+              if (constraints.maxWidth < 380) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    historyButton,
+                    const SizedBox(height: 10),
+                    collectButton,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: historyButton),
+                  const SizedBox(width: 12),
+                  Expanded(child: collectButton),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -10132,6 +13173,10 @@ class _PaymentStatusBadge extends StatelessWidget {
         color = AppColors.error;
         icon = Icons.warning_amber_rounded;
         break;
+      case 'reversed':
+        color = AppColors.error;
+        icon = Icons.undo_rounded;
+        break;
       default:
         color = AppColors.info;
         icon = Icons.schedule_rounded;
@@ -10157,7 +13202,13 @@ class _BillingDueSummary {
   final int memberCount;
 }
 
-enum _AttendanceWorkspaceTab { today, manual, qr, biometric, history }
+enum _AttendanceWorkspaceTab {
+  today,
+  manual,
+  biometric,
+  history,
+  corrections,
+}
 
 class _AttendanceWorkspaceSection extends StatefulWidget {
   const _AttendanceWorkspaceSection({
@@ -10166,10 +13217,12 @@ class _AttendanceWorkspaceSection extends StatefulWidget {
     required this.repository,
     required this.onOpenForm,
     required this.onOpenMemberDetail,
+    required this.canManageAttendance,
   });
 
   final AppUser appUser;
   final AdminRepository repository;
+  final bool canManageAttendance;
   final Future<void> Function(
     _AdminFormType? type, {
     Map<String, dynamic>? prefill,
@@ -10198,14 +13251,16 @@ class _AttendanceWorkspaceSectionState
   int _todayPage = 1;
   int _todayLastPage = 1;
   int _todayTotal = 0;
+  List<Map<String, dynamic>> _currentPresence = const [];
+  int _pendingCorrectionsCount = 0;
   bool _busy = false;
   String? _error;
   String? _successMessage;
   final TextEditingController _historySearchController =
       TextEditingController();
   final TextEditingController _manualNotesController = TextEditingController();
-  final TextEditingController _qrNotesController = TextEditingController();
-  final TextEditingController _qrPayloadController = TextEditingController();
+  final TextEditingController _manualCheckedInAtController =
+      TextEditingController();
   final TextEditingController _biometricNotesController =
       TextEditingController();
   final TextEditingController _biometricIdentifierController =
@@ -10217,18 +13272,14 @@ class _AttendanceWorkspaceSectionState
   String _selectedMethod = '';
   int? _manualBranchId;
   int? _manualMemberId;
-  int? _qrBranchId;
   int? _biometricBranchId;
-  String? _lastQrPayload;
 
-  bool get _canManageAttendance =>
-      widget.appUser.activeRole == 'gym_owner' ||
-      widget.appUser.activeRole == 'branch_manager' ||
-      widget.appUser.hasAnyPermission(['manage_attendance']);
+  bool get _canManageAttendance => widget.canManageAttendance;
 
   @override
   void initState() {
     super.initState();
+    _selectedBranchId = widget.repository.activeBranchId;
     _loadOptions();
   }
 
@@ -10236,8 +13287,7 @@ class _AttendanceWorkspaceSectionState
   void dispose() {
     _historySearchController.dispose();
     _manualNotesController.dispose();
-    _qrNotesController.dispose();
-    _qrPayloadController.dispose();
+    _manualCheckedInAtController.dispose();
     _biometricNotesController.dispose();
     _biometricIdentifierController.dispose();
     _startDateController.dispose();
@@ -10263,10 +13313,16 @@ class _AttendanceWorkspaceSectionState
       setState(() {
         _branches = branches;
         _members = members;
-        _selectedBranchId ??= (branches.firstOrNull?['id'] as num?)?.toInt();
-        _manualBranchId ??= _selectedBranchId;
-        _qrBranchId ??= _selectedBranchId;
-        _biometricBranchId ??= _selectedBranchId;
+        if (_selectedBranchId != null &&
+            !branches.any(
+              (b) => (b['id'] as num?)?.toInt() == _selectedBranchId,
+            )) {
+          _selectedBranchId = null;
+        }
+        final defaultActionBranchId =
+            _selectedBranchId ?? (branches.firstOrNull?['id'] as num?)?.toInt();
+        _manualBranchId ??= defaultActionBranchId;
+        _biometricBranchId ??= defaultActionBranchId;
       });
       await _loadToday();
       await _loadHistory();
@@ -10312,20 +13368,27 @@ class _AttendanceWorkspaceSectionState
       _error = null;
     });
     try {
-      final response = await widget.repository.fetchGymAttendanceToday(
+      final overview = await widget.repository.fetchGymAttendanceTodayOverview(
         page: _todayPage,
         queryParameters: {
-          if (_selectedBranchId != null) 'branch_id': _selectedBranchId,
+          'branch_id': _selectedBranchId,
           if (_selectedMemberId != null) 'member_id': _selectedMemberId,
           if (_selectedMethod.isNotEmpty) 'check_in_method': _selectedMethod,
           if (_historySearchController.text.trim().isNotEmpty)
             'member_search': _historySearchController.text.trim(),
         },
       );
+      final response =
+          overview['page'] as PaginatedResponse<Map<String, dynamic>>;
       if (!mounted) {
         return;
       }
       setState(() {
+        _currentPresence =
+            (overview['current_presence'] as List<Map<String, dynamic>>?) ??
+            const [];
+        _pendingCorrectionsCount =
+            (overview['pending_corrections_count'] as int?) ?? 0;
         _todayItems = reset
             ? response.items
             : _mergeTodayItems(_todayItems, response.items);
@@ -10364,7 +13427,7 @@ class _AttendanceWorkspaceSectionState
         page: _historyPage,
         perPage: 20,
         queryParameters: {
-          if (_selectedBranchId != null) 'branch_id': _selectedBranchId,
+          'branch_id': _selectedBranchId,
           if (_selectedMemberId != null) 'member_id': _selectedMemberId,
           if (_selectedMethod.isNotEmpty) 'check_in_method': _selectedMethod,
           if (_historySearchController.text.trim().isNotEmpty)
@@ -10405,6 +13468,55 @@ class _AttendanceWorkspaceSectionState
     }
   }
 
+  bool _isOpenVisit(Map<String, dynamic> item) {
+    if (item['checked_out_at'] != null) return false;
+    final id = item['id'];
+    if (id == null) return false;
+    if (_currentPresence.isEmpty) return true;
+    return _currentPresence.any(
+      (presence) =>
+          presence['id']?.toString() == id.toString() ||
+          presence['attendance_log_id']?.toString() == id.toString(),
+    );
+  }
+
+  Future<void> _checkoutVisit(Map<String, dynamic> item) async {
+    final id = (item['id'] as num?)?.toInt();
+    if (id == null || !_canManageAttendance) return;
+    final member = _recordMap(item['member']);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Check out member?'),
+        content: Text(
+          'Close the open visit for ${member['name'] ?? 'this member'} now.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Check out'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await widget.repository.checkoutAttendanceVisit(id);
+      if (!mounted) return;
+      setState(() => _successMessage = 'Visit checked out.');
+      await _loadToday();
+    } catch (exception) {
+      if (mounted) setState(() => _error = userFacingError(exception));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _submitManualAttendance() async {
     if (!_canManageAttendance) {
       setState(
@@ -10428,6 +13540,13 @@ class _AttendanceWorkspaceSectionState
       );
       return;
     }
+    final rawCheckedIn = _manualCheckedInAtController.text.trim();
+    final resolvedCheckedIn = rawCheckedIn.isNotEmpty
+        ? (DateTime.tryParse(
+                rawCheckedIn.replaceFirst(' ', 'T'),
+              )?.toIso8601String() ??
+              rawCheckedIn)
+        : DateTime.now().toIso8601String();
     setState(() {
       _busy = true;
       _error = null;
@@ -10439,7 +13558,7 @@ class _AttendanceWorkspaceSectionState
         'gym_id': gymId,
         'branch_id': _manualBranchId,
         'member_id': _manualMemberId,
-        'checked_in_at': DateTime.now().toIso8601String(),
+        'checked_in_at': resolvedCheckedIn,
         'notes': _manualNotesController.text.trim(),
         'source_device': 'flutter_admin_app',
       });
@@ -10447,6 +13566,7 @@ class _AttendanceWorkspaceSectionState
         return;
       }
       _manualNotesController.clear();
+      _manualCheckedInAtController.clear();
       setState(() => _successMessage = 'Manual attendance recorded.');
       await _loadToday();
       await _loadHistory();
@@ -10454,68 +13574,6 @@ class _AttendanceWorkspaceSectionState
         const SnackBar(
           content: Text('Manual attendance recorded successfully.'),
         ),
-      );
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _error = userFacingError(exception));
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
-    }
-  }
-
-  Future<void> _submitQrAttendance() async {
-    if (!_canManageAttendance) {
-      setState(
-        () => _error =
-            'The manage_attendance permission is required to scan attendance.',
-      );
-      return;
-    }
-    if (_qrBranchId == null) {
-      setState(() => _error = 'Select a branch before scanning attendance.');
-      return;
-    }
-    final gymId = _gymIdForBranch(_qrBranchId);
-    if (gymId == null) {
-      setState(
-        () => _error =
-            'The selected branch has no gym scope. Refresh and try again.',
-      );
-      return;
-    }
-    if (_qrPayloadController.text.trim().isEmpty) {
-      setState(() => _error = 'Scan or paste a QR payload before submitting.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-      _successMessage = null;
-    });
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await widget.repository.scanAttendance({
-        'gym_id': gymId,
-        'branch_id': _qrBranchId,
-        'qr_payload': _qrPayloadController.text.trim(),
-        'notes': _qrNotesController.text.trim(),
-        'source_device': 'flutter_admin_app',
-      });
-      if (!mounted) {
-        return;
-      }
-      _qrNotesController.clear();
-      _qrPayloadController.clear();
-      _lastQrPayload = null;
-      setState(() => _successMessage = 'QR attendance recorded.');
-      await _loadToday();
-      await _loadHistory();
-      messenger.showSnackBar(
-        const SnackBar(content: Text('QR attendance recorded successfully.')),
       );
     } catch (exception) {
       if (!mounted) {
@@ -10595,30 +13653,20 @@ class _AttendanceWorkspaceSectionState
     }
   }
 
-  void _onQrDetected(BarcodeCapture capture) {
-    final rawValue = capture.barcodes.firstOrNull?.rawValue?.trim();
-    if (rawValue == null || rawValue.isEmpty || rawValue == _lastQrPayload) {
-      return;
-    }
-    setState(() {
-      _lastQrPayload = rawValue;
-      _qrPayloadController.text = rawValue;
-      _successMessage = null;
-      _error = null;
-    });
-  }
-
   int? _gymIdForBranch(int? branchId) {
-    if (branchId == null) {
-      return null;
-    }
-    for (final branch in _branches) {
-      if ((branch['id'] as num?)?.toInt() == branchId) {
-        final gymId = (branch['gym_id'] as num?)?.toInt();
-        if (gymId != null) {
-          return gymId;
+    if (branchId != null) {
+      for (final branch in _branches) {
+        if ((branch['id'] as num?)?.toInt() == branchId) {
+          final gymId = (branch['gym_id'] as num?)?.toInt();
+          if (gymId != null) {
+            return gymId;
+          }
         }
       }
+    }
+
+    if (widget.repository.activeGymId != null) {
+      return widget.repository.activeGymId;
     }
 
     if (widget.appUser.gyms.length == 1) {
@@ -10630,15 +13678,12 @@ class _AttendanceWorkspaceSectionState
 
   List<Map<String, dynamic>> _branchScopedMembers() {
     if (_manualBranchId == null &&
-        _qrBranchId == null &&
         _biometricBranchId == null &&
         _selectedBranchId == null) {
       return _members;
     }
     final activeBranchId = _selectedTab == _AttendanceWorkspaceTab.manual
         ? _manualBranchId
-        : _selectedTab == _AttendanceWorkspaceTab.qr
-        ? _qrBranchId
         : _selectedTab == _AttendanceWorkspaceTab.biometric
         ? _biometricBranchId
         : _selectedBranchId;
@@ -10703,7 +13748,7 @@ class _AttendanceWorkspaceSectionState
               ),
               const SizedBox(height: 8),
               Text(
-                'Track today’s check-ins and handle manual, QR, and biometric entry from one branch-scoped attendance workspace.',
+                'Track today’s check-ins and handle manual, biometric, and Smart Hub entry from one branch-scoped attendance workspace.',
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 16),
@@ -10717,6 +13762,14 @@ class _AttendanceWorkspaceSectionState
                   ),
                   _MiniHighlight(label: 'Members', value: '${_members.length}'),
                   _MiniHighlight(label: 'Entries', value: '$summaryCount'),
+                  _MiniHighlight(
+                    label: 'In gym now',
+                    value: '${_currentPresence.length}',
+                  ),
+                  _MiniHighlight(
+                    label: 'Pending corrections',
+                    value: '$_pendingCorrectionsCount',
+                  ),
                 ],
               ),
               const SizedBox(height: 16),
@@ -10724,8 +13777,12 @@ class _AttendanceWorkspaceSectionState
                 spacing: 10,
                 runSpacing: 10,
                 children: _AttendanceWorkspaceTab.values.map((tab) {
+                  final label = tab == _AttendanceWorkspaceTab.corrections &&
+                          _pendingCorrectionsCount > 0
+                      ? '${_tabLabel(tab)} ($_pendingCorrectionsCount)'
+                      : _tabLabel(tab);
                   return ChoiceChip(
-                    label: Text(_tabLabel(tab)),
+                    label: Text(label),
                     selected: _selectedTab == tab,
                     onSelected: (_) {
                       setState(() => _selectedTab = tab);
@@ -10778,7 +13835,7 @@ class _AttendanceWorkspaceSectionState
                 emptyTitle: 'No check-ins today',
                 emptyMessage:
                     'Today’s attendance activity will appear here once members start checking in.',
-                emptyIcon: Icons.qr_code_scanner_rounded,
+                emptyIcon: Icons.how_to_reg_rounded,
                 child: RefreshIndicator(
                   onRefresh: _loadToday,
                   child: ListView.separated(
@@ -10812,9 +13869,28 @@ class _AttendanceWorkspaceSectionState
                       }
                       return RevealOnBuild(
                         delay: Duration(milliseconds: 40 * (index % 8)),
-                        child: _AttendanceLogCard(
-                          item: _todayItems[index],
-                          onTap: () => _openMemberDetail(_todayItems[index]),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            _AttendanceLogCard(
+                              item: _todayItems[index],
+                              onTap: () =>
+                                  _openMemberDetail(_todayItems[index]),
+                            ),
+                            if (_canManageAttendance &&
+                                _isOpenVisit(_todayItems[index]))
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: TextButton.icon(
+                                  onPressed: _busy
+                                      ? null
+                                      : () =>
+                                            _checkoutVisit(_todayItems[index]),
+                                  icon: const Icon(Icons.logout_rounded),
+                                  label: const Text('Check out'),
+                                ),
+                              ),
+                          ],
                         ),
                       );
                     },
@@ -10825,6 +13901,17 @@ class _AttendanceWorkspaceSectionState
           ],
         );
       case _AttendanceWorkspaceTab.manual:
+        final manualMembers = _branchScopedMembers();
+        final safeManualBranchId = _branches.any(
+          (b) => (b['id'] as num?)?.toInt() == _manualBranchId,
+        )
+            ? _manualBranchId
+            : null;
+        final safeManualMemberId = manualMembers.any(
+          (m) => (m['id'] as num?)?.toInt() == _manualMemberId,
+        )
+            ? _manualMemberId
+            : null;
         return ListView(
           children: [
             PremiumCard(
@@ -10837,12 +13924,14 @@ class _AttendanceWorkspaceSectionState
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<int>(
-                    initialValue: _manualBranchId,
+                    initialValue: safeManualBranchId,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Branch'),
                     items: _branches
+                        .where((b) => (b['id'] as num?)?.toInt() != null)
                         .map(
                           (branch) => DropdownMenuItem<int>(
-                            value: (branch['id'] as num?)?.toInt(),
+                            value: (branch['id'] as num).toInt(),
                             child: Text(branch['name']?.toString() ?? 'Branch'),
                           ),
                         )
@@ -10856,12 +13945,14 @@ class _AttendanceWorkspaceSectionState
                   ),
                   const SizedBox(height: 14),
                   DropdownButtonFormField<int>(
-                    initialValue: _manualMemberId,
+                    initialValue: safeManualMemberId,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Member'),
-                    items: _branchScopedMembers()
+                    items: manualMembers
+                        .where((m) => (m['id'] as num?)?.toInt() != null)
                         .map(
                           (member) => DropdownMenuItem<int>(
-                            value: (member['id'] as num?)?.toInt(),
+                            value: (member['id'] as num).toInt(),
                             child: Text(member['name']?.toString() ?? 'Member'),
                           ),
                         )
@@ -10869,6 +13960,29 @@ class _AttendanceWorkspaceSectionState
                     onChanged: _canManageAttendance
                         ? (value) => setState(() => _manualMemberId = value)
                         : null,
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: _manualCheckedInAtController,
+                    readOnly: true,
+                    onTap: _canManageAttendance
+                        ? () => _pickDateTimeInto(
+                              context,
+                              _manualCheckedInAtController,
+                              onChanged: () => setState(() {}),
+                            )
+                        : null,
+                    decoration: InputDecoration(
+                      labelText: 'Check-in time (optional, defaults to now)',
+                      suffixIcon: _manualCheckedInAtController.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear_rounded, size: 18),
+                              onPressed: () => setState(
+                                () => _manualCheckedInAtController.clear(),
+                              ),
+                            )
+                          : const Icon(Icons.schedule_rounded, size: 18),
+                    ),
                   ),
                   const SizedBox(height: 14),
                   TextFormField(
@@ -10901,78 +14015,12 @@ class _AttendanceWorkspaceSectionState
             ),
           ],
         );
-      case _AttendanceWorkspaceTab.qr:
-        return ListView(
-          children: [
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'QR Scanner',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<int>(
-                    initialValue: _qrBranchId,
-                    decoration: const InputDecoration(labelText: 'Branch'),
-                    items: _branches
-                        .map(
-                          (branch) => DropdownMenuItem<int>(
-                            value: (branch['id'] as num?)?.toInt(),
-                            child: Text(branch['name']?.toString() ?? 'Branch'),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: _canManageAttendance
-                        ? (value) => setState(() => _qrBranchId = value)
-                        : null,
-                  ),
-                  const SizedBox(height: 14),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(22),
-                    child: SizedBox(
-                      height: 300,
-                      child: MobileScanner(onDetect: _onQrDetected),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _qrPayloadController,
-                    decoration: const InputDecoration(labelText: 'QR payload'),
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _qrNotesController,
-                    minLines: 2,
-                    maxLines: 3,
-                    decoration: const InputDecoration(labelText: 'Notes'),
-                  ),
-                  if (_error != null && !_isPermissionError(_error)) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _error!,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.bodySmall?.copyWith(color: AppColors.error),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  GradientButton(
-                    label: 'Submit QR Check-in',
-                    icon: Icons.qr_code_scanner_rounded,
-                    loading: _busy,
-                    expanded: true,
-                    onPressed: _canManageAttendance
-                        ? _submitQrAttendance
-                        : null,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        );
       case _AttendanceWorkspaceTab.biometric:
+        final safeBioBranchId = _branches.any(
+          (b) => (b['id'] as num?)?.toInt() == _biometricBranchId,
+        )
+            ? _biometricBranchId
+            : null;
         return ListView(
           children: [
             PremiumCard(
@@ -10990,12 +14038,14 @@ class _AttendanceWorkspaceSectionState
                   ),
                   const SizedBox(height: 14),
                   DropdownButtonFormField<int>(
-                    initialValue: _biometricBranchId,
+                    initialValue: safeBioBranchId,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Branch'),
                     items: _branches
+                        .where((b) => (b['id'] as num?)?.toInt() != null)
                         .map(
                           (branch) => DropdownMenuItem<int>(
-                            value: (branch['id'] as num?)?.toInt(),
+                            value: (branch['id'] as num).toInt(),
                             child: Text(branch['name']?.toString() ?? 'Branch'),
                           ),
                         )
@@ -11106,146 +14156,230 @@ class _AttendanceWorkspaceSectionState
             ),
           ],
         );
+      case _AttendanceWorkspaceTab.corrections:
+        return AttendanceCorrectionsView(
+          appUser: widget.appUser,
+          repository: widget.repository,
+          members: _members,
+          selectedBranchId: _selectedBranchId,
+          onChanged: () {
+            _loadToday();
+            _loadHistory();
+          },
+        );
     }
   }
 
   Widget _buildSharedFilters({required bool showDateFilters}) {
+    final safeBranchId = _branches.any(
+      (b) => (b['id'] as num?)?.toInt() == _selectedBranchId,
+    )
+        ? _selectedBranchId
+        : null;
+    final safeMemberId = _members.any(
+      (m) => (m['id'] as num?)?.toInt() == _selectedMemberId,
+    )
+        ? _selectedMemberId
+        : null;
+    const allowedMethods = <String>[
+      '',
+      'manual',
+      'biometric',
+      'smart_attendance',
+    ];
+    final safeMethod = allowedMethods.contains(_selectedMethod)
+        ? (_selectedMethod.isEmpty ? null : _selectedMethod)
+        : null;
+
     return PremiumCard(
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _historySearchController,
-                  onSubmitted: (_) {
-                    _loadToday();
-                    _loadHistory();
-                  },
-                  decoration: const InputDecoration(
-                    hintText: 'Search member name or email',
-                    prefixIcon: Icon(Icons.search_rounded),
-                  ),
-                ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 520;
+          final searchField = TextField(
+            controller: _historySearchController,
+            onSubmitted: (_) {
+              _loadToday();
+              _loadHistory();
+            },
+            decoration: const InputDecoration(
+              hintText: 'Search member name or email',
+              prefixIcon: Icon(Icons.search_rounded),
+            ),
+          );
+          final branchField = DropdownButtonFormField<int?>(
+            initialValue: safeBranchId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Branch'),
+            items: [
+              const DropdownMenuItem<int?>(
+                value: null,
+                child: Text('All branches'),
               ),
-              const SizedBox(width: 12),
-              SizedBox(
-                width: 180,
-                child: DropdownButtonFormField<int?>(
-                  initialValue: _selectedBranchId,
-                  decoration: const InputDecoration(labelText: 'Branch'),
-                  items: [
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('All branches'),
-                    ),
-                    ..._branches.map(
-                      (branch) => DropdownMenuItem<int?>(
-                        value: (branch['id'] as num?)?.toInt(),
-                        child: Text(branch['name']?.toString() ?? 'Branch'),
-                      ),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    setState(() => _selectedBranchId = value);
-                    _loadToday();
-                    _loadHistory();
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<int?>(
-                  initialValue: _selectedMemberId,
-                  decoration: const InputDecoration(labelText: 'Member'),
-                  items: [
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('All members'),
-                    ),
-                    ..._members.map(
-                      (member) => DropdownMenuItem<int?>(
-                        value: (member['id'] as num?)?.toInt(),
-                        child: Text(member['name']?.toString() ?? 'Member'),
-                      ),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    setState(() => _selectedMemberId = value);
-                    _loadToday();
-                    _loadHistory();
-                  },
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  initialValue: _selectedMethod.isEmpty
-                      ? null
-                      : _selectedMethod,
-                  decoration: const InputDecoration(labelText: 'Method'),
-                  items: const [
-                    DropdownMenuItem<String>(
-                      value: '',
-                      child: Text('All methods'),
-                    ),
-                    DropdownMenuItem<String>(
-                      value: 'manual',
-                      child: Text('Manual'),
-                    ),
-                    DropdownMenuItem<String>(value: 'qr', child: Text('QR')),
-                    DropdownMenuItem<String>(
-                      value: 'biometric',
-                      child: Text('Biometric'),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    setState(() => _selectedMethod = value ?? '');
-                    _loadToday();
-                    _loadHistory();
-                  },
-                ),
-              ),
-            ],
-          ),
-          if (showDateFilters) ...[
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: TextFormField(
-                    controller: _startDateController,
-                    decoration: const InputDecoration(
-                      labelText: 'Start date (YYYY-MM-DD)',
+              ..._branches
+                  .where((b) => (b['id'] as num?)?.toInt() != null)
+                  .map(
+                    (branch) => DropdownMenuItem<int?>(
+                      value: (branch['id'] as num).toInt(),
+                      child: Text(branch['name']?.toString() ?? 'Branch'),
                     ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextFormField(
-                    controller: _endDateController,
-                    decoration: const InputDecoration(
-                      labelText: 'End date (YYYY-MM-DD)',
+            ],
+            onChanged: (value) {
+              setState(() => _selectedBranchId = value);
+              _loadToday();
+              _loadHistory();
+            },
+          );
+          final memberField = DropdownButtonFormField<int?>(
+            initialValue: safeMemberId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Member'),
+            items: [
+              const DropdownMenuItem<int?>(
+                value: null,
+                child: Text('All members'),
+              ),
+              ..._members
+                  .where((m) => (m['id'] as num?)?.toInt() != null)
+                  .map(
+                    (member) => DropdownMenuItem<int?>(
+                      value: (member['id'] as num).toInt(),
+                      child: Text(member['name']?.toString() ?? 'Member'),
                     ),
+                  ),
+            ],
+            onChanged: (value) {
+              setState(() => _selectedMemberId = value);
+              _loadToday();
+              _loadHistory();
+            },
+          );
+          final methodField = DropdownButtonFormField<String>(
+            initialValue: safeMethod,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Method'),
+            items: const [
+              DropdownMenuItem<String>(
+                value: '',
+                child: Text('All methods'),
+              ),
+              DropdownMenuItem<String>(
+                value: 'manual',
+                child: Text('Manual'),
+              ),
+              DropdownMenuItem<String>(
+                value: 'biometric',
+                child: Text('Biometric'),
+              ),
+              DropdownMenuItem<String>(
+                value: 'smart_attendance',
+                child: Text('Smart Hub / BLE'),
+              ),
+            ],
+            onChanged: (value) {
+              setState(() => _selectedMethod = value ?? '');
+              _loadToday();
+              _loadHistory();
+            },
+          );
+          final startField = TextFormField(
+            controller: _startDateController,
+            readOnly: true,
+            onTap: () => _pickIsoDateInto(
+              context,
+              _startDateController,
+              onChanged: () => setState(() {}),
+            ),
+            decoration: InputDecoration(
+              labelText: 'Start date',
+              suffixIcon: _startDateController.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () {
+                        setState(() => _startDateController.clear());
+                        _loadHistory();
+                      },
+                    )
+                  : const Icon(Icons.calendar_today_rounded, size: 18),
+            ),
+          );
+          final endField = TextFormField(
+            controller: _endDateController,
+            readOnly: true,
+            onTap: () => _pickIsoDateInto(
+              context,
+              _endDateController,
+              onChanged: () => setState(() {}),
+            ),
+            decoration: InputDecoration(
+              labelText: 'End date',
+              suffixIcon: _endDateController.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () {
+                        setState(() => _endDateController.clear());
+                        _loadHistory();
+                      },
+                    )
+                  : const Icon(Icons.calendar_today_rounded, size: 18),
+            ),
+          );
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (narrow) ...[
+                searchField,
+                const SizedBox(height: 12),
+                branchField,
+              ] else
+                Row(
+                  children: [
+                    Expanded(child: searchField),
+                    const SizedBox(width: 12),
+                    SizedBox(width: 190, child: branchField),
+                  ],
+                ),
+              const SizedBox(height: 14),
+              if (narrow) ...[
+                memberField,
+                const SizedBox(height: 12),
+                methodField,
+              ] else
+                Row(
+                  children: [
+                    Expanded(child: memberField),
+                    const SizedBox(width: 12),
+                    Expanded(child: methodField),
+                  ],
+                ),
+              if (showDateFilters) ...[
+                const SizedBox(height: 14),
+                if (narrow) ...[
+                  startField,
+                  const SizedBox(height: 12),
+                  endField,
+                ] else
+                  Row(
+                    children: [
+                      Expanded(child: startField),
+                      const SizedBox(width: 12),
+                      Expanded(child: endField),
+                    ],
+                  ),
+                const SizedBox(height: 14),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: OutlinedButton.icon(
+                    onPressed: _loadHistory,
+                    icon: const Icon(Icons.filter_alt_rounded),
+                    label: const Text('Apply filters'),
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 14),
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton.icon(
-                onPressed: _loadHistory,
-                icon: const Icon(Icons.filter_alt_rounded),
-                label: const Text('Apply filters'),
-              ),
-            ),
-          ],
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -11256,12 +14390,12 @@ class _AttendanceWorkspaceSectionState
         return 'Today Check-ins';
       case _AttendanceWorkspaceTab.manual:
         return 'Manual Attendance';
-      case _AttendanceWorkspaceTab.qr:
-        return 'QR Scanner';
       case _AttendanceWorkspaceTab.biometric:
         return 'Biometric Desk';
       case _AttendanceWorkspaceTab.history:
         return 'Attendance History';
+      case _AttendanceWorkspaceTab.corrections:
+        return 'Corrections';
     }
   }
 }
@@ -11277,7 +14411,28 @@ class _AttendanceLogCard extends StatelessWidget {
     final member = _recordMap(item['member']);
     final branch = _recordMap(item['branch']);
     final checkedInBy = _recordMap(item['checked_in_by_user']);
-    final method = item['check_in_method']?.toString() ?? 'manual';
+    final method =
+        (item['check_in_method']?.toString() ?? 'manual').toLowerCase();
+    final checkedOutAt = item['checked_out_at'];
+
+    final (methodLabel, methodColor, methodIcon) = switch (method) {
+      'smart_attendance' => (
+        'Smart Hub / BLE',
+        AppColors.info,
+        Icons.bluetooth_connected_rounded,
+      ),
+      'biometric' => (
+        'Biometric',
+        AppColors.primaryBright,
+        Icons.fingerprint_rounded,
+      ),
+      'manual' => ('Manual', AppColors.success, Icons.how_to_reg_rounded),
+      _ => (
+        _dashboardTitleCase(method),
+        AppColors.info,
+        Icons.how_to_reg_rounded,
+      ),
+    };
 
     return PremiumCard(
       onTap: onTap,
@@ -11304,11 +14459,9 @@ class _AttendanceLogCard extends StatelessWidget {
                 ),
               ),
               StatusBadge(
-                label: method.toUpperCase(),
-                color: method == 'qr' ? AppColors.info : AppColors.success,
-                icon: method == 'qr'
-                    ? Icons.qr_code_scanner_rounded
-                    : Icons.how_to_reg_rounded,
+                label: methodLabel,
+                color: methodColor,
+                icon: methodIcon,
               ),
             ],
           ),
@@ -11320,7 +14473,16 @@ class _AttendanceLogCard extends StatelessWidget {
               _MiniMetric(
                 label: 'Check-in',
                 value: _formatDateTime(item['checked_in_at']),
-                icon: Icons.schedule_rounded,
+                icon: Icons.login_rounded,
+              ),
+              _MiniMetric(
+                label: 'Check-out',
+                value: checkedOutAt != null
+                    ? _formatDateTime(checkedOutAt)
+                    : 'Open visit',
+                icon: checkedOutAt != null
+                    ? Icons.logout_rounded
+                    : Icons.timelapse_rounded,
               ),
               _MiniMetric(
                 label: 'Checked by',
@@ -11342,7 +14504,14 @@ class _AttendanceLogCard extends StatelessWidget {
   }
 }
 
-enum _TrialStatusFilter { pending, accepted, completed, converted, rejected }
+enum _TrialStatusFilter {
+  all,
+  pending,
+  accepted,
+  completed,
+  converted,
+  rejected,
+}
 
 class _TrialRequestsWorkspaceSection extends StatefulWidget {
   const _TrialRequestsWorkspaceSection({
@@ -11380,6 +14549,7 @@ class _TrialRequestsWorkspaceSectionState
   @override
   void initState() {
     super.initState();
+    _branchId = widget.repository.activeBranchId;
     _loadOptionsAndTrials();
   }
 
@@ -11410,6 +14580,10 @@ class _TrialRequestsWorkspaceSectionState
       setState(() {
         _branches = branches;
         _trainers = trainers;
+        if (_branchId != null &&
+            !branches.any((b) => (b['id'] as num?)?.toInt() == _branchId)) {
+          _branchId = null;
+        }
       });
     } catch (exception) {
       if (!mounted) {
@@ -11432,8 +14606,8 @@ class _TrialRequestsWorkspaceSectionState
       page: _page,
       perPage: 20,
       queryParameters: {
-        'status': _status.name,
-        if (_branchId != null) 'branch_id': _branchId,
+        if (_status != _TrialStatusFilter.all) 'status': _status.name,
+        'branch_id': _branchId,
         if (_trainerId != null) 'assigned_trainer_id': _trainerId,
         if (_searchController.text.trim().isNotEmpty)
           'search': _searchController.text.trim(),
@@ -11513,87 +14687,67 @@ class _TrialRequestsWorkspaceSectionState
     }
   }
 
-  Future<String?> _promptForNotes({
-    required String title,
-    required String confirmLabel,
-  }) async {
-    final controller = TextEditingController();
-    String? result;
-    await showModalBottomSheet<void>(
+  Future<void> _confirmAndRun(Map<String, dynamic> trial, String action) async {
+    final actionLabel = _dashboardTitleCase(action);
+    final notesController = TextEditingController();
+    final notes = await showDialog<String>(
       context: context,
-      isScrollControlled: true,
-      builder: (context) => Padding(
-        padding: EdgeInsets.only(
-          left: 24,
-          right: 24,
-          top: 24,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: controller,
-              minLines: 3,
-              maxLines: 4,
-              decoration: const InputDecoration(labelText: 'Notes'),
+      builder: (dialogContext) => DisposableControllerScope(
+        controllers: [notesController],
+        child: AlertDialog(
+          title: Text('$actionLabel Trial Request'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('$actionLabel this trial request now?'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: notesController,
+                minLines: 2,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Notes (optional)',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(null),
+              child: const Text('Cancel'),
             ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Cancel'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: GradientButton(
-                    label: confirmLabel,
-                    expanded: true,
-                    onPressed: () {
-                      result = controller.text.trim();
-                      Navigator.of(context).pop();
-                    },
-                  ),
-                ),
-              ],
+            FilledButton(
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(notesController.text.trim()),
+              child: Text(actionLabel),
             ),
           ],
         ),
       ),
     );
-    controller.dispose();
-    return result;
+    if (notes == null || !mounted) {
+      return;
+    }
+    await _runStatusAction(
+      trial,
+      action,
+      notes: notes.isEmpty ? null : notes,
+    );
   }
 
-  Future<void> _confirmAndRun(Map<String, dynamic> trial, String action) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => ConfirmationDialog(
-        title: '${_dashboardTitleCase(action)} Trial Request',
-        message: '${_dashboardTitleCase(action)} this trial request now?',
-        confirmLabel: _dashboardTitleCase(action),
-      ),
-    );
-    if (confirmed != true) {
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
-    final notes = await _promptForNotes(
-      title: '${_dashboardTitleCase(action)} Notes',
-      confirmLabel: _dashboardTitleCase(action),
-    );
-    if (!mounted) {
-      return;
-    }
-    await _runStatusAction(trial, action, notes: notes);
+  Future<void> _openLinkedMember(Map<String, dynamic> trial) async {
+    final member = _recordMap(trial['member']);
+    final memberId =
+        (trial['member_id'] as num?)?.toInt() ??
+        (member['id'] as num?)?.toInt();
+    if (memberId == null) return;
+    await widget.onOpenMemberDetail({
+      'id': memberId,
+      'name': member['name'] ?? trial['name'] ?? 'Member',
+      'email': member['email'] ?? trial['email'] ?? '',
+      'phone': member['phone'] ?? trial['phone'] ?? '',
+    });
   }
 
   Future<void> _showAssignTrainerSheet(Map<String, dynamic> trial) async {
@@ -11604,13 +14758,18 @@ class _TrialRequestsWorkspaceSectionState
     int? selectedTrainerId =
         (_recordMap(trial['assigned_trainer'])['id'] as num?)?.toInt() ??
         (trial['assigned_trainer_id'] as num?)?.toInt();
+    if (!_trainers.any((t) => (t['id'] as num?)?.toInt() == selectedTrainerId)) {
+      selectedTrainerId = null;
+    }
     final notesController = TextEditingController();
     var busy = false;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => Padding(
+      builder: (context) => DisposableControllerScope(
+        controllers: [notesController],
+        child: StatefulBuilder(
+          builder: (context, setModalState) => Padding(
           padding: EdgeInsets.only(
             left: 24,
             right: 24,
@@ -11628,6 +14787,7 @@ class _TrialRequestsWorkspaceSectionState
               const SizedBox(height: 12),
               DropdownButtonFormField<int?>(
                 initialValue: selectedTrainerId,
+                isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Assigned trainer',
                 ),
@@ -11636,12 +14796,16 @@ class _TrialRequestsWorkspaceSectionState
                     value: null,
                     child: Text('Unassigned'),
                   ),
-                  ..._trainers.map(
-                    (trainer) => DropdownMenuItem<int?>(
-                      value: (trainer['id'] as num?)?.toInt(),
-                      child: Text(trainer['name']?.toString() ?? 'Trainer'),
-                    ),
-                  ),
+                  ..._trainers
+                      .where((t) => (t['id'] as num?)?.toInt() != null)
+                      .map(
+                        (trainer) => DropdownMenuItem<int?>(
+                          value: (trainer['id'] as num).toInt(),
+                          child: Text(
+                            trainer['name']?.toString() ?? 'Trainer',
+                          ),
+                        ),
+                      ),
                 ],
                 onChanged: (value) =>
                     setModalState(() => selectedTrainerId = value),
@@ -11694,8 +14858,8 @@ class _TrialRequestsWorkspaceSectionState
           ),
         ),
       ),
+      ),
     );
-    notesController.dispose();
   }
 
   Future<void> _showConvertSheet(Map<String, dynamic> trial) async {
@@ -11714,21 +14878,41 @@ class _TrialRequestsWorkspaceSectionState
     final phoneController = TextEditingController(
       text: trial['phone']?.toString() ?? '',
     );
-    final existingUserController = TextEditingController();
+    final lookupEmailController = TextEditingController(
+      text: trial['email']?.toString() ?? '',
+    );
     final notesController = TextEditingController();
+    Map<String, dynamic>? linkedExistingUser;
+    List<Map<String, dynamic>> lookupMatches = const [];
+    var lookupBusy = false;
+    String? lookupError;
     int? selectedBranchId =
         (trial['branch_id'] as num?)?.toInt() ??
         (branch['id'] as num?)?.toInt();
+    if (!_branches.any((b) => (b['id'] as num?)?.toInt() == selectedBranchId)) {
+      selectedBranchId = (_branches.firstOrNull?['id'] as num?)?.toInt();
+    }
     int? selectedTrainerId =
         (trial['assigned_trainer_id'] as num?)?.toInt() ??
         (assignedTrainer['id'] as num?)?.toInt();
+    if (!_trainers.any((t) => (t['id'] as num?)?.toInt() == selectedTrainerId)) {
+      selectedTrainerId = null;
+    }
     var busy = false;
 
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => Padding(
+      builder: (context) => DisposableControllerScope(
+        controllers: [
+          nameController,
+          emailController,
+          phoneController,
+          lookupEmailController,
+          notesController,
+        ],
+        child: StatefulBuilder(
+          builder: (context, setModalState) => Padding(
           padding: EdgeInsets.only(
             left: 24,
             right: 24,
@@ -11743,14 +14927,143 @@ class _TrialRequestsWorkspaceSectionState
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               const SizedBox(height: 12),
-              TextFormField(
-                controller: existingUserController,
-                decoration: const InputDecoration(
-                  labelText: 'Existing user id',
-                  helperText:
-                      'Optional. Use this only when you want to link an existing user.',
+              if (linkedExistingUser != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: AppColors.primaryBright.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.verified_user_rounded,
+                        size: 18,
+                        color: AppColors.primaryBright,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Linked existing account: ${linkedExistingUser!['name'] ?? linkedExistingUser!['email'] ?? 'User'} (${linkedExistingUser!['email'] ?? ''})',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Clear linked user',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () =>
+                            setModalState(() => linkedExistingUser = null),
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: lookupEmailController,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'Link existing account by email (optional)',
+                          hintText: 'Enter exact email',
+                          helperText:
+                              'Leave unlinked to create or invite a new member account.',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: OutlinedButton(
+                        onPressed: lookupBusy
+                            ? null
+                            : () async {
+                                final q = lookupEmailController.text.trim();
+                                if (q.length < 2) {
+                                  setModalState(
+                                    () => lookupError =
+                                        'Enter an email address to search.',
+                                  );
+                                  return;
+                                }
+                                setModalState(() {
+                                  lookupBusy = true;
+                                  lookupError = null;
+                                });
+                                try {
+                                  final found = await widget.repository
+                                      .searchEligibleUsers(
+                                        targetType: 'member',
+                                        query: q,
+                                      );
+                                  setModalState(() {
+                                    lookupMatches = found;
+                                    if (found.isEmpty) {
+                                      lookupError =
+                                          'No matching account found. A new member invitation will be sent on convert.';
+                                    }
+                                  });
+                                } catch (e) {
+                                  setModalState(
+                                    () => lookupError = userFacingError(e),
+                                  );
+                                } finally {
+                                  setModalState(() => lookupBusy = false);
+                                }
+                              },
+                        child: Text(lookupBusy ? '...' : 'Lookup'),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
+                if (lookupError != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    lookupError!,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                if (lookupMatches.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: lookupMatches.map((candidate) {
+                      return ActionChip(
+                        avatar: const Icon(Icons.person_search_rounded, size: 16),
+                        label: Text(
+                          '${candidate['name'] ?? 'User'} (${candidate['email'] ?? ''})',
+                        ),
+                        onPressed: () => setModalState(() {
+                          linkedExistingUser = candidate;
+                          lookupMatches = const [];
+                          if (nameController.text.trim().isEmpty &&
+                              candidate['name'] != null) {
+                            nameController.text = candidate['name'].toString();
+                          }
+                          if (emailController.text.trim().isEmpty &&
+                              candidate['email'] != null) {
+                            emailController.text = candidate['email'].toString();
+                          }
+                          if (phoneController.text.trim().isEmpty &&
+                              candidate['phone'] != null) {
+                            phoneController.text = candidate['phone'].toString();
+                          }
+                        }),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ],
               const SizedBox(height: 14),
               TextFormField(
                 controller: nameController,
@@ -11759,6 +15072,7 @@ class _TrialRequestsWorkspaceSectionState
               const SizedBox(height: 14),
               TextFormField(
                 controller: emailController,
+                keyboardType: TextInputType.emailAddress,
                 decoration: const InputDecoration(labelText: 'Email'),
               ),
               const SizedBox(height: 14),
@@ -11769,11 +15083,13 @@ class _TrialRequestsWorkspaceSectionState
               const SizedBox(height: 14),
               DropdownButtonFormField<int?>(
                 initialValue: selectedBranchId,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Branch'),
                 items: _branches
+                    .where((b) => (b['id'] as num?)?.toInt() != null)
                     .map(
                       (branchItem) => DropdownMenuItem<int?>(
-                        value: (branchItem['id'] as num?)?.toInt(),
+                        value: (branchItem['id'] as num).toInt(),
                         child: Text(branchItem['name']?.toString() ?? 'Branch'),
                       ),
                     )
@@ -11784,6 +15100,7 @@ class _TrialRequestsWorkspaceSectionState
               const SizedBox(height: 14),
               DropdownButtonFormField<int?>(
                 initialValue: selectedTrainerId,
+                isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Assigned trainer',
                 ),
@@ -11792,12 +15109,16 @@ class _TrialRequestsWorkspaceSectionState
                     value: null,
                     child: Text('No trainer'),
                   ),
-                  ..._trainers.map(
-                    (trainer) => DropdownMenuItem<int?>(
-                      value: (trainer['id'] as num?)?.toInt(),
-                      child: Text(trainer['name']?.toString() ?? 'Trainer'),
-                    ),
-                  ),
+                  ..._trainers
+                      .where((t) => (t['id'] as num?)?.toInt() != null)
+                      .map(
+                        (trainer) => DropdownMenuItem<int?>(
+                          value: (trainer['id'] as num).toInt(),
+                          child: Text(
+                            trainer['name']?.toString() ?? 'Trainer',
+                          ),
+                        ),
+                      ),
                 ],
                 onChanged: (value) =>
                     setModalState(() => selectedTrainerId = value),
@@ -11822,10 +15143,9 @@ class _TrialRequestsWorkspaceSectionState
                   try {
                     final response = await widget.repository
                         .convertGymTrialRequest(trialId, {
-                          if (existingUserController.text.trim().isNotEmpty)
-                            'existing_user_id': int.tryParse(
-                              existingUserController.text.trim(),
-                            ),
+                          if (linkedExistingUser?['id'] != null)
+                            'existing_user_id':
+                                (linkedExistingUser!['id'] as num).toInt(),
                           'name': nameController.text.trim(),
                           'email': emailController.text.trim(),
                           'phone': phoneController.text.trim(),
@@ -11860,13 +15180,8 @@ class _TrialRequestsWorkspaceSectionState
           ),
         ),
       ),
+      ),
     );
-
-    nameController.dispose();
-    emailController.dispose();
-    phoneController.dispose();
-    existingUserController.dispose();
-    notesController.dispose();
   }
 
   Future<void> _showTrialDetail(Map<String, dynamic> trial) async {
@@ -11921,6 +15236,12 @@ class _TrialRequestsWorkspaceSectionState
               Navigator.of(context).pop();
               _showConvertSheet(detail);
             },
+            onViewMember: detail['member_id'] != null
+                ? () {
+                    Navigator.of(context).pop();
+                    _openLinkedMember(detail);
+                  }
+                : null,
           );
         },
       ),
@@ -11929,6 +15250,17 @@ class _TrialRequestsWorkspaceSectionState
 
   @override
   Widget build(BuildContext context) {
+    final safeBranchId = _branches.any(
+      (b) => (b['id'] as num?)?.toInt() == _branchId,
+    )
+        ? _branchId
+        : null;
+    final safeTrainerId = _trainers.any(
+      (t) => (t['id'] as num?)?.toInt() == _trainerId,
+    )
+        ? _trainerId
+        : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -11965,73 +15297,103 @@ class _TrialRequestsWorkspaceSectionState
         ),
         const SizedBox(height: 16),
         PremiumCard(
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      onSubmitted: (_) => _reloadTrials(),
-                      decoration: const InputDecoration(
-                        hintText: 'Search lead name, email, or phone',
-                        prefixIcon: Icon(Icons.search_rounded),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final searchField = TextField(
+                controller: _searchController,
+                onSubmitted: (_) => _reloadTrials(),
+                decoration: const InputDecoration(
+                  hintText: 'Search lead name, email, or phone',
+                  prefixIcon: Icon(Icons.search_rounded),
+                ),
+              );
+              final branchField = DropdownButtonFormField<int?>(
+                initialValue: safeBranchId,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Branch'),
+                items: [
+                  const DropdownMenuItem<int?>(
+                    value: null,
+                    child: Text('All branches'),
+                  ),
+                  ..._branches
+                      .where((b) => (b['id'] as num?)?.toInt() != null)
+                      .map(
+                        (branch) => DropdownMenuItem<int?>(
+                          value: (branch['id'] as num).toInt(),
+                          child: Text(branch['name']?.toString() ?? 'Branch'),
+                        ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    width: 180,
-                    child: DropdownButtonFormField<int?>(
-                      initialValue: _branchId,
-                      decoration: const InputDecoration(labelText: 'Branch'),
-                      items: [
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text('All branches'),
-                        ),
-                        ..._branches.map(
-                          (branch) => DropdownMenuItem<int?>(
-                            value: (branch['id'] as num?)?.toInt(),
-                            child: Text(branch['name']?.toString() ?? 'Branch'),
-                          ),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        setState(() => _branchId = value);
-                        _reloadTrials();
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  SizedBox(
-                    width: 180,
-                    child: DropdownButtonFormField<int?>(
-                      initialValue: _trainerId,
-                      decoration: const InputDecoration(labelText: 'Trainer'),
-                      items: [
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text('All trainers'),
-                        ),
-                        ..._trainers.map(
-                          (trainer) => DropdownMenuItem<int?>(
-                            value: (trainer['id'] as num?)?.toInt(),
-                            child: Text(
-                              trainer['name']?.toString() ?? 'Trainer',
-                            ),
-                          ),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        setState(() => _trainerId = value);
-                        _reloadTrials();
-                      },
-                    ),
-                  ),
                 ],
-              ),
-            ],
+                onChanged: (value) {
+                  setState(() => _branchId = value);
+                  _reloadTrials();
+                },
+              );
+              final trainerField = DropdownButtonFormField<int?>(
+                initialValue: safeTrainerId,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Trainer'),
+                items: [
+                  const DropdownMenuItem<int?>(
+                    value: null,
+                    child: Text('All trainers'),
+                  ),
+                  ..._trainers
+                      .where((t) => (t['id'] as num?)?.toInt() != null)
+                      .map(
+                        (trainer) => DropdownMenuItem<int?>(
+                          value: (trainer['id'] as num).toInt(),
+                          child: Text(
+                            trainer['name']?.toString() ?? 'Trainer',
+                          ),
+                        ),
+                      ),
+                ],
+                onChanged: (value) {
+                  setState(() => _trainerId = value);
+                  _reloadTrials();
+                },
+              );
+
+              if (constraints.maxWidth < 480) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    searchField,
+                    const SizedBox(height: 12),
+                    branchField,
+                    const SizedBox(height: 12),
+                    trainerField,
+                  ],
+                );
+              }
+              if (constraints.maxWidth < 680) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    searchField,
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(child: branchField),
+                        const SizedBox(width: 12),
+                        Expanded(child: trainerField),
+                      ],
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: searchField),
+                  const SizedBox(width: 12),
+                  SizedBox(width: 180, child: branchField),
+                  const SizedBox(width: 12),
+                  SizedBox(width: 180, child: trainerField),
+                ],
+              );
+            },
           ),
         ),
         const SizedBox(height: 16),
@@ -12085,20 +15447,21 @@ class _TrialRequestsWorkspaceSectionState
                             ),
                           );
                         }
+                        final trial = _trials[index];
                         return RevealOnBuild(
                           delay: Duration(milliseconds: 40 * (index % 8)),
                           child: _TrialRequestCard(
-                            trial: _trials[index],
-                            onTap: () => _showTrialDetail(_trials[index]),
-                            onAccept: () =>
-                                _confirmAndRun(_trials[index], 'accept'),
-                            onReject: () =>
-                                _confirmAndRun(_trials[index], 'reject'),
-                            onComplete: () =>
-                                _confirmAndRun(_trials[index], 'complete'),
+                            trial: trial,
+                            onTap: () => _showTrialDetail(trial),
+                            onAccept: () => _confirmAndRun(trial, 'accept'),
+                            onReject: () => _confirmAndRun(trial, 'reject'),
+                            onComplete: () => _confirmAndRun(trial, 'complete'),
                             onAssignTrainer: () =>
-                                _showAssignTrainerSheet(_trials[index]),
-                            onConvert: () => _showConvertSheet(_trials[index]),
+                                _showAssignTrainerSheet(trial),
+                            onConvert: () => _showConvertSheet(trial),
+                            onViewMember: trial['member_id'] != null
+                                ? () => _openLinkedMember(trial)
+                                : null,
                           ),
                         );
                       },
@@ -12120,6 +15483,7 @@ class _TrialRequestCard extends StatelessWidget {
     required this.onComplete,
     required this.onAssignTrainer,
     required this.onConvert,
+    this.onViewMember,
   });
 
   final Map<String, dynamic> trial;
@@ -12129,6 +15493,7 @@ class _TrialRequestCard extends StatelessWidget {
   final VoidCallback onComplete;
   final VoidCallback onAssignTrainer;
   final VoidCallback onConvert;
+  final VoidCallback? onViewMember;
 
   @override
   Widget build(BuildContext context) {
@@ -12138,6 +15503,7 @@ class _TrialRequestCard extends StatelessWidget {
     final canAccept = status == 'pending';
     final canReject = status == 'pending' || status == 'accepted';
     final canComplete = status == 'accepted';
+    final canAssignTrainer = status != 'converted' && status != 'rejected';
     final canConvert = trial.containsKey('can_convert')
         ? trial['can_convert'] == true
         : status == 'accepted' || status == 'completed';
@@ -12179,7 +15545,7 @@ class _TrialRequestCard extends StatelessWidget {
             children: [
               _MiniMetric(
                 label: 'Preferred date',
-                value: trial['preferred_date']?.toString() ?? '--',
+                value: _formatDate(trial['preferred_date']),
                 icon: Icons.event_rounded,
               ),
               _MiniMetric(
@@ -12233,11 +15599,12 @@ class _TrialRequestCard extends StatelessWidget {
                   icon: Icons.cancel_outlined,
                   onPressed: onReject,
                 ),
-              QuickActionButton(
-                label: 'Assign Trainer',
-                icon: Icons.person_add_alt_1_rounded,
-                onPressed: onAssignTrainer,
-              ),
+              if (canAssignTrainer)
+                QuickActionButton(
+                  label: 'Assign Trainer',
+                  icon: Icons.person_add_alt_1_rounded,
+                  onPressed: onAssignTrainer,
+                ),
               if (canComplete)
                 QuickActionButton(
                   label: 'Complete',
@@ -12249,6 +15616,12 @@ class _TrialRequestCard extends StatelessWidget {
                   label: 'Convert',
                   icon: Icons.person_add_rounded,
                   onPressed: onConvert,
+                ),
+              if (onViewMember != null)
+                QuickActionButton(
+                  label: 'View Member',
+                  icon: Icons.person_rounded,
+                  onPressed: onViewMember!,
                 ),
               if (!canConvert && conversionBlockReason?.isNotEmpty == true)
                 _InlineBadge(label: conversionBlockReason!),
@@ -12273,6 +15646,7 @@ class _TrialRequestDetailSheet extends StatelessWidget {
     required this.onComplete,
     required this.onAssignTrainer,
     required this.onConvert,
+    this.onViewMember,
   });
 
   final Map<String, dynamic> trial;
@@ -12281,6 +15655,7 @@ class _TrialRequestDetailSheet extends StatelessWidget {
   final VoidCallback onComplete;
   final VoidCallback onAssignTrainer;
   final VoidCallback onConvert;
+  final VoidCallback? onViewMember;
 
   @override
   Widget build(BuildContext context) {
@@ -12288,6 +15663,7 @@ class _TrialRequestDetailSheet extends StatelessWidget {
     final trainer = _recordMap(trial['assigned_trainer']);
     final member = _recordMap(trial['member']);
     final status = trial['status']?.toString() ?? 'pending';
+    final canAssignTrainer = status != 'converted' && status != 'rejected';
     final canConvert = trial.containsKey('can_convert')
         ? trial['can_convert'] == true
         : status == 'accepted' || status == 'completed';
@@ -12324,7 +15700,7 @@ class _TrialRequestDetailSheet extends StatelessWidget {
                   ),
                   _InfoRow(
                     label: 'Preferred date',
-                    value: trial['preferred_date']?.toString() ?? '--',
+                    value: _formatDate(trial['preferred_date']),
                   ),
                   _InfoRow(
                     label: 'Preferred time',
@@ -12368,11 +15744,12 @@ class _TrialRequestDetailSheet extends StatelessWidget {
                     icon: Icons.cancel_outlined,
                     onPressed: onReject,
                   ),
-                QuickActionButton(
-                  label: 'Assign Trainer',
-                  icon: Icons.person_add_alt_1_rounded,
-                  onPressed: onAssignTrainer,
-                ),
+                if (canAssignTrainer)
+                  QuickActionButton(
+                    label: 'Assign Trainer',
+                    icon: Icons.person_add_alt_1_rounded,
+                    onPressed: onAssignTrainer,
+                  ),
                 if (status == 'accepted')
                   QuickActionButton(
                     label: 'Complete',
@@ -12384,6 +15761,12 @@ class _TrialRequestDetailSheet extends StatelessWidget {
                     label: 'Convert',
                     icon: Icons.person_add_rounded,
                     onPressed: onConvert,
+                  ),
+                if (onViewMember != null)
+                  QuickActionButton(
+                    label: 'View Member',
+                    icon: Icons.person_rounded,
+                    onPressed: onViewMember!,
                   ),
                 if (!canConvert && conversionBlockReason?.isNotEmpty == true)
                   _InlineBadge(label: conversionBlockReason!),
@@ -12473,7 +15856,8 @@ class _AnnouncementsWorkspaceSectionState
   bool _sending = false;
   String? _error;
   String? _successMessage;
-  _AnnouncementAudienceOption _audience = _AnnouncementAudienceOption.gymWide;
+  late _AnnouncementAudienceOption _audience;
+  int _mobilePaneIndex = 0;
   int? _historyBranchId;
   int? _selectedBranchId;
   Set<int> _selectedMemberIds = <int>{};
@@ -12482,12 +15866,25 @@ class _AnnouncementsWorkspaceSectionState
 
   bool get _historyHasMore => _historyPage < _historyLastPage;
 
+  bool get _isBranchManager => widget.appUser.activeRole == 'branch_manager';
+
+  List<_AnnouncementAudienceOption> get _availableAudiences => _isBranchManager
+      ? const [
+          _AnnouncementAudienceOption.branchSpecific,
+          _AnnouncementAudienceOption.selectedMembers,
+        ]
+      : _AnnouncementAudienceOption.values;
+
   bool get _canSendAnnouncements =>
       widget.appUser.activeRole == 'gym_owner' ||
       widget.appUser.activeRole == 'branch_manager' ||
-      widget.appUser.hasAnyPermission(['send_announcements']);
+      widget.appUser.hasAnyPermission([
+        'announcement.manage',
+        'send_announcements',
+      ]);
 
   int? get _gymId =>
+      widget.repository.activeGymId ??
       (_recordMap(
                 widget.appUser.gyms.isNotEmpty
                     ? widget.appUser.gyms.first
@@ -12499,6 +15896,12 @@ class _AnnouncementsWorkspaceSectionState
   @override
   void initState() {
     super.initState();
+    _audience = _isBranchManager
+        ? _AnnouncementAudienceOption.branchSpecific
+        : _AnnouncementAudienceOption.gymWide;
+    _mobilePaneIndex = _canSendAnnouncements ? 0 : 1;
+    _selectedBranchId = widget.repository.activeBranchId;
+    _historyBranchId = widget.repository.activeBranchId;
     _loadWorkspace();
   }
 
@@ -12518,7 +15921,11 @@ class _AnnouncementsWorkspaceSectionState
       final results = await Future.wait([
         widget.repository.fetchCollection('/gym/branches', perPage: 100),
         widget.repository.fetchCollection('/gym/members', perPage: 100),
-        widget.repository.fetchCollection('/gym/announcements', perPage: 20),
+        widget.repository.fetchCollection(
+          '/gym/announcements',
+          perPage: 20,
+          queryParameters: {'branch_id': _historyBranchId},
+        ),
       ]);
       if (!mounted) {
         return;
@@ -12528,9 +15935,18 @@ class _AnnouncementsWorkspaceSectionState
       final announcements = results[2].items;
       final announcementPage = results[2];
       int? defaultBranchId = _selectedBranchId;
-      if (widget.appUser.activeRole == 'branch_manager' &&
-          branches.isNotEmpty) {
+      if (defaultBranchId != null &&
+          !branches.any((b) => (b['id'] as num?)?.toInt() == defaultBranchId)) {
+        defaultBranchId = null;
+      }
+      if (_isBranchManager && branches.isNotEmpty) {
         defaultBranchId ??= (branches.first['id'] as num?)?.toInt();
+      }
+      if (_historyBranchId != null &&
+          !branches.any(
+            (b) => (b['id'] as num?)?.toInt() == _historyBranchId,
+          )) {
+        _historyBranchId = defaultBranchId;
       }
       setState(() {
         _branches = branches;
@@ -12539,7 +15955,9 @@ class _AnnouncementsWorkspaceSectionState
         _historyPage = announcementPage.currentPage;
         _historyLastPage = announcementPage.lastPage;
         _selectedBranchId = defaultBranchId;
-        _historyBranchId ??= defaultBranchId;
+        if (_isBranchManager) {
+          _historyBranchId ??= defaultBranchId;
+        }
       });
     } catch (exception) {
       if (!mounted) {
@@ -12567,9 +15985,7 @@ class _AnnouncementsWorkspaceSectionState
         '/gym/announcements',
         page: _historyPage,
         perPage: 20,
-        queryParameters: {
-          if (_historyBranchId != null) 'branch_id': _historyBranchId,
-        },
+        queryParameters: {'branch_id': _historyBranchId},
       );
       if (!mounted) {
         return;
@@ -12606,7 +16022,8 @@ class _AnnouncementsWorkspaceSectionState
   }
 
   List<Map<String, dynamic>> _filteredMembers() {
-    if (_selectedBranchId == null) {
+    if (_selectedBranchId == null ||
+        _audience == _AnnouncementAudienceOption.gymWide) {
       return _members;
     }
     return _members.where((member) {
@@ -12623,7 +16040,7 @@ class _AnnouncementsWorkspaceSectionState
     final title = _titleController.text.trim();
     final message = _messageController.text.trim();
     final branchRequired =
-        widget.appUser.activeRole == 'branch_manager' ||
+        _isBranchManager ||
         _audience == _AnnouncementAudienceOption.branchSpecific;
 
     if (title.isEmpty || message.isEmpty) {
@@ -12653,7 +16070,9 @@ class _AnnouncementsWorkspaceSectionState
     try {
       await widget.repository.publishAnnouncement(widget.appUser.activeRole, {
         if (_gymId != null) 'gym_id': _gymId,
-        if (_selectedBranchId != null) 'branch_id': _selectedBranchId,
+        if (_audience != _AnnouncementAudienceOption.gymWide &&
+            _selectedBranchId != null)
+          'branch_id': _selectedBranchId,
         'audience_type': _audience.value,
         'title': title,
         'message': message,
@@ -12667,7 +16086,9 @@ class _AnnouncementsWorkspaceSectionState
       _messageController.clear();
       setState(() {
         _selectedMemberIds = <int>{};
-        _audience = _AnnouncementAudienceOption.gymWide;
+        _audience = _isBranchManager
+            ? _AnnouncementAudienceOption.branchSpecific
+            : _AnnouncementAudienceOption.gymWide;
         _successMessage = 'Announcement sent successfully.';
       });
       await _reloadAnnouncements();
@@ -12686,6 +16107,345 @@ class _AnnouncementsWorkspaceSectionState
         setState(() => _sending = false);
       }
     }
+  }
+
+  Future<void> _deleteAnnouncement(Map<String, dynamic> announcement) async {
+    final id = (announcement['id'] as num?)?.toInt();
+    if (id == null || !_canSendAnnouncements) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => ConfirmationDialog(
+        title: 'Delete Announcement',
+        message:
+            'Delete "${announcement['title'] ?? 'this announcement'}" from history?',
+        confirmLabel: 'Delete',
+        isDestructive: true,
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await widget.repository.deleteAnnouncement(
+        widget.appUser.activeRole,
+        id,
+      );
+      if (!mounted) return;
+      await _reloadAnnouncements();
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Announcement deleted.')),
+      );
+    } catch (exception) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text(userFacingError(exception))),
+        );
+      }
+    }
+  }
+
+  Widget _buildComposerPane(
+    BuildContext context,
+    List<Map<String, dynamic>> selectedMembers,
+  ) {
+    final safeComposerBranchId = _branches.any(
+      (b) => (b['id'] as num?)?.toInt() == _selectedBranchId,
+    )
+        ? _selectedBranchId
+        : null;
+    return ListView(
+      children: [
+        PremiumCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Create announcement',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  if (!_canSendAnnouncements)
+                    const StatusBadge(
+                      label: 'Permission required',
+                      icon: Icons.lock_outline_rounded,
+                      color: AppColors.warning,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _titleController,
+                enabled: _canSendAnnouncements && !_sending,
+                decoration: const InputDecoration(labelText: 'Title'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _messageController,
+                enabled: _canSendAnnouncements && !_sending,
+                minLines: 4,
+                maxLines: 6,
+                decoration: const InputDecoration(labelText: 'Message'),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: _availableAudiences.map((option) {
+                  return ChoiceChip(
+                    selected: _audience == option,
+                    label: Text(option.label),
+                    onSelected: !_canSendAnnouncements || _sending
+                        ? null
+                        : (_) => setState(() {
+                            _audience = option;
+                            if (option !=
+                                _AnnouncementAudienceOption.selectedMembers) {
+                              _selectedMemberIds = <int>{};
+                            }
+                          }),
+                  );
+                }).toList(),
+              ),
+              if (_audience != _AnnouncementAudienceOption.gymWide) ...[
+                const SizedBox(height: 14),
+                DropdownButtonFormField<int?>(
+                  initialValue: safeComposerBranchId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Branch selector',
+                  ),
+                  items: [
+                    if (!_isBranchManager &&
+                        _audience ==
+                            _AnnouncementAudienceOption.selectedMembers)
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('All branches'),
+                      ),
+                    ..._branches
+                        .where((b) => (b['id'] as num?)?.toInt() != null)
+                        .map(
+                          (branch) => DropdownMenuItem<int?>(
+                            value: (branch['id'] as num).toInt(),
+                            child: Text(
+                              branch['name']?.toString() ?? 'Branch',
+                            ),
+                          ),
+                        ),
+                  ],
+                  onChanged: !_canSendAnnouncements || _sending
+                      ? null
+                      : (value) => setState(() {
+                          _selectedBranchId = value;
+                          _selectedMemberIds = _selectedMemberIds
+                              .where(
+                                (id) => _filteredMembers().any(
+                                  (member) =>
+                                      (member['id'] as num?)?.toInt() == id,
+                                ),
+                              )
+                              .toSet();
+                        }),
+                ),
+              ],
+              if (_audience ==
+                  _AnnouncementAudienceOption.selectedMembers) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'Selected members',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                if (_filteredMembers().isEmpty)
+                  const EmptyState(
+                    title: 'No members available',
+                    message:
+                        'There are no members in the current scope for a direct targeted announcement.',
+                    icon: Icons.groups_outlined,
+                  )
+                else
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: _filteredMembers().map((member) {
+                      final memberId = (member['id'] as num?)?.toInt();
+                      if (memberId == null) {
+                        return const SizedBox.shrink();
+                      }
+                      final selected = _selectedMemberIds.contains(memberId);
+                      return FilterChip(
+                        selected: selected,
+                        label: Text(
+                          member['name']?.toString() ?? 'Member',
+                        ),
+                        onSelected: !_canSendAnnouncements || _sending
+                            ? null
+                            : (_) => setState(() {
+                                selected
+                                    ? _selectedMemberIds.remove(memberId)
+                                    : _selectedMemberIds.add(memberId);
+                              }),
+                      );
+                    }).toList(),
+                  ),
+              ],
+              if (selectedMembers.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: selectedMembers.map((member) {
+                    final memberId = (member['id'] as num?)?.toInt();
+                    return Chip(
+                      label: Text(
+                        member['name']?.toString() ?? 'Member',
+                      ),
+                      onDeleted: !_canSendAnnouncements || _sending
+                          ? null
+                          : () => setState(() {
+                              if (memberId != null) {
+                                _selectedMemberIds.remove(memberId);
+                              }
+                            }),
+                    );
+                  }).toList(),
+                ),
+              ],
+              const SizedBox(height: 18),
+              GradientButton(
+                label: 'Send Announcement',
+                icon: Icons.campaign_rounded,
+                loading: _sending,
+                expanded: true,
+                onPressed: _canSendAnnouncements && !_sending
+                    ? _submitAnnouncement
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHistoryPane(BuildContext context) {
+    final safeHistoryBranchId = _branches.any(
+      (b) => (b['id'] as num?)?.toInt() == _historyBranchId,
+    )
+        ? _historyBranchId
+        : null;
+    return Column(
+      children: [
+        PremiumCard(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final branchFilterField = DropdownButtonFormField<int?>(
+                initialValue: safeHistoryBranchId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'History branch filter',
+                ),
+                items: [
+                  if (!_isBranchManager)
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('All branches'),
+                    ),
+                  ..._branches
+                      .where((b) => (b['id'] as num?)?.toInt() != null)
+                      .map(
+                        (branch) => DropdownMenuItem<int?>(
+                          value: (branch['id'] as num).toInt(),
+                          child: Text(
+                            branch['name']?.toString() ?? 'Branch',
+                          ),
+                        ),
+                      ),
+                ],
+                onChanged: (value) {
+                  setState(() => _historyBranchId = value);
+                  _reloadAnnouncements();
+                },
+              );
+              if (constraints.maxWidth < 520) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Announcement history',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 12),
+                    branchFilterField,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Announcement history',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(width: 220, child: branchFilterField),
+                ],
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 16),
+        Expanded(
+          child: _announcements.isEmpty
+              ? const EmptyState(
+                  title: 'No announcements yet',
+                  message:
+                      'Send your first gym announcement to start this communication timeline.',
+                  icon: Icons.campaign_outlined,
+                )
+              : RefreshIndicator(
+                  onRefresh: _reloadAnnouncements,
+                  child: ListView.separated(
+                    itemCount:
+                        _announcements.length + (_historyHasMore ? 1 : 0),
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (context, index) {
+                      if (index == _announcements.length) {
+                        return Center(
+                          child: OutlinedButton.icon(
+                            onPressed: _loading
+                                ? null
+                                : () {
+                                    setState(() => _historyPage += 1);
+                                    _reloadAnnouncements(reset: false);
+                                  },
+                            icon: const Icon(Icons.expand_more_rounded),
+                            label: const Text('Load more'),
+                          ),
+                        );
+                      }
+                      final announcement = _announcements[index];
+                      return RevealOnBuild(
+                        delay: Duration(milliseconds: 40 * (index % 8)),
+                        child: _AnnouncementCard(
+                          announcement: announcement,
+                          branchLabel: _branchName(
+                            (announcement['branch_id'] as num?)?.toInt(),
+                          ),
+                          onDelete: _canSendAnnouncements
+                              ? () => _deleteAnnouncement(announcement)
+                              : null,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -12769,329 +16529,56 @@ class _AnnouncementsWorkspaceSectionState
                   loadingChild: const _CollectionLoadingSkeleton(
                     destinationTitle: 'Announcements',
                   ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        flex: 5,
-                        child: ListView(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      if (constraints.maxWidth < 860) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            PremiumCard(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          'Create announcement',
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.titleLarge,
-                                        ),
-                                      ),
-                                      if (!_canSendAnnouncements)
-                                        const StatusBadge(
-                                          label: 'Permission required',
-                                          icon: Icons.lock_outline_rounded,
-                                          color: AppColors.warning,
-                                        ),
-                                    ],
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 10,
+                              children: [
+                                ChoiceChip(
+                                  label: const Text('Compose'),
+                                  selected: _mobilePaneIndex == 0,
+                                  onSelected: (_) =>
+                                      setState(() => _mobilePaneIndex = 0),
+                                ),
+                                ChoiceChip(
+                                  label: Text(
+                                    'History (${_announcements.length})',
                                   ),
-                                  const SizedBox(height: 14),
-                                  TextFormField(
-                                    controller: _titleController,
-                                    enabled: _canSendAnnouncements && !_sending,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Title',
-                                    ),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  TextFormField(
-                                    controller: _messageController,
-                                    enabled: _canSendAnnouncements && !_sending,
-                                    minLines: 4,
-                                    maxLines: 6,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Message',
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  Wrap(
-                                    spacing: 10,
-                                    runSpacing: 10,
-                                    children: _AnnouncementAudienceOption.values
-                                        .map((option) {
-                                          return ChoiceChip(
-                                            selected: _audience == option,
-                                            label: Text(option.label),
-                                            onSelected:
-                                                !_canSendAnnouncements ||
-                                                    _sending
-                                                ? null
-                                                : (_) => setState(() {
-                                                    _audience = option;
-                                                    if (option !=
-                                                        _AnnouncementAudienceOption
-                                                            .selectedMembers) {
-                                                      _selectedMemberIds =
-                                                          <int>{};
-                                                    }
-                                                  }),
-                                          );
-                                        })
-                                        .toList(),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  DropdownButtonFormField<int?>(
-                                    initialValue: _selectedBranchId,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Branch selector',
-                                    ),
-                                    items: [
-                                      const DropdownMenuItem<int?>(
-                                        value: null,
-                                        child: Text('All branches'),
-                                      ),
-                                      ..._branches.map(
-                                        (branch) => DropdownMenuItem<int?>(
-                                          value: (branch['id'] as num?)
-                                              ?.toInt(),
-                                          child: Text(
-                                            branch['name']?.toString() ??
-                                                'Branch',
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                    onChanged:
-                                        !_canSendAnnouncements || _sending
-                                        ? null
-                                        : (value) => setState(() {
-                                            _selectedBranchId = value;
-                                            _selectedMemberIds =
-                                                _selectedMemberIds
-                                                    .where(
-                                                      (id) => _filteredMembers()
-                                                          .any(
-                                                            (member) =>
-                                                                (member['id']
-                                                                        as num?)
-                                                                    ?.toInt() ==
-                                                                id,
-                                                          ),
-                                                    )
-                                                    .toSet();
-                                          }),
-                                  ),
-                                  if (_audience ==
-                                      _AnnouncementAudienceOption
-                                          .selectedMembers) ...[
-                                    const SizedBox(height: 14),
-                                    Text(
-                                      'Selected members',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
-                                    ),
-                                    const SizedBox(height: 10),
-                                    if (_filteredMembers().isEmpty)
-                                      const EmptyState(
-                                        title: 'No members available',
-                                        message:
-                                            'There are no members in the current scope for a direct targeted announcement.',
-                                        icon: Icons.groups_outlined,
-                                      )
-                                    else
-                                      Wrap(
-                                        spacing: 10,
-                                        runSpacing: 10,
-                                        children: _filteredMembers().map((
-                                          member,
-                                        ) {
-                                          final memberId =
-                                              (member['id'] as num?)?.toInt();
-                                          if (memberId == null) {
-                                            return const SizedBox.shrink();
-                                          }
-                                          final selected = _selectedMemberIds
-                                              .contains(memberId);
-                                          return FilterChip(
-                                            selected: selected,
-                                            label: Text(
-                                              member['name']?.toString() ??
-                                                  'Member',
-                                            ),
-                                            onSelected:
-                                                !_canSendAnnouncements ||
-                                                    _sending
-                                                ? null
-                                                : (_) => setState(() {
-                                                    selected
-                                                        ? _selectedMemberIds
-                                                              .remove(memberId)
-                                                        : _selectedMemberIds
-                                                              .add(memberId);
-                                                  }),
-                                          );
-                                        }).toList(),
-                                      ),
-                                  ],
-                                  if (selectedMembers.isNotEmpty) ...[
-                                    const SizedBox(height: 14),
-                                    Wrap(
-                                      spacing: 8,
-                                      runSpacing: 8,
-                                      children: selectedMembers.map((member) {
-                                        final memberId = (member['id'] as num?)
-                                            ?.toInt();
-                                        return Chip(
-                                          label: Text(
-                                            member['name']?.toString() ??
-                                                'Member',
-                                          ),
-                                          onDeleted:
-                                              !_canSendAnnouncements || _sending
-                                              ? null
-                                              : () => setState(() {
-                                                  if (memberId != null) {
-                                                    _selectedMemberIds.remove(
-                                                      memberId,
-                                                    );
-                                                  }
-                                                }),
-                                        );
-                                      }).toList(),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 18),
-                                  GradientButton(
-                                    label: 'Send Announcement',
-                                    icon: Icons.campaign_rounded,
-                                    loading: _sending,
-                                    expanded: true,
-                                    onPressed:
-                                        _canSendAnnouncements && !_sending
-                                        ? _submitAnnouncement
-                                        : null,
-                                  ),
-                                ],
-                              ),
+                                  selected: _mobilePaneIndex == 1,
+                                  onSelected: (_) =>
+                                      setState(() => _mobilePaneIndex = 1),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        flex: 6,
-                        child: Column(
-                          children: [
-                            PremiumCard(
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      'Announcement history',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleLarge,
-                                    ),
-                                  ),
-                                  SizedBox(
-                                    width: 220,
-                                    child: DropdownButtonFormField<int?>(
-                                      initialValue: _historyBranchId,
-                                      decoration: const InputDecoration(
-                                        labelText: 'History branch filter',
-                                      ),
-                                      items: [
-                                        const DropdownMenuItem<int?>(
-                                          value: null,
-                                          child: Text('All branches'),
-                                        ),
-                                        ..._branches.map(
-                                          (branch) => DropdownMenuItem<int?>(
-                                            value: (branch['id'] as num?)
-                                                ?.toInt(),
-                                            child: Text(
-                                              branch['name']?.toString() ??
-                                                  'Branch',
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                      onChanged: (value) {
-                                        setState(
-                                          () => _historyBranchId = value,
-                                        );
-                                        _reloadAnnouncements();
-                                      },
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 16),
+                            const SizedBox(height: 14),
                             Expanded(
-                              child: _announcements.isEmpty
-                                  ? const EmptyState(
-                                      title: 'No announcements yet',
-                                      message:
-                                          'Send your first gym announcement to start this communication timeline.',
-                                      icon: Icons.campaign_outlined,
-                                    )
-                                  : RefreshIndicator(
-                                      onRefresh: _reloadAnnouncements,
-                                      child: ListView.separated(
-                                        itemCount:
-                                            _announcements.length +
-                                            (_historyHasMore ? 1 : 0),
-                                        separatorBuilder: (_, __) =>
-                                            const SizedBox(height: 10),
-                                        itemBuilder: (context, index) {
-                                          if (index == _announcements.length) {
-                                            return Center(
-                                              child: OutlinedButton.icon(
-                                                onPressed: _loading
-                                                    ? null
-                                                    : () {
-                                                        setState(
-                                                          () =>
-                                                              _historyPage += 1,
-                                                        );
-                                                        _reloadAnnouncements(
-                                                          reset: false,
-                                                        );
-                                                      },
-                                                icon: const Icon(
-                                                  Icons.expand_more_rounded,
-                                                ),
-                                                label: const Text('Load more'),
-                                              ),
-                                            );
-                                          }
-                                          return RevealOnBuild(
-                                            delay: Duration(
-                                              milliseconds: 40 * (index % 8),
-                                            ),
-                                            child: _AnnouncementCard(
-                                              announcement:
-                                                  _announcements[index],
-                                              branchLabel: _branchName(
-                                                (_announcements[index]['branch_id']
-                                                        as num?)
-                                                    ?.toInt(),
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ),
+                              child: _mobilePaneIndex == 0
+                                  ? _buildComposerPane(context, selectedMembers)
+                                  : _buildHistoryPane(context),
                             ),
                           ],
-                        ),
-                      ),
-                    ],
+                        );
+                      }
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            flex: 5,
+                            child: _buildComposerPane(context, selectedMembers),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            flex: 6,
+                            child: _buildHistoryPane(context),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
         ),
@@ -13104,10 +16591,12 @@ class _AnnouncementCard extends StatelessWidget {
   const _AnnouncementCard({
     required this.announcement,
     required this.branchLabel,
+    this.onDelete,
   });
 
   final Map<String, dynamic> announcement;
   final String branchLabel;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -13138,6 +16627,16 @@ class _AnnouncementCard extends StatelessWidget {
                 ),
               ),
               _AudienceBadge(audience: audience),
+              if (onDelete != null)
+                IconButton(
+                  tooltip: 'Delete announcement',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onDelete,
+                  icon: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: AppColors.error,
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 14),
@@ -13192,6 +16691,7 @@ class _NotificationsWorkspaceSectionState
   bool get _hasMore => _page < _lastPage;
 
   int? get _branchId =>
+      widget.repository.activeBranchId ??
       (_recordMap(
                 widget.appUser.branches.isNotEmpty
                     ? widget.appUser.branches.first
@@ -13219,6 +16719,9 @@ class _NotificationsWorkspaceSectionState
       final response = await widget.repository.fetchNotifications(
         page: _page,
         perPage: 20,
+        queryParameters: _filter == _NotificationFeedFilter.all
+            ? null
+            : {'read': _filter == _NotificationFeedFilter.read},
       );
       if (!mounted) {
         return;
@@ -13294,7 +16797,10 @@ class _NotificationsWorkspaceSectionState
     setState(() => _markingAll = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await widget.repository.markAllNotificationsRead(branchId: _branchId);
+      await widget.repository.markAllNotificationsRead(
+        gymId: widget.repository.activeGymId,
+        branchId: _branchId,
+      );
       if (!mounted) {
         return;
       }
@@ -13390,7 +16896,11 @@ class _NotificationsWorkspaceSectionState
                   child: Column(
                     children: [
                       PremiumCard(
-                        child: Row(
+                        child: Wrap(
+                          spacing: 12,
+                          runSpacing: 10,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Wrap(
                               spacing: 10,
@@ -13405,12 +16915,14 @@ class _NotificationsWorkspaceSectionState
                                     _NotificationFeedFilter.unread => 'Unread',
                                     _NotificationFeedFilter.read => 'Read',
                                   }),
-                                  onSelected: (_) =>
-                                      setState(() => _filter = filter),
+                                  onSelected: (_) {
+                                    if (_filter == filter) return;
+                                    setState(() => _filter = filter);
+                                    _loadNotifications(reset: true);
+                                  },
                                 );
                               }).toList(),
                             ),
-                            const Spacer(),
                             OutlinedButton.icon(
                               onPressed: _markingAll || _unreadCount == 0
                                   ? null
@@ -13618,7 +17130,7 @@ class _NotificationTypeBadge extends StatelessWidget {
         'membership_expiry' => Icons.event_busy_rounded,
         'trainer_assignment' => Icons.person_add_alt_1_rounded,
         'attendance_inactivity' => Icons.qr_code_scanner_rounded,
-        'trial_request_update' => Icons.flag_rounded,
+        'trial_booking' || 'trial_request_update' => Icons.flag_rounded,
         'workout_reminder' => Icons.fitness_center_rounded,
         'pr_achievement' => Icons.emoji_events_rounded,
         _ => Icons.notifications_active_rounded,
@@ -13629,6 +17141,7 @@ class _NotificationTypeBadge extends StatelessWidget {
         'membership_expiry' => AppColors.error,
         'trainer_assignment' => AppColors.info,
         'attendance_inactivity' => AppColors.warning,
+        'trial_booking' => AppColors.info,
         'trial_request_update' => AppColors.primary,
         'workout_reminder' => AppColors.success,
         'pr_achievement' => const Color(0xFFA78BFA),
@@ -13655,6 +17168,30 @@ class _GymReportsWorkspaceSection extends StatefulWidget {
 
 class _GymReportsWorkspaceSectionState
     extends State<_GymReportsWorkspaceSection> {
+  static const Map<String, String> _defaultReportOptions = <String, String>{
+    'overview': 'Reports Overview',
+    'revenue': 'Revenue Report',
+    'dues': 'Pending / Overdue Dues Report',
+    'memberships': 'Membership Lifecycle Report',
+    'attendance': 'Attendance Report',
+    'trainers': 'Trainer Performance Report',
+    'custom-fees': 'Custom Fee / Discount Report',
+    'leads': 'Lead / Trial Conversion Report',
+    'inactive-members': 'Inactive Members Report',
+    'branch-comparison': 'Branch Comparison Report',
+  };
+
+  static const Map<String, String> _defaultStatusOptions = <String, String>{
+    'active': 'Active',
+    'expired': 'Expired',
+    'expiring-soon': 'Expiring Soon',
+    'partial': 'Partial',
+    'overdue': 'Overdue',
+    'pending': 'Pending',
+    'completed': 'Completed',
+    'converted': 'Converted',
+  };
+
   String _reportKey = 'overview';
   bool _loading = true;
   bool _exporting = false;
@@ -13663,6 +17200,7 @@ class _GymReportsWorkspaceSectionState
   List<Map<String, dynamic>> _branches = const [];
   List<Map<String, dynamic>> _trainers = const [];
   List<Map<String, dynamic>> _plans = const [];
+  Map<String, String> _statuses = _defaultStatusOptions;
   final TextEditingController _startDateController = TextEditingController();
   final TextEditingController _endDateController = TextEditingController();
   int? _branchId;
@@ -13673,6 +17211,7 @@ class _GymReportsWorkspaceSectionState
   @override
   void initState() {
     super.initState();
+    _branchId = widget.repository.activeBranchId;
     _loadOptions();
     _loadReport();
   }
@@ -13682,6 +17221,24 @@ class _GymReportsWorkspaceSectionState
     _startDateController.dispose();
     _endDateController.dispose();
     super.dispose();
+  }
+
+  List<Map<String, dynamic>> _normalizeTrainers(Iterable<dynamic> rawItems) {
+    final normalized = <Map<String, dynamic>>[];
+    final seenIds = <int>{};
+    for (final entry in rawItems) {
+      final map = _recordMap(entry);
+      final user = _recordMap(map['user']);
+      final id =
+          (map['user_id'] as num?)?.toInt() ??
+          (user['id'] as num?)?.toInt() ??
+          (map['id'] as num?)?.toInt();
+      if (id == null || !seenIds.add(id)) continue;
+      final name =
+          user['name']?.toString() ?? map['name']?.toString() ?? 'Trainer';
+      normalized.add({'id': id, 'name': name});
+    }
+    return normalized;
   }
 
   Future<void> _loadOptions() async {
@@ -13698,12 +17255,18 @@ class _GymReportsWorkspaceSectionState
         return;
       }
       setState(() {
-        _branches = results[0].items;
-        _trainers = results[1].items;
-        _plans = results[2].items;
+        if (_branches.isEmpty) {
+          _branches = results[0].items;
+        }
+        if (_trainers.isEmpty) {
+          _trainers = _normalizeTrainers(results[1].items);
+        }
+        if (_plans.isEmpty) {
+          _plans = results[2].items;
+        }
       });
     } catch (_) {
-      // Filters remain usable without option preloading.
+      // Filters remain usable via report['filter_options'].
     }
   }
 
@@ -13720,7 +17283,7 @@ class _GymReportsWorkspaceSectionState
             'start_date': _startDateController.text.trim(),
           if (_endDateController.text.trim().isNotEmpty)
             'end_date': _endDateController.text.trim(),
-          if (_branchId != null) 'branch_id': _branchId,
+          'branch_id': _branchId,
           if (_trainerId != null) 'trainer_id': _trainerId,
           if (_planId != null) 'plan_id': _planId,
           if (_status != null && _status!.isNotEmpty) 'status': _status,
@@ -13730,18 +17293,51 @@ class _GymReportsWorkspaceSectionState
         return;
       }
       final filters = _recordMap(report['filters']);
-      _startDateController.text =
-          filters['start_date']?.toString() ?? _startDateController.text;
-      _endDateController.text =
-          filters['end_date']?.toString() ?? _endDateController.text;
+      final filterOptions = _recordMap(report['filter_options']);
+      if (_startDateController.text.trim().isEmpty &&
+          filters['start_date']?.toString().isNotEmpty == true) {
+        _startDateController.text = filters['start_date'].toString();
+      }
+      if (_endDateController.text.trim().isEmpty &&
+          filters['end_date']?.toString().isNotEmpty == true) {
+        _endDateController.text = filters['end_date'].toString();
+      }
+      final optionBranches = filterOptions['branches'] is List
+          ? (filterOptions['branches'] as List)
+                .map((e) => _recordMap(e))
+                .toList()
+          : _branches;
+      final optionTrainers = filterOptions['trainers'] is List
+          ? _normalizeTrainers(filterOptions['trainers'] as List)
+          : _trainers;
+      final optionPlans = filterOptions['plans'] is List
+          ? (filterOptions['plans'] as List).map((e) => _recordMap(e)).toList()
+          : _plans;
+      final rawStatuses = _recordMap(filterOptions['statuses']);
+      final optionStatuses = rawStatuses.isNotEmpty
+          ? rawStatuses.map((k, v) => MapEntry(k, v.toString()))
+          : _statuses;
       setState(() {
         _report = report;
-        _branchId = (filters['branch_id'] as num?)?.toInt() ?? _branchId;
-        _trainerId = (filters['trainer_id'] as num?)?.toInt() ?? _trainerId;
-        _planId = (filters['plan_id'] as num?)?.toInt() ?? _planId;
-        _status = filters['status']?.toString().isNotEmpty == true
-            ? filters['status'].toString()
-            : _status;
+        if (optionBranches.isNotEmpty) _branches = optionBranches;
+        if (optionTrainers.isNotEmpty) _trainers = optionTrainers;
+        if (optionPlans.isNotEmpty) _plans = optionPlans;
+        _statuses = optionStatuses;
+        if (_branchId != null &&
+            !_branches.any((b) => (b['id'] as num?)?.toInt() == _branchId)) {
+          _branchId = null;
+        }
+        if (_trainerId != null &&
+            !_trainers.any((t) => (t['id'] as num?)?.toInt() == _trainerId)) {
+          _trainerId = null;
+        }
+        if (_planId != null &&
+            !_plans.any((p) => (p['id'] as num?)?.toInt() == _planId)) {
+          _planId = null;
+        }
+        if (_status != null && !_statuses.containsKey(_status)) {
+          _status = null;
+        }
       });
     } catch (exception) {
       if (!mounted) {
@@ -13765,7 +17361,7 @@ class _GymReportsWorkspaceSectionState
             'start_date': _startDateController.text.trim(),
           if (_endDateController.text.trim().isNotEmpty)
             'end_date': _endDateController.text.trim(),
-          if (_branchId != null) 'branch_id': _branchId,
+          'branch_id': _branchId,
           if (_trainerId != null) 'trainer_id': _trainerId,
           if (_planId != null) 'plan_id': _planId,
           if (_status != null && _status!.isNotEmpty) 'status': _status,
@@ -13785,13 +17381,42 @@ class _GymReportsWorkspaceSectionState
         ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
       }
     } finally {
-      if (mounted) setState(() => _exporting = false);
+    if (mounted) setState(() => _exporting = false);
     }
+  }
+
+  List<MetricChartPoint> _parseChartPoints(Object? rawSeries) {
+    final entries = (rawSeries as List<dynamic>? ?? const []).whereType<Map>();
+    return entries.map((entry) {
+      final rawDate = entry['date']?.toString() ?? '';
+      final parsedDate = DateTime.tryParse(rawDate);
+      final label =
+          entry['label']?.toString().trim().isNotEmpty == true
+          ? entry['label'].toString()
+          : (parsedDate != null
+                ? DateFormat('dd MMM').format(parsedDate)
+                : rawDate);
+      final value =
+          (entry['value'] as num?)?.toDouble() ??
+          double.tryParse('${entry['value']}') ??
+          0.0;
+      return MetricChartPoint(
+        label: label,
+        value: value,
+        timestamp: parsedDate,
+      );
+    }).toList();
   }
 
   @override
   Widget build(BuildContext context) {
-    final reportOptions = _recordMap(_report['report_options']);
+    final serverOptions = _recordMap(_report['report_options']).map(
+      (key, value) => MapEntry(key, value.toString()),
+    );
+    final reportOptions = <String, String>{
+      ..._defaultReportOptions,
+      ...serverOptions,
+    };
     final summaryCards =
         (_report['summary_cards'] as List<dynamic>? ?? const [])
             .map((entry) => _recordMap(entry))
@@ -13799,6 +17424,42 @@ class _GymReportsWorkspaceSectionState
     final chartCards = (_report['chart_cards'] as List<dynamic>? ?? const [])
         .map((entry) => _recordMap(entry))
         .toList();
+    final reportCharts = _recordMap(_report['charts']);
+    final singleSeriesPoints = _parseChartPoints(_report['chart_series']);
+    final overviewRevenuePoints = _parseChartPoints(reportCharts['revenue']);
+    final overviewAttendancePoints = _parseChartPoints(
+      reportCharts['attendance'],
+    );
+    final trendCharts = <Widget>[
+      if (singleSeriesPoints.isNotEmpty)
+        MetricTrendChart(
+          title: _report['chart_title']?.toString() ?? 'Daily Trend',
+          subtitle:
+              _report['report_description']?.toString() ??
+              _report['description']?.toString(),
+          points: singleSeriesPoints,
+          accentColor: _reportKey == 'revenue'
+              ? AppColors.success
+              : AppColors.primaryBright,
+          unit: _report['chart_unit']?.toString() ?? '',
+        ),
+      if (singleSeriesPoints.isEmpty && overviewRevenuePoints.isNotEmpty)
+        MetricTrendChart(
+          title: 'Revenue Trend',
+          subtitle: 'Recorded collections across selected period',
+          points: overviewRevenuePoints,
+          accentColor: AppColors.success,
+          unit: 'Rs',
+        ),
+      if (singleSeriesPoints.isEmpty && overviewAttendancePoints.isNotEmpty)
+        MetricTrendChart(
+          title: 'Attendance Trend',
+          subtitle: 'Member check-ins across selected period',
+          points: overviewAttendancePoints,
+          accentColor: AppColors.primaryBright,
+          unit: 'visits',
+        ),
+    ];
     final rows = (_report['rows'] as List<dynamic>? ?? const [])
         .map(
           (entry) =>
@@ -13810,228 +17471,286 @@ class _GymReportsWorkspaceSectionState
         .toList();
     final emptyState = _recordMap(_report['empty_state']);
 
+    final safeBranchId = _branches.any(
+      (b) => (b['id'] as num?)?.toInt() == _branchId,
+    )
+        ? _branchId
+        : null;
+    final safeTrainerId = _trainers.any(
+      (t) => (t['id'] as num?)?.toInt() == _trainerId,
+    )
+        ? _trainerId
+        : null;
+    final safePlanId = _plans.any(
+      (p) => (p['id'] as num?)?.toInt() == _planId,
+    )
+        ? _planId
+        : null;
+    final safeStatus =
+        _status != null && _statuses.containsKey(_status) ? _status : null;
+
     return RefreshIndicator(
       onRefresh: _loadReport,
       child: ListView(
         children: [
           PremiumCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final narrow = constraints.maxWidth < 520;
+                final exportButton = OutlinedButton.icon(
+                  onPressed: _loading || _exporting ? null : _exportReport,
+                  icon: _exporting
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.file_download_outlined),
+                  label: Text(_exporting ? 'Preparing CSV' : 'Export CSV'),
+                );
+                final startField = TextFormField(
+                  controller: _startDateController,
+                  readOnly: true,
+                  onTap: () => _pickIsoDateInto(
+                    context,
+                    _startDateController,
+                    onChanged: () => setState(() {}),
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Start date',
+                    suffixIcon: _startDateController.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                            onPressed: () =>
+                                setState(() => _startDateController.clear()),
+                          )
+                        : const Icon(Icons.calendar_today_rounded, size: 18),
+                  ),
+                );
+                final endField = TextFormField(
+                  controller: _endDateController,
+                  readOnly: true,
+                  onTap: () => _pickIsoDateInto(
+                    context,
+                    _endDateController,
+                    onChanged: () => setState(() {}),
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'End date',
+                    suffixIcon: _endDateController.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                            onPressed: () =>
+                                setState(() => _endDateController.clear()),
+                          )
+                        : const Icon(Icons.calendar_today_rounded, size: 18),
+                  ),
+                );
+                final branchField = DropdownButtonFormField<int?>(
+                  initialValue: safeBranchId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Branch'),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('All branches'),
+                    ),
+                    ..._branches
+                        .where((b) => (b['id'] as num?)?.toInt() != null)
+                        .map(
+                          (branch) => DropdownMenuItem<int?>(
+                            value: (branch['id'] as num).toInt(),
+                            child: Text(
+                              branch['name']?.toString() ?? 'Branch',
+                            ),
+                          ),
+                        ),
+                  ],
+                  onChanged: (value) => setState(() => _branchId = value),
+                );
+                final trainerField = DropdownButtonFormField<int?>(
+                  initialValue: safeTrainerId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Trainer'),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('All trainers'),
+                    ),
+                    ..._trainers
+                        .where((t) => (t['id'] as num?)?.toInt() != null)
+                        .map(
+                          (trainer) => DropdownMenuItem<int?>(
+                            value: (trainer['id'] as num).toInt(),
+                            child: Text(
+                              trainer['name']?.toString() ?? 'Trainer',
+                            ),
+                          ),
+                        ),
+                  ],
+                  onChanged: (value) => setState(() => _trainerId = value),
+                );
+                final planField = DropdownButtonFormField<int?>(
+                  initialValue: safePlanId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Plan'),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('All plans'),
+                    ),
+                    ..._plans
+                        .where((p) => (p['id'] as num?)?.toInt() != null)
+                        .map(
+                          (plan) => DropdownMenuItem<int?>(
+                            value: (plan['id'] as num).toInt(),
+                            child: Text(plan['name']?.toString() ?? 'Plan'),
+                          ),
+                        ),
+                  ],
+                  onChanged: (value) => setState(() => _planId = value),
+                );
+                final statusField = DropdownButtonFormField<String?>(
+                  initialValue: safeStatus,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Status'),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('All statuses'),
+                    ),
+                    ..._statuses.entries.map(
+                      (entry) => DropdownMenuItem<String?>(
+                        value: entry.key,
+                        child: Text(entry.value),
+                      ),
+                    ),
+                  ],
+                  onChanged: (value) => setState(() => _status = value),
+                );
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    if (constraints.maxWidth < 460) ...[
+                      Text(
+                        'Gym Reports',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Monitor revenue, dues, memberships, attendance, trainers, custom fees, and lead conversion with gym-scoped filters.',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                      const SizedBox(height: 12),
+                      exportButton,
+                    ] else
+                      Row(
                         children: [
-                          Text(
-                            'Gym Reports',
-                            style: Theme.of(context).textTheme.headlineSmall,
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Gym Reports',
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.headlineSmall,
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Monitor revenue, dues, memberships, attendance, trainers, custom fees, and lead conversion with gym-scoped filters.',
+                                  style: Theme.of(context).textTheme.bodyMedium,
+                                ),
+                              ],
+                            ),
                           ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Monitor revenue, dues, memberships, attendance, trainers, custom fees, and lead conversion with gym-scoped filters.',
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
+                          const SizedBox(width: 12),
+                          exportButton,
                         ],
                       ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: reportOptions.entries.map((entry) {
+                        return ChoiceChip(
+                          selected: _reportKey == entry.key,
+                          label: Text(entry.value),
+                          onSelected: (_) {
+                            setState(() => _reportKey = entry.key);
+                            _loadReport();
+                          },
+                        );
+                      }).toList(),
                     ),
-                    OutlinedButton.icon(
-                      onPressed: _loading || _exporting ? null : _exportReport,
-                      icon: _exporting
-                          ? const SizedBox.square(
-                              dimension: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.file_download_outlined),
-                      label: Text(_exporting ? 'Preparing CSV' : 'Export CSV'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: reportOptions.entries.map((entry) {
-                    return ChoiceChip(
-                      selected: _reportKey == entry.key,
-                      label: Text(entry.value.toString()),
-                      onSelected: (_) {
-                        setState(() => _reportKey = entry.key);
-                        _loadReport();
-                      },
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _startDateController,
-                        decoration: const InputDecoration(
-                          labelText: 'Start date (YYYY-MM-DD)',
+                    const SizedBox(height: 16),
+                    if (narrow) ...[
+                      startField,
+                      const SizedBox(height: 12),
+                      endField,
+                      const SizedBox(height: 12),
+                      branchField,
+                      const SizedBox(height: 12),
+                      trainerField,
+                      const SizedBox(height: 12),
+                      planField,
+                      const SizedBox(height: 12),
+                      statusField,
+                    ] else ...[
+                      Row(
+                        children: [
+                          Expanded(child: startField),
+                          const SizedBox(width: 12),
+                          Expanded(child: endField),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(child: branchField),
+                          const SizedBox(width: 12),
+                          Expanded(child: trainerField),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(child: planField),
+                          const SizedBox(width: 12),
+                          Expanded(child: statusField),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        GradientButton(
+                          label: 'Apply Filters',
+                          icon: Icons.filter_alt_rounded,
+                          onPressed: _loadReport,
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextFormField(
-                        controller: _endDateController,
-                        decoration: const InputDecoration(
-                          labelText: 'End date (YYYY-MM-DD)',
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            _startDateController.clear();
+                            _endDateController.clear();
+                            setState(() {
+                              _branchId = null;
+                              _trainerId = null;
+                              _planId = null;
+                              _status = null;
+                            });
+                            _loadReport();
+                          },
+                          icon: const Icon(Icons.restart_alt_rounded),
+                          label: const Text('Reset'),
                         ),
-                      ),
+                      ],
                     ),
                   ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<int?>(
-                        initialValue: _branchId,
-                        decoration: const InputDecoration(labelText: 'Branch'),
-                        items: [
-                          const DropdownMenuItem<int?>(
-                            value: null,
-                            child: Text('All branches'),
-                          ),
-                          ..._branches.map(
-                            (branch) => DropdownMenuItem<int?>(
-                              value: (branch['id'] as num?)?.toInt(),
-                              child: Text(
-                                branch['name']?.toString() ?? 'Branch',
-                              ),
-                            ),
-                          ),
-                        ],
-                        onChanged: (value) => setState(() => _branchId = value),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<int?>(
-                        initialValue: _trainerId,
-                        decoration: const InputDecoration(labelText: 'Trainer'),
-                        items: [
-                          const DropdownMenuItem<int?>(
-                            value: null,
-                            child: Text('All trainers'),
-                          ),
-                          ..._trainers.map(
-                            (trainer) => DropdownMenuItem<int?>(
-                              value: (trainer['id'] as num?)?.toInt(),
-                              child: Text(
-                                trainer['name']?.toString() ?? 'Trainer',
-                              ),
-                            ),
-                          ),
-                        ],
-                        onChanged: (value) =>
-                            setState(() => _trainerId = value),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<int?>(
-                        initialValue: _planId,
-                        decoration: const InputDecoration(labelText: 'Plan'),
-                        items: [
-                          const DropdownMenuItem<int?>(
-                            value: null,
-                            child: Text('All plans'),
-                          ),
-                          ..._plans.map(
-                            (plan) => DropdownMenuItem<int?>(
-                              value: (plan['id'] as num?)?.toInt(),
-                              child: Text(plan['name']?.toString() ?? 'Plan'),
-                            ),
-                          ),
-                        ],
-                        onChanged: (value) => setState(() => _planId = value),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String?>(
-                        initialValue: _status,
-                        decoration: const InputDecoration(labelText: 'Status'),
-                        items: const [
-                          DropdownMenuItem<String?>(
-                            value: null,
-                            child: Text('All statuses'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'active',
-                            child: Text('Active'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'expired',
-                            child: Text('Expired'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'expiring-soon',
-                            child: Text('Expiring Soon'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'partial',
-                            child: Text('Partial'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'overdue',
-                            child: Text('Overdue'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'pending',
-                            child: Text('Pending'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'completed',
-                            child: Text('Completed'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'converted',
-                            child: Text('Converted'),
-                          ),
-                        ],
-                        onChanged: (value) => setState(() => _status = value),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    GradientButton(
-                      label: 'Apply Filters',
-                      icon: Icons.filter_alt_rounded,
-                      onPressed: _loadReport,
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        _startDateController.clear();
-                        _endDateController.clear();
-                        setState(() {
-                          _branchId = null;
-                          _trainerId = null;
-                          _planId = null;
-                          _status = null;
-                        });
-                        _loadReport();
-                      },
-                      icon: const Icon(Icons.restart_alt_rounded),
-                      label: const Text('Reset'),
-                    ),
-                  ],
-                ),
-              ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 16),
@@ -14047,64 +17766,94 @@ class _GymReportsWorkspaceSectionState
           else if (_error != null)
             ErrorState(message: _error!, onRetry: _loadReport)
           else ...[
-            if (summaryCards.isNotEmpty)
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: summaryCards
-                    .map(
-                      (card) => SizedBox(
-                        width: 220,
-                        child: StatCard(
-                          label: card['label']?.toString() ?? 'Metric',
-                          value: card['value']?.toString() ?? '--',
-                          caption: card['hint']?.toString(),
-                          icon: Icons.auto_graph_rounded,
-                        ),
-                      ),
-                    )
-                    .toList(),
-              ),
-            const SizedBox(height: 16),
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Chart Cards',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  if (chartCards.isEmpty)
-                    const EmptyState(
-                      title: 'Charts placeholder',
-                      message:
-                          'Trend visuals are reserved here when the backend sends chart cards for the selected report.',
-                      icon: Icons.insights_rounded,
-                    )
-                  else
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 12,
-                      children: chartCards
-                          .map(
-                            (card) => SizedBox(
-                              width: 220,
-                              child: StatCard(
-                                label: card['label']?.toString() ?? 'Trend',
-                                value: card['value']?.toString() ?? '--',
-                                caption: card['hint']?.toString(),
-                                icon: Icons.insights_rounded,
-                                color: AppColors.accentPurple,
-                              ),
+            if (summaryCards.isNotEmpty) ...[
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final fullWidth = constraints.maxWidth < 520;
+                  return Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: summaryCards
+                        .map(
+                          (card) => SizedBox(
+                            width: fullWidth ? double.infinity : 220,
+                            child: StatCard(
+                              label: card['label']?.toString() ?? 'Metric',
+                              value: card['value']?.toString() ?? '--',
+                              caption: card['hint']?.toString(),
+                              icon: Icons.auto_graph_rounded,
                             ),
-                          )
-                          .toList(),
-                    ),
-                ],
+                          ),
+                        )
+                        .toList(),
+                  );
+                },
               ),
-            ),
-            const SizedBox(height: 16),
+              const SizedBox(height: 16),
+            ],
+            if (trendCharts.isNotEmpty) ...[
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth < 900 || trendCharts.length == 1) {
+                    return Column(
+                      children: [
+                        for (var i = 0; i < trendCharts.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 16),
+                          trendCharts[i],
+                        ],
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: trendCharts[0]),
+                      const SizedBox(width: 16),
+                      Expanded(child: trendCharts[1]),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (chartCards.isNotEmpty) ...[
+              PremiumCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Period Highlights',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 12),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final fullWidth = constraints.maxWidth < 520;
+                        return Wrap(
+                          spacing: 12,
+                          runSpacing: 12,
+                          children: chartCards
+                              .map(
+                                (card) => SizedBox(
+                                  width: fullWidth ? double.infinity : 220,
+                                  child: StatCard(
+                                    label: card['label']?.toString() ?? 'Trend',
+                                    value: card['value']?.toString() ?? '--',
+                                    caption: card['hint']?.toString(),
+                                    icon: Icons.insights_rounded,
+                                    color: AppColors.accentPurple,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             PremiumCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -14156,14 +17905,20 @@ class _GymSettingsWorkspaceSection extends StatefulWidget {
     super.key,
     required this.appUser,
     required this.repository,
+    required this.visibleDestinationTitles,
     required this.onOpenNotificationPreferences,
     required this.onOpenSection,
+    this.onOpenPrivacyConsents,
+    this.onOpenPrivacyRequests,
   });
 
   final AppUser appUser;
   final AdminRepository repository;
+  final Set<String> visibleDestinationTitles;
   final Future<void> Function() onOpenNotificationPreferences;
   final ValueChanged<String> onOpenSection;
+  final Future<void> Function()? onOpenPrivacyConsents;
+  final Future<void> Function()? onOpenPrivacyRequests;
 
   @override
   State<_GymSettingsWorkspaceSection> createState() =>
@@ -14350,7 +18105,7 @@ class _GymSettingsWorkspaceSectionState
                       contentPadding: EdgeInsets.zero,
                       title: Text(delivery['subject']?.toString() ?? 'Email'),
                       subtitle: Text(
-                        '${delivery['recipient_email'] ?? ''} · ${delivery['created_at'] ?? ''}',
+                        '${delivery['recipient_email'] ?? ''} · ${_formatDateTime(delivery['created_at'] ?? delivery['sent_at'])}',
                       ),
                       trailing: Text(delivery['status']?.toString() ?? ''),
                     ),
@@ -14389,7 +18144,7 @@ class _GymSettingsWorkspaceSectionState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Billing Settings Placeholder',
+                  'Billing & Invoice Notes',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
@@ -14400,7 +18155,7 @@ class _GymSettingsWorkspaceSectionState
                   decoration: const InputDecoration(
                     labelText: 'Billing notes',
                     hintText:
-                        'Capture internal billing notes or future process details here.',
+                        'Capture internal billing instructions, invoice footer notes, or front-desk collection guidelines.',
                   ),
                 ),
               ],
@@ -14458,16 +18213,30 @@ class _GymSettingsWorkspaceSectionState
                       icon: Icons.notifications_active_rounded,
                       onPressed: widget.onOpenNotificationPreferences,
                     ),
-                    QuickActionButton(
-                      label: 'Gym Profile',
-                      icon: Icons.store_mall_directory_rounded,
-                      onPressed: () => widget.onOpenSection('Gym Profile'),
-                    ),
-                    QuickActionButton(
-                      label: 'Permissions',
-                      icon: Icons.badge_rounded,
-                      onPressed: () => widget.onOpenSection('Staff'),
-                    ),
+                    if (widget.visibleDestinationTitles.contains('Gym Profile'))
+                      QuickActionButton(
+                        label: 'Gym Profile',
+                        icon: Icons.store_mall_directory_rounded,
+                        onPressed: () => widget.onOpenSection('Gym Profile'),
+                      ),
+                    if (widget.visibleDestinationTitles.contains('Staff'))
+                      QuickActionButton(
+                        label: 'Permissions',
+                        icon: Icons.badge_rounded,
+                        onPressed: () => widget.onOpenSection('Staff'),
+                      ),
+                    if (widget.onOpenPrivacyConsents != null)
+                      QuickActionButton(
+                        label: 'Privacy & Consent',
+                        icon: Icons.verified_user_outlined,
+                        onPressed: widget.onOpenPrivacyConsents,
+                      ),
+                    if (widget.onOpenPrivacyRequests != null)
+                      QuickActionButton(
+                        label: 'Data & Deletion',
+                        icon: Icons.privacy_tip_outlined,
+                        onPressed: widget.onOpenPrivacyRequests,
+                      ),
                   ],
                 ),
               ],
@@ -14819,6 +18588,7 @@ class _GymAuditLogsWorkspaceSectionState
   final TextEditingController _actorController = TextEditingController();
   final TextEditingController _startDateController = TextEditingController();
   final TextEditingController _endDateController = TextEditingController();
+  final Set<int> _expandedLogIds = <int>{};
   List<Map<String, dynamic>> _logs = const [];
   List<Map<String, dynamic>> _branches = const [];
   bool _loading = true;
@@ -14833,6 +18603,7 @@ class _GymAuditLogsWorkspaceSectionState
   @override
   void initState() {
     super.initState();
+    _branchId = widget.repository.activeBranchId;
     _loadBranches();
     _load(reset: true);
   }
@@ -14855,7 +18626,13 @@ class _GymAuditLogsWorkspaceSectionState
       if (!mounted) {
         return;
       }
-      setState(() => _branches = response.items);
+      setState(() {
+        _branches = response.items;
+        if (_branchId != null &&
+            !_branches.any((b) => (b['id'] as num?)?.toInt() == _branchId)) {
+          _branchId = null;
+        }
+      });
     } catch (_) {
       // Keep audit list usable without branch options.
     }
@@ -14883,7 +18660,7 @@ class _GymAuditLogsWorkspaceSectionState
             'start_date': _startDateController.text.trim(),
           if (_endDateController.text.trim().isNotEmpty)
             'end_date': _endDateController.text.trim(),
-          if (_branchId != null) 'branch_id': _branchId,
+          'branch_id': _branchId,
         },
       );
       if (!mounted) {
@@ -14919,7 +18696,7 @@ class _GymAuditLogsWorkspaceSectionState
             'start_date': _startDateController.text.trim(),
           if (_endDateController.text.trim().isNotEmpty)
             'end_date': _endDateController.text.trim(),
-          if (_branchId != null) 'branch_id': _branchId,
+          'branch_id': _branchId,
         },
       );
       if (!mounted) return;
@@ -14940,124 +18717,206 @@ class _GymAuditLogsWorkspaceSectionState
     }
   }
 
-  String _valuePreview(Object? raw) {
+  String _serializeAuditValue(Object? raw) {
     if (raw == null) {
       return '--';
     }
     if (raw is Map || raw is List) {
-      final text = const JsonEncoder.withIndent('  ').convert(raw);
-      return text.length > 320 ? '${text.substring(0, 320)}...' : text;
+      return const JsonEncoder.withIndent('  ').convert(raw);
     }
-    final text = raw.toString();
-    return text.length > 320 ? '${text.substring(0, 320)}...' : text;
+    return raw.toString();
+  }
+
+  bool _isTruncatable(Object? oldValues, Object? newValues) {
+    return _serializeAuditValue(oldValues).length > 320 ||
+        _serializeAuditValue(newValues).length > 320;
+  }
+
+  String _valuePreview(Object? raw, {required bool expanded}) {
+    final text = _serializeAuditValue(raw);
+    if (expanded || text.length <= 320) {
+      return text;
+    }
+    return '${text.substring(0, 320)}...';
+  }
+
+  Widget _buildValueBox(BuildContext context, String label, String content) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceStrong.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.stroke),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          SelectableText(content, style: Theme.of(context).textTheme.bodySmall),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final safeBranchId = _branches.any(
+      (b) => (b['id'] as num?)?.toInt() == _branchId,
+    )
+        ? _branchId
+        : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Audit Logs',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Inspect scoped operational changes across members, attendance, payments, public listing, permissions, and other gym activity.',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 16),
-              Row(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final narrow = constraints.maxWidth < 520;
+              final actionField = TextFormField(
+                controller: _actionController,
+                decoration: const InputDecoration(labelText: 'Action'),
+              );
+              final actorField = TextFormField(
+                controller: _actorController,
+                decoration: const InputDecoration(labelText: 'Actor'),
+              );
+              final startField = TextFormField(
+                controller: _startDateController,
+                readOnly: true,
+                onTap: () => _pickIsoDateInto(
+                  context,
+                  _startDateController,
+                  onChanged: () => setState(() {}),
+                ),
+                decoration: InputDecoration(
+                  labelText: 'Start date',
+                  suffixIcon: _startDateController.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear_rounded, size: 18),
+                          onPressed: () =>
+                              setState(() => _startDateController.clear()),
+                        )
+                      : const Icon(Icons.calendar_today_rounded, size: 18),
+                ),
+              );
+              final endField = TextFormField(
+                controller: _endDateController,
+                readOnly: true,
+                onTap: () => _pickIsoDateInto(
+                  context,
+                  _endDateController,
+                  onChanged: () => setState(() {}),
+                ),
+                decoration: InputDecoration(
+                  labelText: 'End date',
+                  suffixIcon: _endDateController.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear_rounded, size: 18),
+                          onPressed: () =>
+                              setState(() => _endDateController.clear()),
+                        )
+                      : const Icon(Icons.calendar_today_rounded, size: 18),
+                ),
+              );
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: _actionController,
-                      decoration: const InputDecoration(labelText: 'Action'),
-                    ),
+                  Text(
+                    'Audit Logs',
+                    style: Theme.of(context).textTheme.headlineSmall,
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextFormField(
-                      controller: _actorController,
-                      decoration: const InputDecoration(labelText: 'Actor'),
-                    ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Inspect scoped operational changes across members, attendance, payments, public listing, permissions, and other gym activity.',
+                    style: Theme.of(context).textTheme.bodyMedium,
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: _startDateController,
-                      decoration: const InputDecoration(
-                        labelText: 'Start date (YYYY-MM-DD)',
+                  const SizedBox(height: 16),
+                  if (narrow) ...[
+                    actionField,
+                    const SizedBox(height: 12),
+                    actorField,
+                    const SizedBox(height: 12),
+                    startField,
+                    const SizedBox(height: 12),
+                    endField,
+                  ] else ...[
+                    Row(
+                      children: [
+                        Expanded(child: actionField),
+                        const SizedBox(width: 12),
+                        Expanded(child: actorField),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(child: startField),
+                        const SizedBox(width: 12),
+                        Expanded(child: endField),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: safeBranchId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Branch'),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('All branches'),
                       ),
-                    ),
+                      ..._branches
+                          .where((b) => (b['id'] as num?)?.toInt() != null)
+                          .map(
+                            (branch) => DropdownMenuItem<int?>(
+                              value: (branch['id'] as num).toInt(),
+                              child: Text(
+                                branch['name']?.toString() ?? 'Branch',
+                              ),
+                            ),
+                          ),
+                    ],
+                    onChanged: (value) => setState(() => _branchId = value),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextFormField(
-                      controller: _endDateController,
-                      decoration: const InputDecoration(
-                        labelText: 'End date (YYYY-MM-DD)',
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      GradientButton(
+                        label: 'Apply Filters',
+                        icon: Icons.filter_alt_rounded,
+                        onPressed: () => _load(reset: true),
                       ),
-                    ),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          _actionController.clear();
+                          _actorController.clear();
+                          _startDateController.clear();
+                          _endDateController.clear();
+                          setState(() => _branchId = null);
+                          _load(reset: true);
+                        },
+                        icon: const Icon(Icons.restart_alt_rounded),
+                        label: const Text('Reset'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _loading || _exporting ? null : _exportLogs,
+                        icon: const Icon(Icons.download_rounded),
+                        label: Text(
+                          _exporting ? 'Preparing CSV' : 'Export CSV',
+                        ),
+                      ),
+                    ],
                   ),
                 ],
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int?>(
-                initialValue: _branchId,
-                decoration: const InputDecoration(labelText: 'Branch'),
-                items: [
-                  const DropdownMenuItem<int?>(
-                    value: null,
-                    child: Text('All branches'),
-                  ),
-                  ..._branches.map(
-                    (branch) => DropdownMenuItem<int?>(
-                      value: (branch['id'] as num?)?.toInt(),
-                      child: Text(branch['name']?.toString() ?? 'Branch'),
-                    ),
-                  ),
-                ],
-                onChanged: (value) => setState(() => _branchId = value),
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  GradientButton(
-                    label: 'Apply Filters',
-                    icon: Icons.filter_alt_rounded,
-                    onPressed: () => _load(reset: true),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      _actionController.clear();
-                      _actorController.clear();
-                      _startDateController.clear();
-                      _endDateController.clear();
-                      setState(() => _branchId = null);
-                      _load(reset: true);
-                    },
-                    icon: const Icon(Icons.restart_alt_rounded),
-                    label: const Text('Reset'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _loading || _exporting ? null : _exportLogs,
-                    icon: const Icon(Icons.download_rounded),
-                    label: Text(_exporting ? 'Preparing CSV' : 'Export CSV'),
-                  ),
-                ],
-              ),
-            ],
+              );
+            },
           ),
         ),
         const SizedBox(height: 16),
@@ -15102,10 +18961,16 @@ class _GymAuditLogsWorkspaceSectionState
                           );
                         }
                         final log = _logs[index];
+                        final logKey = (log['id'] as num?)?.toInt() ?? -index;
+                        final expanded = _expandedLogIds.contains(logKey);
                         final actor = _recordMap(log['actor']);
                         final branch = _recordMap(log['branch']);
                         final oldValues = log['old_values'];
                         final newValues = log['new_values'];
+                        final truncatable = _isTruncatable(
+                          oldValues,
+                          newValues,
+                        );
                         return RevealOnBuild(
                           delay: Duration(milliseconds: 40 * (index % 8)),
                           child: PremiumCard(
@@ -15165,81 +19030,68 @@ class _GymAuditLogsWorkspaceSectionState
                                 ),
                                 if (oldValues != null || newValues != null) ...[
                                   const SizedBox(height: 14),
-                                  Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(
-                                        child: Container(
-                                          padding: const EdgeInsets.all(14),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.surfaceStrong
-                                                .withValues(alpha: 0.65),
-                                            borderRadius: BorderRadius.circular(
-                                              18,
-                                            ),
-                                            border: Border.all(
-                                              color: AppColors.stroke,
-                                            ),
-                                          ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                'Old values',
-                                                style: Theme.of(
-                                                  context,
-                                                ).textTheme.titleMedium,
-                                              ),
-                                              const SizedBox(height: 8),
-                                              SelectableText(
-                                                _valuePreview(oldValues),
-                                                style: Theme.of(
-                                                  context,
-                                                ).textTheme.bodySmall,
-                                              ),
-                                            ],
-                                          ),
+                                  LayoutBuilder(
+                                    builder: (context, constraints) {
+                                      final oldBox = _buildValueBox(
+                                        context,
+                                        'Old values',
+                                        _valuePreview(
+                                          oldValues,
+                                          expanded: expanded,
                                         ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Container(
-                                          padding: const EdgeInsets.all(14),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.surfaceStrong
-                                                .withValues(alpha: 0.65),
-                                            borderRadius: BorderRadius.circular(
-                                              18,
-                                            ),
-                                            border: Border.all(
-                                              color: AppColors.stroke,
-                                            ),
-                                          ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                'New values',
-                                                style: Theme.of(
-                                                  context,
-                                                ).textTheme.titleMedium,
-                                              ),
-                                              const SizedBox(height: 8),
-                                              SelectableText(
-                                                _valuePreview(newValues),
-                                                style: Theme.of(
-                                                  context,
-                                                ).textTheme.bodySmall,
-                                              ),
-                                            ],
-                                          ),
+                                      );
+                                      final newBox = _buildValueBox(
+                                        context,
+                                        'New values',
+                                        _valuePreview(
+                                          newValues,
+                                          expanded: expanded,
                                         ),
-                                      ),
-                                    ],
+                                      );
+                                      if (constraints.maxWidth < 640) {
+                                        return Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            oldBox,
+                                            const SizedBox(height: 10),
+                                            newBox,
+                                          ],
+                                        );
+                                      }
+                                      return Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Expanded(child: oldBox),
+                                          const SizedBox(width: 12),
+                                          Expanded(child: newBox),
+                                        ],
+                                      );
+                                    },
                                   ),
+                                  if (truncatable)
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: TextButton.icon(
+                                        onPressed: () => setState(() {
+                                          expanded
+                                              ? _expandedLogIds.remove(logKey)
+                                              : _expandedLogIds.add(logKey);
+                                        }),
+                                        icon: Icon(
+                                          expanded
+                                              ? Icons.unfold_less_rounded
+                                              : Icons.unfold_more_rounded,
+                                          size: 18,
+                                        ),
+                                        label: Text(
+                                          expanded
+                                              ? 'Collapse'
+                                              : 'Show full JSON',
+                                        ),
+                                      ),
+                                    ),
                                 ],
                               ],
                             ),
@@ -15320,6 +19172,7 @@ class _CollectionLoadingSkeleton extends StatelessWidget {
 class _CollectionRecordCard extends StatelessWidget {
   const _CollectionRecordCard({
     required this.appUser,
+    this.activeGymId,
     required this.destinationTitle,
     required this.item,
     required this.title,
@@ -15334,6 +19187,7 @@ class _CollectionRecordCard extends StatelessWidget {
     required this.onAssignMembers,
     required this.onViewTrainerPerformance,
     required this.onDeactivateTrainer,
+    this.onDeleteTrainer,
     required this.onPlatformApprove,
     required this.onPlatformReject,
     required this.onPlatformVerify,
@@ -15350,20 +19204,21 @@ class _CollectionRecordCard extends StatelessWidget {
     required this.onPlatformFacilityDelete,
     required this.onPlatformFacilityEdit,
     required this.onStaffViewDetails,
-    required this.onStaffToggle,
-    required this.onStaffDelete,
-    required this.onStaffEdit,
+    this.onStaffToggle,
+    this.onStaffDelete,
+    this.onStaffEdit,
     required this.onBranchViewDetails,
-    required this.onBranchToggle,
-    required this.onBranchDelete,
-    required this.onBranchEdit,
+    this.onBranchToggle,
+    this.onBranchDelete,
+    this.onBranchEdit,
     required this.onMembershipPlanViewDetails,
-    required this.onMembershipPlanToggle,
+    this.onMembershipPlanToggle,
     required this.onMembershipViewDetails,
     this.onTap,
   });
 
   final AppUser appUser;
+  final int? activeGymId;
   final String destinationTitle;
   final Map<String, dynamic> item;
   final String title;
@@ -15378,6 +19233,7 @@ class _CollectionRecordCard extends StatelessWidget {
   final VoidCallback onAssignMembers;
   final VoidCallback onViewTrainerPerformance;
   final VoidCallback onDeactivateTrainer;
+  final VoidCallback? onDeleteTrainer;
   final VoidCallback onPlatformApprove;
   final VoidCallback onPlatformReject;
   final VoidCallback onPlatformVerify;
@@ -15394,15 +19250,15 @@ class _CollectionRecordCard extends StatelessWidget {
   final VoidCallback onPlatformFacilityDelete;
   final VoidCallback onPlatformFacilityEdit;
   final VoidCallback onStaffViewDetails;
-  final VoidCallback onStaffToggle;
-  final VoidCallback onStaffDelete;
-  final VoidCallback onStaffEdit;
+  final VoidCallback? onStaffToggle;
+  final VoidCallback? onStaffDelete;
+  final VoidCallback? onStaffEdit;
   final VoidCallback onBranchViewDetails;
-  final VoidCallback onBranchToggle;
-  final VoidCallback onBranchDelete;
-  final VoidCallback onBranchEdit;
+  final VoidCallback? onBranchToggle;
+  final VoidCallback? onBranchDelete;
+  final VoidCallback? onBranchEdit;
   final VoidCallback onMembershipPlanViewDetails;
-  final VoidCallback onMembershipPlanToggle;
+  final VoidCallback? onMembershipPlanToggle;
   final VoidCallback onMembershipViewDetails;
   final VoidCallback? onTap;
 
@@ -15411,8 +19267,8 @@ class _CollectionRecordCard extends StatelessWidget {
     final memberProfile = Map<String, dynamic>.from(
       item['member_profile'] as Map? ?? const {},
     );
-    final trainerProfile = Map<String, dynamic>.from(
-      item['trainer_profile'] as Map? ?? const {},
+    final trainerProfile = _recordMap(
+      item['trainer_profile'] ?? item['managed_trainer_profile'],
     );
     final roles = (item['roles'] as List<dynamic>? ?? const [])
         .map((role) => role.toString())
@@ -15449,6 +19305,10 @@ class _CollectionRecordCard extends StatelessWidget {
       );
     }
 
+    if (destinationTitle == 'Scheduled Reminders') {
+      return _ScheduledReminderSmartCard(item: item, title: title);
+    }
+
     if (destinationTitle == 'Payments' ||
         destinationTitle == 'Dues' ||
         destinationTitle == 'Memberships') {
@@ -15481,6 +19341,7 @@ class _CollectionRecordCard extends StatelessWidget {
         onAssignMembers: onAssignMembers,
         onViewPerformance: onViewTrainerPerformance,
         onDeactivateTrainer: onDeactivateTrainer,
+        onDeleteTrainer: onDeleteTrainer,
       );
     }
 
@@ -15544,6 +19405,7 @@ class _CollectionRecordCard extends StatelessWidget {
     if (destinationTitle == 'Staff') {
       return _GymStaffSmartCard(
         item: item,
+        activeGymId: activeGymId,
         title: title,
         subtitle: subtitle,
         onViewDetails: onStaffViewDetails,
@@ -15705,6 +19567,85 @@ class _CollectionRecordCard extends StatelessWidget {
       default:
         return const <Widget>[];
     }
+  }
+}
+
+class _ScheduledReminderSmartCard extends StatelessWidget {
+  const _ScheduledReminderSmartCard({
+    required this.item,
+    required this.title,
+  });
+
+  final Map<String, dynamic> item;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final user = _recordMap(item['user']);
+    final branch = _recordMap(item['branch']);
+    final status = item['status']?.toString() ?? 'pending';
+    final isSent = status.toLowerCase() == 'sent';
+    final typeLabel = _dashboardTitleCase(item['type']?.toString() ?? 'reminder');
+    final body =
+        item['body']?.toString() ?? item['message']?.toString() ?? '';
+    final recipientName = user['name']?.toString() ?? 'Member';
+    final recipientEmail = user['email']?.toString();
+
+    return PremiumCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item['title']?.toString() ?? title,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      recipientEmail != null && recipientEmail.isNotEmpty
+                          ? '$recipientName • $recipientEmail'
+                          : recipientName,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ],
+                ),
+              ),
+              StatusBadge(
+                label: isSent ? 'Sent' : 'Pending',
+                color: isSent ? AppColors.success : AppColors.warning,
+              ),
+            ],
+          ),
+          if (body.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(body, style: Theme.of(context).textTheme.bodyMedium),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _InlineBadge(label: typeLabel),
+              if (branch['name']?.toString().isNotEmpty == true)
+                _InlineBadge(label: branch['name'].toString()),
+              _InlineBadge(
+                label: 'Scheduled ${_formatDateTime(item['scheduled_for'])}',
+              ),
+              if (item['sent_at'] != null)
+                _InlineBadge(
+                  label: 'Sent ${_formatDateTime(item['sent_at'])}',
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -15927,6 +19868,8 @@ class _CustomFeeSmartCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final member = _recordMap(item['member']);
     final plan = _recordMap(item['membership_plan']);
+    final branchName =
+        _recordMap(item['branch'])['name']?.toString() ?? 'Gym-wide';
     final originalPrice = _toDouble(item['default_plan_price']);
     final finalPayable = _toDouble(item['final_payable_amount']);
     final paid = _toDouble(item['amount_paid']);
@@ -15959,7 +19902,7 @@ class _CustomFeeSmartCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${plan['name'] ?? 'Membership plan'} • Branch ${item['branch_id'] ?? '--'}',
+                      '${plan['name'] ?? 'Membership plan'} • $branchName',
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ],
@@ -16039,18 +19982,19 @@ class _MembershipPlanSmartCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onViewDetails,
-    required this.onToggleStatus,
+    this.onToggleStatus,
   });
 
   final Map<String, dynamic> item;
   final String title;
   final String subtitle;
   final VoidCallback onViewDetails;
-  final VoidCallback onToggleStatus;
+  final VoidCallback? onToggleStatus;
 
   @override
   Widget build(BuildContext context) {
     final branch = _recordMap(item['branch']);
+    final branchLabel = branch['name']?.toString() ?? 'Gym-wide plan';
     final isActive = item['status']?.toString() == 'active';
     return PremiumCard(
       onTap: onViewDetails,
@@ -16066,7 +20010,7 @@ class _MembershipPlanSmartCard extends StatelessWidget {
                     Text(title, style: Theme.of(context).textTheme.titleLarge),
                     const SizedBox(height: 4),
                     Text(
-                      branch['name']?.toString() ?? subtitle,
+                      branchLabel,
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ],
@@ -16116,11 +20060,12 @@ class _MembershipPlanSmartCard extends StatelessWidget {
                 icon: Icons.visibility_rounded,
                 onPressed: onViewDetails,
               ),
-              QuickActionButton(
-                label: isActive ? 'Deactivate' : 'Activate',
-                icon: Icons.power_settings_new_rounded,
-                onPressed: onToggleStatus,
-              ),
+              if (onToggleStatus != null)
+                QuickActionButton(
+                  label: isActive ? 'Deactivate' : 'Activate',
+                  icon: Icons.power_settings_new_rounded,
+                  onPressed: onToggleStatus,
+                ),
             ],
           ),
         ],
@@ -16146,8 +20091,14 @@ class _GymMembershipSmartCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final plan = _recordMap(item['membership_plan']);
     final member = _recordMap(item['member']);
+    final branch = _recordMap(item['branch']);
     final status = item['status']?.toString() ?? 'active';
     final paymentStatus = item['payment_status']?.toString() ?? '--';
+    final resolvedTitle = member['name']?.toString().isNotEmpty == true
+        ? member['name'].toString()
+        : title;
+    final resolvedSubtitle =
+        '${plan['name'] ?? 'Membership plan'} • ${branch['name'] ?? 'Gym-wide'}';
     return PremiumCard(
       onTap: onViewDetails,
       child: Column(
@@ -16159,10 +20110,13 @@ class _GymMembershipSmartCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: Theme.of(context).textTheme.titleLarge),
+                    Text(
+                      resolvedTitle,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
                     const SizedBox(height: 4),
                     Text(
-                      '${member['name'] ?? 'Member'} • ${plan['name'] ?? 'Plan'}',
+                      resolvedSubtitle,
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ],
@@ -16182,7 +20136,7 @@ class _GymMembershipSmartCard extends StatelessWidget {
               _InlineBadge(
                 label: 'Payment ${paymentStatus.replaceAll('_', ' ')}',
               ),
-              _InlineBadge(label: 'Expiry ${item['expiry_date'] ?? '--'}'),
+              _InlineBadge(label: 'Expiry ${_formatDate(item['expiry_date'])}'),
             ],
           ),
           const SizedBox(height: 16),
@@ -16245,6 +20199,7 @@ class _AdminTrainerSmartCard extends StatelessWidget {
     required this.onAssignMembers,
     required this.onViewPerformance,
     required this.onDeactivateTrainer,
+    this.onDeleteTrainer,
   });
 
   final AppUser appUser;
@@ -16254,6 +20209,7 @@ class _AdminTrainerSmartCard extends StatelessWidget {
   final VoidCallback onAssignMembers;
   final VoidCallback onViewPerformance;
   final VoidCallback onDeactivateTrainer;
+  final VoidCallback? onDeleteTrainer;
 
   bool _canAny(List<String> permissions) {
     return _hasAnyAdminPermission(appUser, permissions);
@@ -16261,8 +20217,10 @@ class _AdminTrainerSmartCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final profile = _recordMap(item['managed_trainer_profile']);
-    final branch = _recordMap(profile['assigned_branch']);
+    final profile = _recordMap(
+      item['trainer_profile'] ?? item['managed_trainer_profile'],
+    );
+    final branch = _recordMap(profile['assigned_branch'] ?? profile['branch']);
     final isActive = item['is_active'] == true || profile['is_active'] == true;
     final certifications =
         (profile['certifications'] as List<dynamic>? ?? const [])
@@ -16272,9 +20230,13 @@ class _AdminTrainerSmartCard extends StatelessWidget {
             .toList();
     final memberCountLabel =
         profile['client_count_placeholder']?['label']?.toString() ??
-        '${profile['client_count'] ?? 0} active Members';
+        '${profile['client_count'] ?? item['assigned_members_count'] ?? 0} active Members';
+    final photoUrl = profile['profile_photo_url']?.toString().isNotEmpty == true
+        ? profile['profile_photo_url'].toString()
+        : (item['avatar']?.toString() ?? '');
 
     return PremiumCard(
+      onTap: onViewPerformance,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -16283,10 +20245,10 @@ class _AdminTrainerSmartCard extends StatelessWidget {
             children: [
               CircleAvatar(
                 radius: 28,
-                backgroundImage: item['avatar']?.toString().isNotEmpty == true
-                    ? NetworkImage(item['avatar'].toString())
+                backgroundImage: photoUrl.isNotEmpty
+                    ? NetworkImage(photoUrl)
                     : null,
-                child: item['avatar']?.toString().isNotEmpty == true
+                child: photoUrl.isNotEmpty
                     ? null
                     : const Icon(Icons.fitness_center_rounded),
               ),
@@ -16299,7 +20261,7 @@ class _AdminTrainerSmartCard extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       profile['primary_specialization']?.toString() ??
-                          profile['specializations']?.toString() ??
+                          profile['specialization']?.toString() ??
                           subtitle,
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
@@ -16323,10 +20285,8 @@ class _AdminTrainerSmartCard extends StatelessWidget {
                 ),
               ),
               StatusBadge(
-                label: profile['is_active'] == false ? 'Inactive' : 'Active',
-                color: profile['is_active'] == false
-                    ? AppColors.warning
-                    : AppColors.success,
+                label: isActive ? 'Active' : 'Inactive',
+                color: isActive ? AppColors.success : AppColors.warning,
               ),
             ],
           ),
@@ -16343,7 +20303,7 @@ class _AdminTrainerSmartCard extends StatelessWidget {
             spacing: 10,
             runSpacing: 10,
             children: [
-              if (_canAny(['member.manage', 'manage_members']))
+              if (_canAny(['trainer.manage', 'manage_trainers']))
                 QuickActionButton(
                   label: 'Assign Members',
                   icon: Icons.group_add_rounded,
@@ -16356,11 +20316,18 @@ class _AdminTrainerSmartCard extends StatelessWidget {
               ),
               if (_canAny(['trainer.manage', 'manage_trainers']))
                 QuickActionButton(
-                  label: isActive ? 'Deactivate' : 'Activate',
+                  label: isActive ? 'Release' : 'Activate',
                   icon: isActive
                       ? Icons.person_off_rounded
                       : Icons.person_add_alt_1_rounded,
                   onPressed: onDeactivateTrainer,
+                ),
+              if (_canAny(['trainer.manage', 'manage_trainers']) &&
+                  onDeleteTrainer != null)
+                QuickActionButton(
+                  label: 'Delete',
+                  icon: Icons.delete_outline_rounded,
+                  onPressed: onDeleteTrainer,
                 ),
             ],
           ),
@@ -16376,23 +20343,54 @@ class _GymTrainerDetailSheet extends StatelessWidget {
     this.onEdit,
     this.onAssignMembers,
     this.onActivateOrDeactivate,
+    this.onDelete,
   });
 
   final Map<String, dynamic> trainer;
   final VoidCallback? onEdit;
   final VoidCallback? onAssignMembers;
   final VoidCallback? onActivateOrDeactivate;
+  final VoidCallback? onDelete;
+
+  Widget _responsiveMetrics(BuildContext context, List<Widget> metrics) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 480) {
+          return Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: metrics
+                .map(
+                  (child) => SizedBox(
+                    width: (constraints.maxWidth - 10) / 2,
+                    child: child,
+                  ),
+                )
+                .toList(),
+          );
+        }
+        return Row(
+          children: [
+            for (var i = 0; i < metrics.length; i++) ...[
+              if (i > 0) const SizedBox(width: 10),
+              Expanded(child: metrics[i]),
+            ],
+          ],
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final profile = _recordMap(trainer['managed_trainer_profile']);
-    final gym = _recordMap(profile['gym']);
-    final directBranch = _recordMap(profile['branch']);
-    final assignedBranch = _recordMap(profile['assigned_branch']);
-    final branch = directBranch.isNotEmpty ? directBranch : assignedBranch;
+    final profile = _recordMap(
+      trainer['trainer_profile'] ?? trainer['managed_trainer_profile'],
+    );
+    final gym = _recordMap(profile['assigned_gym'] ?? profile['gym']);
+    final branch = _recordMap(profile['assigned_branch'] ?? profile['branch']);
     final assignedMembers =
-        (trainer['assignedMembers'] as List<dynamic>? ??
-                trainer['assigned_members'] as List<dynamic>? ??
+        (trainer['assigned_members'] as List<dynamic>? ??
+                trainer['assignedMembers'] as List<dynamic>? ??
                 const [])
             .map((entry) => _recordMap(entry))
             .toList();
@@ -16415,6 +20413,7 @@ class _GymTrainerDetailSheet extends StatelessWidget {
     final assignedMemberCount =
         (trainer['assigned_members_count'] as num?)?.toInt() ??
         (profile['assigned_members_count'] as num?)?.toInt() ??
+        (profile['client_count'] as num?)?.toInt() ??
         assignedMembers.length;
     final isActive =
         trainer['is_active'] == true || profile['is_active'] == true;
@@ -16483,33 +20482,23 @@ class _GymTrainerDetailSheet extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: _MiniMetric(
-                    label: 'Branch',
-                    value: branch['name']?.toString() ?? '--',
-                    icon: Icons.location_city_rounded,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _MiniMetric(
-                    label: 'Gym',
-                    value: gym['name']?.toString() ?? '--',
-                    icon: Icons.store_mall_directory_rounded,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _MiniMetric(
-                    label: 'Experience',
-                    value: '${profile['experience_years'] ?? 0} yrs',
-                    icon: Icons.workspace_premium_rounded,
-                  ),
-                ),
-              ],
-            ),
+            _responsiveMetrics(context, [
+              _MiniMetric(
+                label: 'Branch',
+                value: branch['name']?.toString() ?? '--',
+                icon: Icons.location_city_rounded,
+              ),
+              _MiniMetric(
+                label: 'Gym',
+                value: gym['name']?.toString() ?? '--',
+                icon: Icons.store_mall_directory_rounded,
+              ),
+              _MiniMetric(
+                label: 'Experience',
+                value: '${profile['experience_years'] ?? 0} yrs',
+                icon: Icons.workspace_premium_rounded,
+              ),
+            ]),
             const SizedBox(height: 16),
             PremiumCard(
               child: Column(
@@ -16682,20 +20671,74 @@ class _GymTrainerDetailSheet extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Coach Notes',
-                    style: Theme.of(context).textTheme.titleLarge,
+            Builder(
+              builder: (context) {
+                final perf = _recordMap(trainer['performance_snapshot']);
+                final timeline =
+                    (trainer['activity_timeline'] as List<dynamic>? ?? const [])
+                        .whereType<Map>()
+                        .map((entry) => Map<String, dynamic>.from(entry))
+                        .toList();
+                return PremiumCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Performance Snapshot',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 12),
+                      if (perf.isNotEmpty) ...[
+                        _responsiveMetrics(context, [
+                          _MiniMetric(
+                            label: 'Monthly Member Check-ins',
+                            value:
+                                '${perf['monthly_attendance_count'] ?? perf['monthly_member_checkins'] ?? 0}',
+                            icon: Icons.how_to_reg_rounded,
+                          ),
+                          _MiniMetric(
+                            label: 'Active Attending Clients',
+                            value:
+                                '${perf['members_with_attendance'] ?? perf['active_attending_clients'] ?? 0}',
+                            icon: Icons.groups_rounded,
+                          ),
+                          _MiniMetric(
+                            label: 'Recent Coaching Actions',
+                            value:
+                                '${perf['recent_activity_count'] ?? perf['recent_coaching_actions'] ?? 0}',
+                            icon: Icons.bolt_rounded,
+                          ),
+                        ]),
+                      ] else
+                        const Text(
+                          'Monthly member attendance and coaching metrics will populate once member sessions are logged.',
+                        ),
+                      if (timeline.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        Text(
+                          'Recent Coaching Activity',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 8),
+                        ...timeline.take(5).map(
+                          (event) => Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: _InfoRow(
+                              label:
+                                  event['title']?.toString() ??
+                                  event['action']?.toString() ??
+                                  'Activity',
+                              value:
+                                  event['date']?.toString() ??
+                                  prettyDateTime(event['occurred_at']),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Feedback and deeper trainer analytics will appear here as the coaching workflow grows.',
-                  ),
-                ],
-              ),
+                );
+              },
             ),
             const SizedBox(height: 16),
             Wrap(
@@ -16716,9 +20759,15 @@ class _GymTrainerDetailSheet extends StatelessWidget {
                   ),
                 if (onActivateOrDeactivate != null)
                   QuickActionButton(
-                    label: isActive ? 'Deactivate' : 'Activate',
+                    label: isActive ? 'Release' : 'Activate',
                     icon: Icons.power_settings_new_rounded,
                     onPressed: onActivateOrDeactivate,
+                  ),
+                if (onDelete != null)
+                  QuickActionButton(
+                    label: 'Delete',
+                    icon: Icons.delete_outline_rounded,
+                    onPressed: onDelete,
                   ),
               ],
             ),
@@ -18257,8 +22306,13 @@ class _PlatformFacilityDetailSheet extends StatelessWidget {
 }
 
 class _GymProfileWorkspace extends StatefulWidget {
-  const _GymProfileWorkspace({required this.repository, required this.onEdit});
+  const _GymProfileWorkspace({
+    required this.appUser,
+    required this.repository,
+    required this.onEdit,
+  });
 
+  final AppUser appUser;
   final AdminRepository repository;
   final ValueChanged<Map<String, dynamic>> onEdit;
 
@@ -18295,193 +22349,279 @@ class _GymProfileWorkspaceState extends State<_GymProfileWorkspace> {
 
   @override
   Widget build(BuildContext context) {
+    final fullWidthCards = MediaQuery.sizeOf(context).width < 600;
     return AsyncStateView(
       isLoading: _loading,
       error: _error,
       onRetry: _load,
       loadingChild: const LoadingState(label: 'Loading gym profile...'),
-      child: ListView(
-        children: [
-          PremiumCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (_profile['cover_image_url']?.toString().isNotEmpty == true)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(24),
-                    child: AspectRatio(
-                      aspectRatio: 16 / 7,
-                      child: Image.network(
-                        _profile['cover_image_url'].toString(),
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Container(
-                          color: AppColors.surfaceSoft,
-                          child: const Icon(Icons.image_outlined, size: 40),
+      child: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            PremiumCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_profile['cover_image_url']?.toString().isNotEmpty ==
+                      true)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(24),
+                      child: AspectRatio(
+                        aspectRatio: 16 / 7,
+                        child: Image.network(
+                          _profile['cover_image_url'].toString(),
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => Container(
+                            color: AppColors.surfaceSoft,
+                            child: const Icon(Icons.image_outlined, size: 40),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                if (_profile['cover_image_url']?.toString().isNotEmpty == true)
-                  const SizedBox(height: 16),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    CircleAvatar(
-                      radius: 32,
-                      backgroundImage:
-                          _profile['logo_url']?.toString().isNotEmpty == true
-                          ? NetworkImage(_profile['logo_url'].toString())
-                          : null,
-                      child: _profile['logo_url']?.toString().isNotEmpty == true
-                          ? null
-                          : const Icon(Icons.storefront_rounded),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
+                  if (_profile['cover_image_url']?.toString().isNotEmpty ==
+                      true)
+                    const SizedBox(height: 16),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final headerIdentity = Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            _profile['name']?.toString() ?? 'Gym profile',
-                            style: Theme.of(context).textTheme.headlineSmall,
+                          CircleAvatar(
+                            radius: 32,
+                            backgroundImage:
+                                _profile['logo_url']?.toString().isNotEmpty ==
+                                    true
+                                ? NetworkImage(_profile['logo_url'].toString())
+                                : null,
+                            child:
+                                _profile['logo_url']?.toString().isNotEmpty ==
+                                    true
+                                ? null
+                                : const Icon(Icons.storefront_rounded),
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            [
-                                  _profile['city']?.toString(),
-                                  _profile['state']?.toString(),
-                                  _profile['pincode']?.toString(),
-                                ]
-                                .where(
-                                  (item) => item != null && item.isNotEmpty,
-                                )
-                                .join(' • '),
-                            style: Theme.of(context).textTheme.bodyMedium,
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _profile['name']?.toString() ?? 'Gym profile',
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.headlineSmall,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  [
+                                        _profile['city']?.toString(),
+                                        _profile['state']?.toString(),
+                                        _profile['pincode']?.toString(),
+                                      ]
+                                      .where(
+                                        (item) =>
+                                            item != null && item.isNotEmpty,
+                                      )
+                                      .join(' • '),
+                                  style: Theme.of(context).textTheme.bodyMedium,
+                                ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    _InlineBadge(
+                                      label:
+                                          _profile['timezone']?.toString() ??
+                                          'Timezone pending',
+                                    ),
+                                    if (_profile['opening_time']
+                                                ?.toString()
+                                                .isNotEmpty ==
+                                            true ||
+                                        _profile['closing_time']
+                                                ?.toString()
+                                                .isNotEmpty ==
+                                            true)
+                                      _InlineBadge(
+                                        label:
+                                            '${_profile['opening_time'] ?? '--'} - ${_profile['closing_time'] ?? '--'}',
+                                      ),
+                                    if (_profile['women_only'] == true)
+                                      const _InlineBadge(label: 'Women-only')
+                                    else if (_profile['women_friendly'] == true)
+                                      const _InlineBadge(
+                                        label: 'Women-friendly',
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
-                          const SizedBox(height: 10),
+                        ],
+                      );
+                      if (constraints.maxWidth < 420) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            headerIdentity,
+                            const SizedBox(height: 12),
+                            AppPrimaryButton(
+                              label: 'Edit',
+                              icon: Icons.edit_rounded,
+                              onPressed: () => widget.onEdit(_profile),
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: headerIdentity),
+                          const SizedBox(width: 12),
+                          SizedBox(
+                            width: 112,
+                            child: AppPrimaryButton(
+                              label: 'Edit',
+                              icon: Icons.edit_rounded,
+                              onPressed: () => widget.onEdit(_profile),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    _profile['description']?.toString().isNotEmpty == true
+                        ? _profile['description'].toString()
+                        : 'Add a description to strengthen the public and internal gym profile.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            GymMediaManager(
+              repository: widget.repository,
+              profile: _profile,
+              canEdit: widget.appUser.activeRole == 'gym_owner',
+              onUpdated: (updated) => setState(() => _profile = updated),
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 16,
+              runSpacing: 16,
+              children: [
+                SizedBox(
+                  width: fullWidthCards ? double.infinity : 360,
+                  child: PremiumCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Location & Contact',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 12),
+                        _InfoRow(
+                          label: 'Address',
+                          value:
+                              _profile['address_line']?.toString() ??
+                              _profile['address']?.toString() ??
+                              '--',
+                        ),
+                        _InfoRow(
+                          label: 'City',
+                          value: _profile['city']?.toString() ?? '--',
+                        ),
+                        _InfoRow(
+                          label: 'State',
+                          value: _profile['state']?.toString() ?? '--',
+                        ),
+                        _InfoRow(
+                          label: 'Country',
+                          value: _profile['country']?.toString() ?? '--',
+                        ),
+                        _InfoRow(
+                          label: 'Contact number',
+                          value:
+                              _profile['contact_number']
+                                      ?.toString()
+                                      .isNotEmpty ==
+                                  true
+                              ? _profile['contact_number'].toString()
+                              : '--',
+                        ),
+                        _InfoRow(
+                          label: 'Instagram',
+                          value:
+                              _profile['instagram_profile']
+                                      ?.toString()
+                                      .isNotEmpty ==
+                                  true
+                              ? _profile['instagram_profile'].toString()
+                              : '--',
+                        ),
+                        _InfoRow(
+                          label: 'Audience',
+                          value: _profile['women_only'] == true
+                              ? 'Women-only'
+                              : (_profile['women_friendly'] == true
+                                    ? 'Women-friendly'
+                                    : 'Open to all'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: fullWidthCards ? double.infinity : 360,
+                  child: PremiumCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Facilities',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 12),
+                        if ((_profile['facilities'] as List<dynamic>? ??
+                                const [])
+                            .isEmpty)
+                          const EmptyState(
+                            title: 'No facilities mapped',
+                            message:
+                                'Select facilities so the gym and its branches show stronger capability cues.',
+                            icon: Icons.spa_outlined,
+                          )
+                        else
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,
-                            children: [
-                              _InlineBadge(
-                                label:
-                                    _profile['timezone']?.toString() ??
-                                    'Timezone pending',
-                              ),
-                              if (_profile['opening_time']
-                                          ?.toString()
-                                          .isNotEmpty ==
-                                      true ||
-                                  _profile['closing_time']
-                                          ?.toString()
-                                          .isNotEmpty ==
-                                      true)
-                                _InlineBadge(
-                                  label:
-                                      '${_profile['opening_time'] ?? '--'} - ${_profile['closing_time'] ?? '--'}',
-                                ),
-                            ],
+                            children:
+                                (_profile['facilities'] as List<dynamic>? ??
+                                        const [])
+                                    .map(
+                                      (entry) => _InlineBadge(
+                                        label:
+                                            _recordMap(
+                                              entry,
+                                            )['name']?.toString() ??
+                                            'Facility',
+                                      ),
+                                    )
+                                    .toList(),
                           ),
-                        ],
-                      ),
+                      ],
                     ),
-                    AppPrimaryButton(
-                      label: 'Edit',
-                      icon: Icons.edit_rounded,
-                      onPressed: () => widget.onEdit(_profile),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  _profile['description']?.toString().isNotEmpty == true
-                      ? _profile['description'].toString()
-                      : 'Add a description to strengthen the public and internal gym profile.',
-                  style: Theme.of(context).textTheme.bodyMedium,
+                  ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            children: [
-              SizedBox(
-                width: 360,
-                child: PremiumCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Location',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 12),
-                      _InfoRow(
-                        label: 'Address',
-                        value: _profile['address']?.toString() ?? '--',
-                      ),
-                      _InfoRow(
-                        label: 'City',
-                        value: _profile['city']?.toString() ?? '--',
-                      ),
-                      _InfoRow(
-                        label: 'State',
-                        value: _profile['state']?.toString() ?? '--',
-                      ),
-                      _InfoRow(
-                        label: 'Country',
-                        value: _profile['country']?.toString() ?? '--',
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: 360,
-                child: PremiumCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Facilities',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 12),
-                      if ((_profile['facilities'] as List<dynamic>? ?? const [])
-                          .isEmpty)
-                        const EmptyState(
-                          title: 'No facilities mapped',
-                          message:
-                              'Select facilities so the gym and its branches show stronger capability cues.',
-                          icon: Icons.spa_outlined,
-                        )
-                      else
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children:
-                              (_profile['facilities'] as List<dynamic>? ??
-                                      const [])
-                                  .map(
-                                    (entry) => _InlineBadge(
-                                      label:
-                                          _recordMap(
-                                            entry,
-                                          )['name']?.toString() ??
-                                          'Facility',
-                                    ),
-                                  )
-                                  .toList(),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -18580,6 +22720,11 @@ class _GymPublicListingWorkspaceState
 
   @override
   Widget build(BuildContext context) {
+    final approvalStatus =
+        (_settings['public_listing_approval_status'] ??
+                _settings['approval_status'] ??
+                'pending')
+            .toString();
     return AsyncStateView(
       isLoading: _loading,
       error: _error,
@@ -18587,13 +22732,44 @@ class _GymPublicListingWorkspaceState
       loadingChild: const LoadingState(
         label: 'Loading public listing settings...',
       ),
-      child: ListView(
-        children: [
-          PremiumCard(
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
+      child: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            if (approvalStatus != 'approved') ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.warning.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: AppColors.warning.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.info_outline_rounded,
+                      color: AppColors.warning,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Public listing approval status is "$approvalStatus". Settings saved here will take effect on public discovery once platform approval is granted.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            PremiumCard(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final headerInfo = Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
@@ -18605,51 +22781,90 @@ class _GymPublicListingWorkspaceState
                         'Control public discovery, pricing visibility, trial CTA exposure, and contact availability from one clean surface.',
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          StatusBadge(
+                            label: 'Approval: $approvalStatus',
+                            color: approvalStatus == 'approved'
+                                ? AppColors.success
+                                : AppColors.warning,
+                          ),
+                          if (_settings['slug']?.toString().isNotEmpty == true)
+                            _InlineBadge(label: 'Slug: ${_settings['slug']}'),
+                        ],
+                      ),
                     ],
-                  ),
-                ),
-                AppPrimaryButton(
-                  label: 'Edit',
-                  icon: Icons.tune_rounded,
-                  onPressed: () => widget.onEdit(_settings),
-                ),
-              ],
+                  );
+                  if (constraints.maxWidth < 420) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        headerInfo,
+                        const SizedBox(height: 12),
+                        AppPrimaryButton(
+                          label: 'Edit',
+                          icon: Icons.tune_rounded,
+                          onPressed: () => widget.onEdit(_settings),
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: headerInfo),
+                      const SizedBox(width: 12),
+                      SizedBox(
+                        width: 112,
+                        child: AppPrimaryButton(
+                          label: 'Edit',
+                          icon: Icons.tune_rounded,
+                          onPressed: () => widget.onEdit(_settings),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
-          ),
-          const SizedBox(height: 16),
-          _settingCard(
-            context,
-            'Public listing enabled',
-            'Whether this gym is allowed to appear in the public discovery layer.',
-            _settings['public_listing_enabled'] == true,
-            Icons.public_rounded,
-          ),
-          const SizedBox(height: 12),
-          _settingCard(
-            context,
-            'Show pricing',
-            'Whether membership pricing can be displayed on discovery and detail pages.',
-            _settings['show_pricing'] == true ||
-                _settings['pricing_visible'] == true,
-            Icons.sell_rounded,
-          ),
-          const SizedBox(height: 12),
-          _settingCard(
-            context,
-            'Trial available',
-            'Whether visitors can request trials from public pages.',
-            _settings['trial_available'] == true,
-            Icons.flag_rounded,
-          ),
-          const SizedBox(height: 12),
-          _settingCard(
-            context,
-            'Contact visible',
-            'Whether public contact visibility is exposed alongside listing CTAs.',
-            _settings['contact_visible'] == true,
-            Icons.call_rounded,
-          ),
-        ],
+            const SizedBox(height: 16),
+            _settingCard(
+              context,
+              'Public listing enabled',
+              'Whether this gym is allowed to appear in the public discovery layer.',
+              _settings['public_listing_enabled'] == true,
+              Icons.public_rounded,
+            ),
+            const SizedBox(height: 12),
+            _settingCard(
+              context,
+              'Show pricing',
+              'Whether membership pricing can be displayed on discovery and detail pages.',
+              _settings['show_pricing'] == true ||
+                  _settings['pricing_visible'] == true,
+              Icons.sell_rounded,
+            ),
+            const SizedBox(height: 12),
+            _settingCard(
+              context,
+              'Trial available',
+              'Whether visitors can request trials from public pages.',
+              _settings['trial_available'] == true,
+              Icons.flag_rounded,
+            ),
+            const SizedBox(height: 12),
+            _settingCard(
+              context,
+              'Contact visible',
+              'Whether public contact visibility is exposed alongside listing CTAs.',
+              _settings['contact_visible'] == true,
+              Icons.call_rounded,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -18661,18 +22876,18 @@ class _GymBranchSmartCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onViewDetails,
-    required this.onToggleStatus,
-    required this.onDelete,
-    required this.onEdit,
+    this.onToggleStatus,
+    this.onDelete,
+    this.onEdit,
   });
 
   final Map<String, dynamic> item;
   final String title;
   final String subtitle;
   final VoidCallback onViewDetails;
-  final VoidCallback onToggleStatus;
-  final VoidCallback onDelete;
-  final VoidCallback onEdit;
+  final VoidCallback? onToggleStatus;
+  final VoidCallback? onDelete;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -18760,21 +22975,24 @@ class _GymBranchSmartCard extends StatelessWidget {
                 icon: Icons.visibility_rounded,
                 onPressed: onViewDetails,
               ),
-              QuickActionButton(
-                label: 'Edit',
-                icon: Icons.edit_rounded,
-                onPressed: onEdit,
-              ),
-              QuickActionButton(
-                label: item['is_active'] == false ? 'Activate' : 'Deactivate',
-                icon: Icons.power_settings_new_rounded,
-                onPressed: onToggleStatus,
-              ),
-              QuickActionButton(
-                label: 'Delete',
-                icon: Icons.delete_outline_rounded,
-                onPressed: onDelete,
-              ),
+              if (onEdit != null)
+                QuickActionButton(
+                  label: 'Edit',
+                  icon: Icons.edit_rounded,
+                  onPressed: onEdit,
+                ),
+              if (onToggleStatus != null)
+                QuickActionButton(
+                  label: item['is_active'] == false ? 'Activate' : 'Deactivate',
+                  icon: Icons.power_settings_new_rounded,
+                  onPressed: onToggleStatus,
+                ),
+              if (onDelete != null)
+                QuickActionButton(
+                  label: 'Delete',
+                  icon: Icons.delete_outline_rounded,
+                  onPressed: onDelete,
+                ),
             ],
           ),
         ],
@@ -18783,22 +23001,35 @@ class _GymBranchSmartCard extends StatelessWidget {
   }
 }
 
-class _GymBranchDetailSheet extends StatelessWidget {
+class _GymBranchDetailSheet extends StatefulWidget {
   const _GymBranchDetailSheet({
     required this.branch,
+    this.repository,
+    this.canEdit = false,
+    this.onBranchUpdated,
     this.onEdit,
     this.onToggleStatus,
     this.onDelete,
   });
 
   final Map<String, dynamic> branch;
+  final AdminRepository? repository;
+  final bool canEdit;
+  final ValueChanged<Map<String, dynamic>>? onBranchUpdated;
   final VoidCallback? onEdit;
   final VoidCallback? onToggleStatus;
   final VoidCallback? onDelete;
 
   @override
+  State<_GymBranchDetailSheet> createState() => _GymBranchDetailSheetState();
+}
+
+class _GymBranchDetailSheetState extends State<_GymBranchDetailSheet> {
+  late Map<String, dynamic> _branch = Map<String, dynamic>.from(widget.branch);
+
+  @override
   Widget build(BuildContext context) {
-    final facilities = (branch['facilities'] as List<dynamic>? ?? const [])
+    final facilities = (_branch['facilities'] as List<dynamic>? ?? const [])
         .map((entry) => _recordMap(entry))
         .toList();
     return SafeArea(
@@ -18814,20 +23045,22 @@ class _GymBranchDetailSheet extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        branch['name']?.toString() ?? 'Branch',
+                        _branch['name']?.toString() ?? 'Branch',
                         style: Theme.of(context).textTheme.headlineSmall,
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        branch['address']?.toString() ?? '--',
+                        _branch['address_line']?.toString() ??
+                            _branch['address']?.toString() ??
+                            '--',
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                     ],
                   ),
                 ),
                 StatusBadge(
-                  label: branch['status']?.toString() ?? 'active',
-                  color: branch['is_active'] == false
+                  label: _branch['status']?.toString() ?? 'active',
+                  color: _branch['is_active'] == false
                       ? AppColors.warning
                       : AppColors.success,
                 ),
@@ -18842,7 +23075,7 @@ class _GymBranchDetailSheet extends StatelessWidget {
                   width: 170,
                   child: StatCard(
                     label: 'Members',
-                    value: '${branch['member_profiles_count'] ?? 0}',
+                    value: '${_branch['member_profiles_count'] ?? 0}',
                     icon: Icons.groups_rounded,
                   ),
                 ),
@@ -18850,7 +23083,7 @@ class _GymBranchDetailSheet extends StatelessWidget {
                   width: 170,
                   child: StatCard(
                     label: 'Trainers',
-                    value: '${branch['trainer_profiles_count'] ?? 0}',
+                    value: '${_branch['trainer_profiles_count'] ?? 0}',
                     icon: Icons.fitness_center_rounded,
                   ),
                 ),
@@ -18858,12 +23091,24 @@ class _GymBranchDetailSheet extends StatelessWidget {
                   width: 170,
                   child: StatCard(
                     label: 'Today Check-ins',
-                    value: '${branch['today_check_ins_count'] ?? 0}',
+                    value: '${_branch['today_check_ins_count'] ?? 0}',
                     icon: Icons.qr_code_scanner_rounded,
                   ),
                 ),
               ],
             ),
+            if (widget.repository != null) ...[
+              const SizedBox(height: 16),
+              BranchMediaManager(
+                repository: widget.repository!,
+                branch: _branch,
+                canEdit: widget.canEdit,
+                onUpdated: (updated) {
+                  setState(() => _branch = updated);
+                  widget.onBranchUpdated?.call(updated);
+                },
+              ),
+            ],
             const SizedBox(height: 16),
             PremiumCard(
               child: Column(
@@ -18876,24 +23121,24 @@ class _GymBranchDetailSheet extends StatelessWidget {
                   const SizedBox(height: 12),
                   _InfoRow(
                     label: 'City',
-                    value: branch['city']?.toString() ?? '--',
+                    value: _branch['city']?.toString() ?? '--',
                   ),
                   _InfoRow(
                     label: 'State',
-                    value: branch['state']?.toString() ?? '--',
+                    value: _branch['state']?.toString() ?? '--',
                   ),
                   _InfoRow(
                     label: 'Pincode',
-                    value: branch['pincode']?.toString() ?? '--',
+                    value: _branch['pincode']?.toString() ?? '--',
                   ),
                   _InfoRow(
                     label: 'Timezone',
-                    value: branch['timezone']?.toString() ?? '--',
+                    value: _branch['timezone']?.toString() ?? '--',
                   ),
                   _InfoRow(
                     label: 'Timings',
                     value:
-                        '${branch['opening_time'] ?? '--'} - ${branch['closing_time'] ?? '--'}',
+                        '${_branch['opening_time'] ?? '--'} - ${_branch['closing_time'] ?? '--'}',
                   ),
                 ],
               ),
@@ -18930,33 +23175,37 @@ class _GymBranchDetailSheet extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                if (onEdit != null)
-                  QuickActionButton(
-                    label: 'Edit',
-                    icon: Icons.edit_rounded,
-                    onPressed: onEdit,
-                  ),
-                if (onToggleStatus != null)
-                  QuickActionButton(
-                    label: branch['is_active'] == false
-                        ? 'Activate'
-                        : 'Deactivate',
-                    icon: Icons.power_settings_new_rounded,
-                    onPressed: onToggleStatus,
-                  ),
-                if (onDelete != null)
-                  QuickActionButton(
-                    label: 'Delete',
-                    icon: Icons.delete_outline_rounded,
-                    onPressed: onDelete,
-                  ),
-              ],
-            ),
+            if (widget.onEdit != null ||
+                widget.onToggleStatus != null ||
+                widget.onDelete != null) ...[
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  if (widget.onEdit != null)
+                    QuickActionButton(
+                      label: 'Edit',
+                      icon: Icons.edit_rounded,
+                      onPressed: widget.onEdit,
+                    ),
+                  if (widget.onToggleStatus != null)
+                    QuickActionButton(
+                      label: _branch['is_active'] == false
+                          ? 'Activate'
+                          : 'Deactivate',
+                      icon: Icons.power_settings_new_rounded,
+                      onPressed: widget.onToggleStatus,
+                    ),
+                  if (widget.onDelete != null)
+                    QuickActionButton(
+                      label: 'Delete',
+                      icon: Icons.delete_outline_rounded,
+                      onPressed: widget.onDelete,
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -18967,21 +23216,23 @@ class _GymBranchDetailSheet extends StatelessWidget {
 class _GymStaffSmartCard extends StatelessWidget {
   const _GymStaffSmartCard({
     required this.item,
+    this.activeGymId,
     required this.title,
     required this.subtitle,
     required this.onViewDetails,
-    required this.onActivateOrDeactivate,
-    required this.onEdit,
-    required this.onDelete,
+    this.onActivateOrDeactivate,
+    this.onEdit,
+    this.onDelete,
   });
 
   final Map<String, dynamic> item;
+  final int? activeGymId;
   final String title;
   final String subtitle;
   final VoidCallback onViewDetails;
-  final VoidCallback onActivateOrDeactivate;
-  final VoidCallback onEdit;
-  final VoidCallback onDelete;
+  final VoidCallback? onActivateOrDeactivate;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -18989,12 +23240,24 @@ class _GymStaffSmartCard extends StatelessWidget {
         .map((entry) => entry.toString())
         .toList();
     final branches = (item['branches'] as List<dynamic>? ?? const [])
-        .map((entry) => _recordMap(entry)['name']?.toString() ?? 'Branch')
+        .map((entry) => _recordMap(entry))
+        .where(
+          (branch) =>
+              activeGymId == null ||
+              branch['gym_id'] == null ||
+              (branch['gym_id'] as num?)?.toInt() == activeGymId,
+        )
+        .map((branch) => branch['name']?.toString() ?? 'Branch')
         .where((entry) => entry.isNotEmpty)
         .toList();
     final assignments =
         (item['staff_assignments'] as List<dynamic>? ?? const [])
             .map((entry) => _recordMap(entry))
+            .where(
+              (assignment) =>
+                  activeGymId == null ||
+                  (assignment['gym_id'] as num?)?.toInt() == activeGymId,
+            )
             .toList();
     final customPermissions = assignments
         .expand(
@@ -19068,21 +23331,24 @@ class _GymStaffSmartCard extends StatelessWidget {
                 icon: Icons.visibility_rounded,
                 onPressed: onViewDetails,
               ),
-              QuickActionButton(
-                label: 'Edit',
-                icon: Icons.edit_rounded,
-                onPressed: onEdit,
-              ),
-              QuickActionButton(
-                label: item['is_active'] == true ? 'Deactivate' : 'Activate',
-                icon: Icons.power_settings_new_rounded,
-                onPressed: onActivateOrDeactivate,
-              ),
-              QuickActionButton(
-                label: 'Delete',
-                icon: Icons.delete_outline_rounded,
-                onPressed: onDelete,
-              ),
+              if (onEdit != null)
+                QuickActionButton(
+                  label: 'Edit',
+                  icon: Icons.edit_rounded,
+                  onPressed: onEdit,
+                ),
+              if (onActivateOrDeactivate != null)
+                QuickActionButton(
+                  label: item['is_active'] == true ? 'Deactivate' : 'Activate',
+                  icon: Icons.power_settings_new_rounded,
+                  onPressed: onActivateOrDeactivate,
+                ),
+              if (onDelete != null)
+                QuickActionButton(
+                  label: 'Delete',
+                  icon: Icons.delete_outline_rounded,
+                  onPressed: onDelete,
+                ),
             ],
           ),
         ],
@@ -19094,12 +23360,14 @@ class _GymStaffSmartCard extends StatelessWidget {
 class _GymStaffDetailSheet extends StatelessWidget {
   const _GymStaffDetailSheet({
     required this.user,
+    this.activeGymId,
     this.onEdit,
     this.onActivateOrDeactivate,
     this.onDelete,
   });
 
   final Map<String, dynamic> user;
+  final int? activeGymId;
   final VoidCallback? onEdit;
   final VoidCallback? onActivateOrDeactivate;
   final VoidCallback? onDelete;
@@ -19111,10 +23379,21 @@ class _GymStaffDetailSheet extends StatelessWidget {
         .toList();
     final branches = (user['branches'] as List<dynamic>? ?? const [])
         .map((entry) => _recordMap(entry))
+        .where(
+          (branch) =>
+              activeGymId == null ||
+              branch['gym_id'] == null ||
+              (branch['gym_id'] as num?)?.toInt() == activeGymId,
+        )
         .toList();
     final assignments =
         (user['staff_assignments'] as List<dynamic>? ?? const [])
             .map((entry) => _recordMap(entry))
+            .where(
+              (assignment) =>
+                  activeGymId == null ||
+                  (assignment['gym_id'] as num?)?.toInt() == activeGymId,
+            )
             .toList();
     final permissions = assignments
         .expand(
@@ -19124,6 +23403,7 @@ class _GymStaffDetailSheet extends StatelessWidget {
         )
         .toSet()
         .toList();
+    final avatarUrl = user['avatar']?.toString().trim() ?? '';
 
     return SafeArea(
       child: Padding(
@@ -19131,14 +23411,36 @@ class _GymStaffDetailSheet extends StatelessWidget {
         child: ListView(
           shrinkWrap: true,
           children: [
-            Text(
-              user['name']?.toString() ?? 'Staff detail',
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              user['email']?.toString() ?? '--',
-              style: Theme.of(context).textTheme.bodyMedium,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 28,
+                  backgroundImage: avatarUrl.isNotEmpty
+                      ? NetworkImage(avatarUrl)
+                      : null,
+                  child: avatarUrl.isNotEmpty
+                      ? null
+                      : const Icon(Icons.badge_rounded),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        user['name']?.toString() ?? 'Staff detail',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        user['email']?.toString() ?? '--',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 16),
             Wrap(
@@ -19224,33 +23526,37 @@ class _GymStaffDetailSheet extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                if (onEdit != null)
-                  QuickActionButton(
-                    label: 'Edit',
-                    icon: Icons.edit_rounded,
-                    onPressed: onEdit,
-                  ),
-                if (onActivateOrDeactivate != null)
-                  QuickActionButton(
-                    label: user['is_active'] == true
-                        ? 'Deactivate'
-                        : 'Activate',
-                    icon: Icons.power_settings_new_rounded,
-                    onPressed: onActivateOrDeactivate,
-                  ),
-                if (onDelete != null)
-                  QuickActionButton(
-                    label: 'Delete',
-                    icon: Icons.delete_outline_rounded,
-                    onPressed: onDelete,
-                  ),
-              ],
-            ),
+            if (onEdit != null ||
+                onActivateOrDeactivate != null ||
+                onDelete != null) ...[
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  if (onEdit != null)
+                    QuickActionButton(
+                      label: 'Edit',
+                      icon: Icons.edit_rounded,
+                      onPressed: onEdit,
+                    ),
+                  if (onActivateOrDeactivate != null)
+                    QuickActionButton(
+                      label: user['is_active'] == true
+                          ? 'Deactivate'
+                          : 'Activate',
+                      icon: Icons.power_settings_new_rounded,
+                      onPressed: onActivateOrDeactivate,
+                    ),
+                  if (onDelete != null)
+                    QuickActionButton(
+                      label: 'Delete',
+                      icon: Icons.delete_outline_rounded,
+                      onPressed: onDelete,
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -19293,6 +23599,20 @@ class _PlatformReportsWorkspaceState extends State<_PlatformReportsWorkspace> {
     _endDateController.dispose();
     _cityController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickDate(TextEditingController controller) async {
+    final now = DateTime.now();
+    final initial = DateTime.tryParse(controller.text.trim()) ?? now;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2015),
+      lastDate: DateTime(now.year + 5),
+    );
+    if (picked != null && mounted) {
+      setState(() => controller.text = DateFormat('yyyy-MM-dd').format(picked));
+    }
   }
 
   Future<void> _loadGyms() async {
@@ -19362,6 +23682,11 @@ class _PlatformReportsWorkspaceState extends State<_PlatformReportsWorkspace> {
         .map((entry) => entry.toString())
         .toList();
     final emptyState = _recordMap(_report['empty_state']);
+    final resolvedGymId = _gyms.any(
+      (g) => (g['id'] as num?)?.toInt() == _gymId,
+    )
+        ? _gymId
+        : null;
 
     return RefreshIndicator(
       onRefresh: _loadReport,
@@ -19382,149 +23707,173 @@ class _PlatformReportsWorkspaceState extends State<_PlatformReportsWorkspace> {
           ),
           const SizedBox(height: 16),
           PremiumCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Report Type',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: reportOptions.entries.map((entry) {
-                    return FilterChip(
-                      selected: _reportKey == entry.key,
-                      label: Text(entry.value.toString()),
-                      onSelected: (_) {
-                        setState(() => _reportKey = entry.key);
-                        _loadReport();
-                      },
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _startDateController,
-                        decoration: const InputDecoration(
-                          labelText: 'Start date (YYYY-MM-DD)',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextFormField(
-                        controller: _endDateController,
-                        decoration: const InputDecoration(
-                          labelText: 'End date (YYYY-MM-DD)',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _cityController,
-                        decoration: const InputDecoration(labelText: 'City'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String?>(
-                        initialValue: _status,
-                        decoration: const InputDecoration(labelText: 'Status'),
-                        items: const [
-                          DropdownMenuItem<String?>(
-                            value: null,
-                            child: Text('All statuses'),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final narrow = constraints.maxWidth < 520;
+                final startDateField = TextFormField(
+                  controller: _startDateController,
+                  readOnly: true,
+                  onTap: () => _pickDate(_startDateController),
+                  decoration: InputDecoration(
+                    labelText: 'Start date (YYYY-MM-DD)',
+                    suffixIcon: _startDateController.text.trim().isEmpty
+                        ? const Icon(Icons.calendar_today_rounded, size: 18)
+                        : IconButton(
+                            onPressed: () =>
+                                setState(_startDateController.clear),
+                            icon: const Icon(Icons.close_rounded, size: 18),
                           ),
-                          DropdownMenuItem(
-                            value: 'active',
-                            child: Text('Active'),
+                  ),
+                );
+                final endDateField = TextFormField(
+                  controller: _endDateController,
+                  readOnly: true,
+                  onTap: () => _pickDate(_endDateController),
+                  decoration: InputDecoration(
+                    labelText: 'End date (YYYY-MM-DD)',
+                    suffixIcon: _endDateController.text.trim().isEmpty
+                        ? const Icon(Icons.calendar_today_rounded, size: 18)
+                        : IconButton(
+                            onPressed: () => setState(_endDateController.clear),
+                            icon: const Icon(Icons.close_rounded, size: 18),
                           ),
-                          DropdownMenuItem(
-                            value: 'inactive',
-                            child: Text('Inactive'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'pending',
-                            child: Text('Pending'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'approved',
-                            child: Text('Approved'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'rejected',
-                            child: Text('Rejected'),
-                          ),
-                          DropdownMenuItem(value: 'paid', child: Text('Paid')),
-                          DropdownMenuItem(
-                            value: 'overdue',
-                            child: Text('Overdue'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'converted',
-                            child: Text('Converted'),
-                          ),
-                        ],
-                        onChanged: (value) => setState(() => _status = value),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<int?>(
-                  initialValue: _gymId,
-                  decoration: const InputDecoration(labelText: 'Gym'),
-                  items: [
-                    const DropdownMenuItem<int?>(
+                  ),
+                );
+                final cityField = TextFormField(
+                  controller: _cityController,
+                  decoration: const InputDecoration(labelText: 'City'),
+                );
+                final statusField = DropdownButtonFormField<String?>(
+                  initialValue: _status,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Status'),
+                  items: const [
+                    DropdownMenuItem<String?>(
                       value: null,
-                      child: Text('All gyms'),
+                      child: Text('All statuses'),
                     ),
-                    ..._gyms.map(
-                      (gym) => DropdownMenuItem<int?>(
-                        value: (gym['id'] as num?)?.toInt(),
-                        child: Text(gym['name']?.toString() ?? 'Gym'),
-                      ),
+                    DropdownMenuItem(value: 'active', child: Text('Active')),
+                    DropdownMenuItem(
+                      value: 'inactive',
+                      child: Text('Inactive'),
+                    ),
+                    DropdownMenuItem(value: 'pending', child: Text('Pending')),
+                    DropdownMenuItem(
+                      value: 'approved',
+                      child: Text('Approved'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'rejected',
+                      child: Text('Rejected'),
+                    ),
+                    DropdownMenuItem(value: 'paid', child: Text('Paid')),
+                    DropdownMenuItem(value: 'overdue', child: Text('Overdue')),
+                    DropdownMenuItem(
+                      value: 'converted',
+                      child: Text('Converted'),
                     ),
                   ],
-                  onChanged: (value) => setState(() => _gymId = value),
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
+                  onChanged: (value) => setState(() => _status = value),
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    GradientButton(
-                      label: 'Apply Filters',
-                      icon: Icons.filter_alt_rounded,
-                      onPressed: _loadReport,
+                    Text(
+                      'Report Type',
+                      style: Theme.of(context).textTheme.titleLarge,
                     ),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        _startDateController.clear();
-                        _endDateController.clear();
-                        _cityController.clear();
-                        setState(() {
-                          _status = null;
-                          _gymId = null;
-                        });
-                        _loadReport();
-                      },
-                      icon: const Icon(Icons.restart_alt_rounded),
-                      label: const Text('Reset'),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: reportOptions.entries.map((entry) {
+                        return FilterChip(
+                          selected: _reportKey == entry.key,
+                          label: Text(entry.value.toString()),
+                          onSelected: (_) {
+                            setState(() => _reportKey = entry.key);
+                            _loadReport();
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 16),
+                    if (narrow) ...[
+                      startDateField,
+                      const SizedBox(height: 12),
+                      endDateField,
+                      const SizedBox(height: 12),
+                      cityField,
+                      const SizedBox(height: 12),
+                      statusField,
+                    ] else ...[
+                      Row(
+                        children: [
+                          Expanded(child: startDateField),
+                          const SizedBox(width: 12),
+                          Expanded(child: endDateField),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(child: cityField),
+                          const SizedBox(width: 12),
+                          Expanded(child: statusField),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int?>(
+                      initialValue: resolvedGymId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Gym'),
+                      items: [
+                        const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text('All gyms'),
+                        ),
+                        ..._gyms.map(
+                          (gym) => DropdownMenuItem<int?>(
+                            value: (gym['id'] as num?)?.toInt(),
+                            child: Text(
+                              gym['name']?.toString() ?? 'Gym',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) => setState(() => _gymId = value),
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        GradientButton(
+                          label: 'Apply Filters',
+                          icon: Icons.filter_alt_rounded,
+                          onPressed: _loadReport,
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            _startDateController.clear();
+                            _endDateController.clear();
+                            _cityController.clear();
+                            setState(() {
+                              _status = null;
+                              _gymId = null;
+                            });
+                            _loadReport();
+                          },
+                          icon: const Icon(Icons.restart_alt_rounded),
+                          label: const Text('Reset'),
+                        ),
+                      ],
                     ),
                   ],
-                ),
-              ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 16),
@@ -19719,7 +24068,7 @@ class _PaymentDueSmartCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  'Due date: ${item['due_date']?.toString() ?? '--'}',
+                  'Due date: ${_formatDate(item['due_date'])}',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
               ),
@@ -19739,6 +24088,7 @@ class _PaymentDueSmartCard extends StatelessWidget {
 class _GymMembershipDetailSheet extends StatelessWidget {
   const _GymMembershipDetailSheet({
     required this.membership,
+    this.onEditCommissions,
     this.onRenew,
     this.onFreeze,
     this.onReactivate,
@@ -19747,6 +24097,7 @@ class _GymMembershipDetailSheet extends StatelessWidget {
   });
 
   final Map<String, dynamic> membership;
+  final VoidCallback? onEditCommissions;
   final VoidCallback? onRenew;
   final VoidCallback? onFreeze;
   final VoidCallback? onReactivate;
@@ -19758,6 +24109,11 @@ class _GymMembershipDetailSheet extends StatelessWidget {
     final member = _recordMap(membership['member']);
     final plan = _recordMap(membership['membership_plan']);
     final status = membership['status']?.toString() ?? 'active';
+    final allocations =
+        (membership['commission_allocations'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((entry) => Map<String, dynamic>.from(entry))
+            .toList();
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -19781,11 +24137,11 @@ class _GymMembershipDetailSheet extends StatelessWidget {
                   _InfoRow(label: 'Status', value: status.replaceAll('_', ' ')),
                   _InfoRow(
                     label: 'Start date',
-                    value: membership['start_date']?.toString() ?? '--',
+                    value: _formatDate(membership['start_date']),
                   ),
                   _InfoRow(
                     label: 'Expiry date',
-                    value: membership['expiry_date']?.toString() ?? '--',
+                    value: _formatDate(membership['expiry_date']),
                   ),
                   _InfoRow(
                     label: 'Payment status',
@@ -19805,25 +24161,78 @@ class _GymMembershipDetailSheet extends StatelessWidget {
                   ),
                   _InfoRow(
                     label: 'Due date',
-                    value: membership['due_date']?.toString() ?? '--',
+                    value: _formatDate(membership['due_date']),
                   ),
+                  if (_toDouble(membership['pt_custom_fee']) > 0)
+                    _InfoRow(
+                      label: 'PT / Extra fee',
+                      value: _formatCurrency(membership['pt_custom_fee']),
+                    ),
                   if (membership['custom_fee_enabled'] == true)
                     _InfoRow(label: 'Custom fee', value: 'Applied'),
                 ],
               ),
             ),
+            if (allocations.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              PremiumCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Commission Allocations',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 10),
+                    ...allocations.map((allocation) {
+                      final recipient = _recordMap(allocation['recipient']);
+                      final name =
+                          recipient['name']?.toString() ??
+                          allocation['recipient_name']?.toString() ??
+                          'Recipient #${allocation['recipient_user_id'] ?? '--'}';
+                      final calculationType =
+                          allocation['calculation_type']?.toString() ??
+                          allocation['share_type']?.toString() ??
+                          allocation['allocation_type']?.toString() ??
+                          'fixed';
+                      final shareValue =
+                          allocation['value'] ?? allocation['share_value'] ?? 0;
+                      final expectedAmount =
+                          allocation['expected_commission_amount'] ??
+                          allocation['allocated_amount'] ??
+                          allocation['amount'] ??
+                          0;
+                      final shareLabel = calculationType == 'percentage'
+                          ? '$shareValue% (${_formatCurrency(expectedAmount)})'
+                          : _formatCurrency(
+                              _toDouble(expectedAmount) != 0
+                                  ? expectedAmount
+                                  : shareValue,
+                            );
+                      return _InfoRow(label: name, value: shareLabel);
+                    }),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             Wrap(
               spacing: 10,
               runSpacing: 10,
               children: [
+                if (onEditCommissions != null)
+                  QuickActionButton(
+                    label: 'Edit Commissions',
+                    icon: Icons.pie_chart_outline_rounded,
+                    onPressed: onEditCommissions,
+                  ),
                 if (onRenew != null)
                   QuickActionButton(
                     label: 'Renew',
                     icon: Icons.autorenew_rounded,
                     onPressed: onRenew,
                   ),
-                if (onFreeze != null)
+                if (status == 'active' && onFreeze != null)
                   QuickActionButton(
                     label: 'Freeze',
                     icon: Icons.ac_unit_rounded,
@@ -19841,7 +24250,7 @@ class _GymMembershipDetailSheet extends StatelessWidget {
                     icon: Icons.add_circle_outline_rounded,
                     onPressed: onExtend,
                   ),
-                if (onCancel != null)
+                if (status != 'cancelled' && onCancel != null)
                   QuickActionButton(
                     label: 'Cancel',
                     icon: Icons.cancel_rounded,
@@ -19862,6 +24271,9 @@ class _MemberDetailSheet extends StatelessWidget {
     required this.detail,
     required this.repository,
     required this.onOpenForm,
+    this.scrollController,
+    this.onMutated,
+    this.onNavigateSection,
   });
 
   final AppUser appUser;
@@ -19872,9 +24284,151 @@ class _MemberDetailSheet extends StatelessWidget {
     Map<String, dynamic>? prefill,
   })
   onOpenForm;
+  final ScrollController? scrollController;
+  final VoidCallback? onMutated;
+  final ValueChanged<String>? onNavigateSection;
 
   bool _canAny(List<String> permissions) {
     return _hasAnyAdminPermission(appUser, permissions);
+  }
+
+  Future<void> _assignTrainer(
+    BuildContext context,
+    int memberId,
+    Map<String, dynamic> profile,
+  ) async {
+    final branchId = (profile['branch_id'] as num?)?.toInt();
+    int? selectedTrainerId = (profile['assigned_trainer_user_id'] as num?)
+        ?.toInt();
+    List<Map<String, dynamic>> trainers = const [];
+    String? loadError;
+    var busy = false;
+
+    try {
+      final response = await repository.fetchCollection(
+        '/gym/trainers',
+        perPage: 100,
+        queryParameters: {
+          if (branchId != null) 'branch_id': branchId,
+          'status': 'active',
+        },
+      );
+      trainers = response.items;
+    } catch (exception) {
+      loadError = userFacingError(exception);
+    }
+
+    if (!context.mounted) {
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setModalState) => Padding(
+          padding: EdgeInsets.only(
+            left: 24,
+            right: 24,
+            top: 24,
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Assign Trainer',
+                style: Theme.of(sheetContext).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 12),
+              if (loadError != null)
+                ErrorState(
+                  message: loadError,
+                  onRetry: () => Navigator.of(sheetContext).pop(),
+                )
+              else
+                DropdownButtonFormField<int?>(
+                  initialValue: trainers.any(
+                    (t) => (t['id'] as num?)?.toInt() == selectedTrainerId,
+                  )
+                      ? selectedTrainerId
+                      : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Trainer'),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('No trainer assigned'),
+                    ),
+                    ...trainers.map(
+                      (trainer) => DropdownMenuItem<int?>(
+                        value: (trainer['id'] as num?)?.toInt(),
+                        child: Text(
+                          trainer['name']?.toString() ?? 'Trainer',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (value) =>
+                      setModalState(() => selectedTrainerId = value),
+                ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: busy
+                          ? null
+                          : () => Navigator.of(sheetContext).pop(),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: GradientButton(
+                      label: 'Save Assignment',
+                      loading: busy,
+                      onPressed: () async {
+                        setModalState(() => busy = true);
+                        try {
+                          await repository.assignMemberTrainer(
+                            memberId,
+                            assignedTrainerUserId: selectedTrainerId,
+                          );
+                          onMutated?.call();
+                          if (sheetContext.mounted) {
+                            Navigator.of(sheetContext).pop();
+                          }
+                          if (context.mounted) {
+                            Navigator.of(context).pop();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Trainer assignment updated.'),
+                              ),
+                            );
+                          }
+                        } catch (exception) {
+                          setModalState(() => busy = false);
+                          if (sheetContext.mounted) {
+                            ScaffoldMessenger.of(sheetContext).showSnackBar(
+                              SnackBar(
+                                content: Text(userFacingError(exception)),
+                              ),
+                            );
+                          }
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _setMemberActive(
@@ -19898,6 +24452,7 @@ class _MemberDetailSheet extends StatelessWidget {
       } else {
         await repository.deactivateMember(memberId);
       }
+      onMutated?.call();
       if (context.mounted) {
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
@@ -19928,6 +24483,7 @@ class _MemberDetailSheet extends StatelessWidget {
     if (confirmed != true) return;
     try {
       await repository.removeMemberFromGym(memberId);
+      onMutated?.call();
       if (context.mounted) {
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
@@ -19958,6 +24514,8 @@ class _MemberDetailSheet extends StatelessWidget {
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
           .toList();
+      final topLevelInstructions =
+          results[0]['device_instructions']?.toString().trim() ?? '';
       final devices = (results[1]['devices'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
@@ -19978,16 +24536,53 @@ class _MemberDetailSheet extends StatelessWidget {
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
                 const SizedBox(height: 12),
+                if (topLevelInstructions.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppColors.primary.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    child: Text(
+                      topLevelInstructions,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (links.isEmpty)
                   const Text(
                     'No biometric links have been created for this member.',
                   ),
-                ...links.map(
-                  (link) => ListTile(
+                ...links.map((link) {
+                  final rawModalities = link['modalities'];
+                  final modalitiesText = rawModalities is List
+                      ? rawModalities
+                            .map((e) => e.toString().trim())
+                            .where((e) => e.isNotEmpty)
+                            .join(', ')
+                      : (rawModalities?.toString().trim() ?? '');
+                  final externalUserId =
+                      link['external_user_id']?.toString().trim() ?? '';
+                  final deviceInstructions =
+                      link['device_instructions']?.toString().trim() ?? '';
+                  final subtitleLines = <String>[
+                    [
+                      link['status']?.toString() ?? 'unknown',
+                      if (modalitiesText.isNotEmpty) modalitiesText,
+                      if (externalUserId.isNotEmpty)
+                        'Device ID: $externalUserId',
+                    ].join(' · '),
+                    if (deviceInstructions.isNotEmpty) deviceInstructions,
+                  ];
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
                     title: Text(link['device_name']?.toString() ?? 'Device'),
-                    subtitle: Text(
-                      '${link['status'] ?? 'unknown'} · ${link['modalities'] ?? ''}',
-                    ),
+                    subtitle: Text(subtitleLines.join('\n')),
+                    isThreeLine: deviceInstructions.isNotEmpty,
                     trailing: Wrap(
                       children: [
                         if (link['status'] == 'pending')
@@ -19999,6 +24594,7 @@ class _MemberDetailSheet extends StatelessWidget {
                                 await repository.confirmBiometricEnrollment(
                                   (link['id'] as num).toInt(),
                                 );
+                                onMutated?.call();
                                 if (sheetContext.mounted) {
                                   Navigator.pop(sheetContext);
                                 }
@@ -20022,6 +24618,7 @@ class _MemberDetailSheet extends StatelessWidget {
                                 await repository.revokeBiometricEnrollment(
                                   (link['id'] as num).toInt(),
                                 );
+                                onMutated?.call();
                                 if (sheetContext.mounted) {
                                   Navigator.pop(sheetContext);
                                 }
@@ -20038,8 +24635,8 @@ class _MemberDetailSheet extends StatelessWidget {
                           ),
                       ],
                     ),
-                  ),
-                ),
+                  );
+                }),
                 const Divider(),
                 Text(
                   'Prepare enrollment',
@@ -20093,6 +24690,7 @@ class _MemberDetailSheet extends StatelessWidget {
                               deviceIds: selectedDevices.toList(),
                               modalities: modalities.toList(),
                             );
+                            onMutated?.call();
                             if (sheetContext.mounted) {
                               Navigator.pop(sheetContext);
                             }
@@ -20159,8 +24757,7 @@ class _MemberDetailSheet extends StatelessWidget {
     final assignedTrainerId = (profile['assigned_trainer_user_id'] as num?)
         ?.toInt();
     final membershipStatus = profile['membership_status']?.toString() ?? '--';
-    final membershipExpiry =
-        profile['membership_expires_on']?.toString() ?? '--';
+    final membershipExpiry = _formatDate(profile['membership_expires_on']);
     final currentMembershipId = (member['current_membership_id'] as num?)
         ?.toInt();
     final appPresence = _recordMap(detail['member_app_presence']);
@@ -20170,8 +24767,20 @@ class _MemberDetailSheet extends StatelessWidget {
             .whereType<Map>()
             .map((item) => Map<String, dynamic>.from(item))
             .toList();
+    final emergencyContactDisplay = [
+      profile['emergency_contact_name'],
+      profile['emergency_contact_phone'],
+    ]
+        .map((v) => v?.toString().trim() ?? '')
+        .where((v) => v.isNotEmpty)
+        .join(' • ');
+    final lastSeenDisplay =
+        appPresence['last_seen_at']?.toString().trim().isNotEmpty == true
+        ? _formatDateTime(appPresence['last_seen_at'])
+        : 'Never';
 
     return ListView(
+      controller: scrollController,
       padding: const EdgeInsets.all(24),
       children: [
         Text(
@@ -20197,13 +24806,29 @@ class _MemberDetailSheet extends StatelessWidget {
               const SizedBox(height: 12),
               _InfoRow(
                 label: 'Branch',
-                value: profile['branch_id']?.toString() ?? '--',
+                value:
+                    detail['branch_name']?.toString() ??
+                    _recordMap(detail['branch'])['name']?.toString() ??
+                    _recordMap(profile['branch'])['name']?.toString() ??
+                    profile['branch_name']?.toString() ??
+                    (profile['branch_id'] != null
+                        ? 'Branch #${profile['branch_id']}'
+                        : '--'),
               ),
               _InfoRow(
                 label: 'Assigned trainer',
-                value: assignedTrainerId != null
-                    ? 'Trainer #$assignedTrainerId'
-                    : 'Not assigned',
+                value:
+                    detail['assigned_trainer_name']?.toString() ??
+                    _recordMap(
+                      detail['assigned_trainer'],
+                    )['name']?.toString() ??
+                    _recordMap(
+                      profile['assigned_trainer'],
+                    )['name']?.toString() ??
+                    profile['assigned_trainer_name']?.toString() ??
+                    (assignedTrainerId != null
+                        ? 'Trainer #$assignedTrainerId'
+                        : 'Not assigned'),
               ),
               _InfoRow(
                 label: 'Fitness goal',
@@ -20235,9 +24860,9 @@ class _MemberDetailSheet extends StatelessWidget {
               ),
               _InfoRow(
                 label: 'Emergency contact',
-                value:
-                    profile['emergency_contact_phone']?.toString() ??
-                    'Not provided',
+                value: emergencyContactDisplay.isNotEmpty
+                    ? emergencyContactDisplay
+                    : 'Not provided',
               ),
             ],
           ),
@@ -20256,10 +24881,7 @@ class _MemberDetailSheet extends StatelessWidget {
                 label: 'Gym Atlas app',
                 value: appPresence['label']?.toString() ?? 'Not reported',
               ),
-              _InfoRow(
-                label: 'Last app open',
-                value: appPresence['last_seen_at']?.toString() ?? 'Never',
-              ),
+              _InfoRow(label: 'Last app open', value: lastSeenDisplay),
               _InfoRow(
                 label: 'Known devices',
                 value: appPresence['device_count']?.toString() ?? '0',
@@ -20420,20 +25042,139 @@ class _MemberDetailSheet extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 16),
-        PremiumCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Progress and Workouts',
-                style: Theme.of(context).textTheme.titleLarge,
+        Builder(
+          builder: (context) {
+            final workoutSummary = _recordMap(detail['workout_summary']);
+            final recentSessions =
+                (detail['recent_workout_sessions'] as List<dynamic>? ??
+                        const [])
+                    .whereType<Map>()
+                    .map((item) => Map<String, dynamic>.from(item))
+                    .toList();
+            return PremiumCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Workout Summary & Recent Sessions',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 12),
+                  if (workoutSummary.isEmpty && recentSessions.isEmpty)
+                    const Text(
+                      'No logged workout sessions yet. Assigned routines and completed member sessions will appear here.',
+                    )
+                  else ...[
+                    if (workoutSummary.isNotEmpty) ...[
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: [
+                          _MiniHighlight(
+                            label: 'Total Sessions',
+                            value:
+                                '${workoutSummary['total_sessions'] ?? workoutSummary['completed_sessions'] ?? 0}',
+                          ),
+                          _MiniHighlight(
+                            label: 'Last 30 Days',
+                            value:
+                                '${workoutSummary['sessions_last_30_days'] ?? workoutSummary['this_month_sessions'] ?? 0}',
+                          ),
+                          if (workoutSummary['workouts_this_week'] != null)
+                            _MiniHighlight(
+                              label: 'This Week',
+                              value: '${workoutSummary['workouts_this_week']}',
+                            ),
+                          if (workoutSummary['active_plan_name']
+                                  ?.toString()
+                                  .isNotEmpty ==
+                              true)
+                            _MiniHighlight(
+                              label: 'Active Plan',
+                              value: workoutSummary['active_plan_name']
+                                  .toString(),
+                            ),
+                        ],
+                      ),
+                      if (workoutSummary['last_workout_at'] != null) ...[
+                        const SizedBox(height: 10),
+                        _InfoRow(
+                          label: 'Last workout',
+                          value: prettyDateTime(
+                            workoutSummary['last_workout_at'],
+                          ),
+                        ),
+                      ],
+                    ],
+                    if (recentSessions.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        'Recent Sessions',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      ...recentSessions.take(6).map((session) {
+                        final sessionTitle =
+                            session['title']?.toString() ??
+                            session['workout_name']?.toString() ??
+                            session['day_name']?.toString() ??
+                            session['plan_name']?.toString() ??
+                            _recordMap(session['plan'])['name']?.toString() ??
+                            'Workout session';
+                        final whenLabel =
+                            session['completed_at'] ??
+                            session['session_date'] ??
+                            session['started_at'];
+                        final duration = session['duration_minutes'];
+                        final status = session['status']?.toString();
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: AppColors.surface.withValues(alpha: 0.5),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AppColors.strokeStrong),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        sessionTitle,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.titleSmall,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${prettyDateTime(whenLabel)}'
+                                        '${duration != null ? ' • ${duration}m' : ''}',
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (status != null && status.isNotEmpty)
+                                  _InlineBadge(
+                                    label: status.replaceAll('_', ' '),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
+                  ],
+                ],
               ),
-              const SizedBox(height: 12),
-              const Text(
-                'Workout completion, body progress, and coaching insights will appear here as the member training workflow expands.',
-              ),
-            ],
-          ),
+            );
+          },
         ),
         const SizedBox(height: 16),
         Wrap(
@@ -20454,7 +25195,7 @@ class _MemberDetailSheet extends StatelessWidget {
                   member['is_active'] != true,
                 ),
               ),
-            if (_canAny(['member.manage', 'manage_members']))
+            if (appUser.activeRole == 'gym_owner')
               QuickActionButton(
                 label: 'Remove from Gym',
                 icon: Icons.person_remove_rounded,
@@ -20470,24 +25211,28 @@ class _MemberDetailSheet extends StatelessWidget {
               QuickActionButton(
                 label: 'Edit',
                 icon: Icons.edit_rounded,
-                onPressed: () =>
-                    onOpenForm(_AdminFormType.member, prefill: member),
+                onPressed: () async {
+                  await onOpenForm(_AdminFormType.member, prefill: member);
+                  onMutated?.call();
+                },
               ),
             if (_canAny(['member.manage', 'manage_members']))
               QuickActionButton(
                 label: 'Assign Trainer',
                 icon: Icons.person_add_alt_1_rounded,
-                onPressed: () =>
-                    onOpenForm(_AdminFormType.member, prefill: member),
+                onPressed: () => _assignTrainer(context, memberId, profile),
               ),
             if (_canAny(['membership.manage']))
               QuickActionButton(
                 label: 'Assign Membership',
                 icon: Icons.autorenew_rounded,
-                onPressed: () => onOpenForm(
-                  _AdminFormType.membershipAssign,
-                  prefill: {'member_id': memberId},
-                ),
+                onPressed: () async {
+                  await onOpenForm(
+                    _AdminFormType.membershipAssign,
+                    prefill: {'member_id': memberId},
+                  );
+                  onMutated?.call();
+                },
               ),
             if (_canAny([
               'payment.manage',
@@ -20498,28 +25243,57 @@ class _MemberDetailSheet extends StatelessWidget {
               QuickActionButton(
                 label: 'Collect',
                 icon: Icons.payments_rounded,
-                onPressed: () => onOpenForm(
-                  _AdminFormType.payment,
-                  prefill: {'member_id': memberId},
-                ),
+                onPressed: () async {
+                  await onOpenForm(
+                    _AdminFormType.payment,
+                    prefill: {
+                      'member_id': memberId,
+                      if (currentMembershipId != null)
+                        'member_membership_id': currentMembershipId,
+                    },
+                  );
+                  onMutated?.call();
+                },
               ),
             if (_canAny(['edit_custom_fee']))
               QuickActionButton(
                 label: 'Custom Fee',
                 icon: Icons.tune_rounded,
-                onPressed: () => onOpenForm(
-                  _AdminFormType.customFee,
-                  prefill: {'member_id': memberId},
-                ),
+                onPressed: () async {
+                  await onOpenForm(
+                    _AdminFormType.customFee,
+                    prefill: {
+                      'member_id': memberId,
+                      if (currentMembershipId != null)
+                        'member_membership_id': currentMembershipId,
+                    },
+                  );
+                  onMutated?.call();
+                },
               ),
             if (_canAny(['attendance.manage', 'manage_attendance']))
               QuickActionButton(
                 label: 'Attendance',
                 icon: Icons.how_to_reg_rounded,
-                onPressed: () => onOpenForm(
-                  _AdminFormType.attendance,
-                  prefill: {'member_id': memberId},
-                ),
+                onPressed: () async {
+                  await onOpenForm(
+                    _AdminFormType.manualAttendance,
+                    prefill: {
+                      'gym_id':
+                          (profile['gym_id'] as num?)?.toInt() ??
+                          (member['gym_id'] as num?)?.toInt() ??
+                          repository.activeGymId,
+                      'branch_id':
+                          (profile['branch_id'] as num?)?.toInt() ??
+                          (member['branch_id'] as num?)?.toInt() ??
+                          repository.activeBranchId,
+                      'member_id': memberId,
+                      'checked_in_at': DateTime.now().toIso8601String(),
+                      'notes': 'Front-desk manual check-in',
+                    },
+                  );
+                  onMutated?.call();
+                },
               ),
             if (_canAny([
               'announcement.manage',
@@ -20534,6 +25308,14 @@ class _MemberDetailSheet extends StatelessWidget {
                   _AdminFormType.announcement,
                   prefill: {
                     'audience_type': 'selected_members',
+                    'gym_id':
+                        (profile['gym_id'] as num?)?.toInt() ??
+                        (member['gym_id'] as num?)?.toInt() ??
+                        repository.activeGymId,
+                    'branch_id':
+                        (profile['branch_id'] as num?)?.toInt() ??
+                        (member['branch_id'] as num?)?.toInt() ??
+                        repository.activeBranchId,
                     'member_ids': '$memberId',
                     'title': 'Friendly reminder',
                   },
@@ -20542,7 +25324,10 @@ class _MemberDetailSheet extends StatelessWidget {
             QuickActionButton(
               label: 'Audit Log',
               icon: Icons.history_rounded,
-              onPressed: () {},
+              onPressed: () {
+                Navigator.of(context).pop();
+                onNavigateSection?.call('Audit Logs');
+              },
             ),
           ],
         ),
@@ -20551,7 +25336,7 @@ class _MemberDetailSheet extends StatelessWidget {
   }
 }
 
-class _MemberDetailAsyncHistorySection extends StatelessWidget {
+class _MemberDetailAsyncHistorySection extends StatefulWidget {
   const _MemberDetailAsyncHistorySection({
     required this.memberId,
     required this.repository,
@@ -20561,15 +25346,45 @@ class _MemberDetailAsyncHistorySection extends StatelessWidget {
   final AdminRepository repository;
 
   @override
+  State<_MemberDetailAsyncHistorySection> createState() =>
+      _MemberDetailAsyncHistorySectionState();
+}
+
+class _MemberDetailAsyncHistorySectionState
+    extends State<_MemberDetailAsyncHistorySection> {
+  late Future<(List<Map<String, dynamic>>, List<Map<String, dynamic>>)> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _fetch();
+  }
+
+  @override
+  void didUpdateWidget(covariant _MemberDetailAsyncHistorySection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.memberId != widget.memberId) {
+      _future = _fetch();
+    }
+  }
+
+  Future<(List<Map<String, dynamic>>, List<Map<String, dynamic>>)>
+  _fetch() async {
+    final payments = await widget.repository.fetchMemberPayments(
+      widget.memberId,
+    );
+    final attendance = await widget.repository.fetchMemberAttendance(
+      widget.memberId,
+    );
+    return (payments, attendance);
+  }
+
+  @override
   Widget build(BuildContext context) {
     return FutureBuilder<
       (List<Map<String, dynamic>>, List<Map<String, dynamic>>)
     >(
-      future: () async {
-        final payments = await repository.fetchMemberPayments(memberId);
-        final attendance = await repository.fetchMemberAttendance(memberId);
-        return (payments, attendance);
-      }(),
+      future: _future,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const PremiumCard(
@@ -20581,7 +25396,7 @@ class _MemberDetailAsyncHistorySection extends StatelessWidget {
           return PremiumCard(
             child: ErrorState(
               message: userFacingError(snapshot.error!),
-              onRetry: () {},
+              onRetry: () => setState(() => _future = _fetch()),
             ),
           );
         }
@@ -20615,7 +25430,7 @@ class _MemberDetailAsyncHistorySection extends StatelessWidget {
                             padding: const EdgeInsets.only(bottom: 10),
                             child: _InfoRow(
                               label:
-                                  '${payment['payment_mode'] ?? 'Payment'} • ${payment['payment_status'] ?? '--'}',
+                                  '${payment['payment_mode'] ?? 'Payment'} • ${payment['status'] ?? payment['payment_status'] ?? '--'}',
                               value:
                                   '${_formatCurrency(payment['amount'])} • ${_formatDateTime(payment['paid_at'] ?? payment['payment_date'])}',
                             ),
@@ -20641,18 +25456,20 @@ class _MemberDetailAsyncHistorySection extends StatelessWidget {
                       icon: Icons.event_busy_rounded,
                     )
                   else
-                    ...attendance
-                        .take(6)
-                        .map(
-                          (entry) => Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: _InfoRow(
-                              label:
-                                  '${entry['check_in_method'] ?? 'manual'} • ${entry['branch_name'] ?? entry['branch'] ?? '--'}',
-                              value: _formatDateTime(entry['checked_in_at']),
-                            ),
-                          ),
+                    ...attendance.take(6).map((entry) {
+                      final branchLabel =
+                          _recordMap(entry['branch'])['name']?.toString() ??
+                          entry['branch_name']?.toString() ??
+                          '--';
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _InfoRow(
+                          label:
+                              '${entry['check_in_method'] ?? 'manual'} • $branchLabel',
+                          value: _formatDateTime(entry['checked_in_at']),
                         ),
+                      );
+                    }),
                 ],
               ),
             ),
@@ -20966,13 +25783,16 @@ class _MetricConfig {
 }
 
 String _formatCurrency(dynamic raw) {
-  final value = (raw as num?)?.toDouble() ?? double.tryParse('$raw') ?? 0;
-  return 'Rs ${value.toStringAsFixed(0)}';
+  final value = _toDouble(raw);
+  return NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: 'Rs ',
+    decimalDigits: value == value.truncateToDouble() ? 0 : 2,
+  ).format(value);
 }
 
-double _toDouble(dynamic raw) {
-  return (raw as num?)?.toDouble() ?? double.tryParse('$raw') ?? 0;
-}
+double _toDouble(dynamic raw) =>
+    raw is num ? raw.toDouble() : double.tryParse('$raw') ?? 0;
 
 String _formatDateTime(dynamic raw) {
   final value = raw?.toString();

@@ -47,6 +47,22 @@ class SessionController extends ChangeNotifier {
   String? get token => _token;
   ApiClient get authenticatedClient => _apiClient;
 
+  Future<({int? gymId, int? branchId})> readWorkspaceScope(AppUser user) async {
+    try {
+      return await _tokenStorage.readWorkspaceScope(user);
+    } catch (_) {
+      return (gymId: null, branchId: null);
+    }
+  }
+
+  Future<void> saveWorkspaceScope(AppUser user, int? gymId, int? branchId) async {
+    try {
+      await _tokenStorage.writeWorkspaceScope(user, gymId, branchId);
+    } catch (_) {
+      // The current scope still works when preferences cannot be saved.
+    }
+  }
+
   Future<void> bootstrap() async {
     bootstrapping = true;
     notifyListeners();

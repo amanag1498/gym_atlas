@@ -11,14 +11,19 @@ class ConfirmationDialog extends StatelessWidget {
     required this.title,
     required this.message,
     this.confirmLabel = 'Confirm',
+    this.isDestructive = false,
   });
 
   final String title;
   final String message;
   final String confirmLabel;
+  final bool isDestructive;
 
   @override
   Widget build(BuildContext context) {
+    final accentColors = isDestructive
+        ? const [AppColors.error, AppColors.error]
+        : const [AppColors.primaryBright, AppColors.primary];
     return Dialog(
       backgroundColor: Colors.transparent,
       child: PremiumCard(
@@ -31,19 +36,23 @@ class ConfirmationDialog extends StatelessWidget {
               width: 54,
               height: 54,
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [AppColors.primaryBright, AppColors.primary],
-                ),
+                gradient: LinearGradient(colors: accentColors),
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: [
                   BoxShadow(
-                    color: AppColors.accent.withValues(alpha: 0.24),
+                    color: (isDestructive ? AppColors.error : AppColors.accent)
+                        .withValues(alpha: 0.24),
                     blurRadius: 22,
                     offset: const Offset(0, 12),
                   ),
                 ],
               ),
-              child: const Icon(Icons.help_rounded, color: Colors.white),
+              child: Icon(
+                isDestructive
+                    ? Icons.warning_amber_rounded
+                    : Icons.help_rounded,
+                color: Colors.white,
+              ),
             ),
             const SizedBox(height: AppSpacing.md),
             Text(title, style: Theme.of(context).textTheme.titleLarge),

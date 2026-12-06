@@ -77,13 +77,24 @@ class CommissionService
 
     public function copyRecurring(MemberMembership $source, MemberMembership $target): void
     {
-        $rows = $source->commissionAllocations()->where('status', 'active')->where('recurrence', 'recurring')->get();
         $extra = round((float) $target->pt_custom_fee, 2);
+        if ($extra <= 0) {
+            return;
+        }
+
+        $rows = $source->commissionAllocations()->where('status', 'active')->where('recurrence', 'recurring')->get();
+        $remainingExtra = $extra;
 
         foreach ($rows as $row) {
             $expected = $row->calculation_type === 'fixed'
-                ? round((float) $row->value, 2)
-                : round($extra * (float) $row->value / 100, 2);
+                ? min($remainingExtra, round((float) $row->value, 2))
+                : min($remainingExtra, round($extra * (float) $row->value / 100, 2));
+
+            if ($expected <= 0) {
+                continue;
+            }
+
+            $remainingExtra = max(0.0, round($remainingExtra - $expected, 2));
 
             MembershipCommissionAllocation::query()->create([
                 'gym_id' => $target->gym_id,

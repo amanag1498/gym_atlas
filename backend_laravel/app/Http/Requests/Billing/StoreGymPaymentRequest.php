@@ -8,6 +8,7 @@ class StoreGymPaymentRequest extends StorePaymentRequest
     {
         return parent::rules() + [
             'member_membership_id' => ['required', 'integer', 'exists:member_memberships,id'],
+            'member_id' => ['nullable', 'integer', 'exists:users,id'],
         ];
     }
 }

@@ -125,6 +125,17 @@ class PaymentManagementFeatureTest extends TestCase
 
         $store = $this->actingAs($owner, 'sanctum')
             ->postJson('/api/gym/payments', [
+                'member_id' => $owner->id,
+                'member_membership_id' => $membership->id,
+                'amount' => 700,
+                'payment_mode' => 'card',
+            ], $headers);
+        $store->assertUnprocessable()->assertJsonValidationErrors('member_membership_id');
+        $this->assertDatabaseMissing('payments', ['member_membership_id' => $membership->id]);
+
+        $store = $this
+            ->postJson('/api/gym/payments', [
+                'member_id' => $member->id,
                 'member_membership_id' => $membership->id,
                 'amount' => 700,
                 'payment_mode' => 'card',

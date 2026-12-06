@@ -51,10 +51,23 @@ class MemberRewardService
                     'weekly_off' => $previousWeeklyOff, 'timings' => $previousTimings,
                 ]);
             }
-            BranchRewardSchedule::query()->updateOrCreate(
-                ['branch_id' => $branch->id, 'effective_on' => $today],
-                ['weekly_off' => $branch->weekly_off ?: [], 'timings' => $branch->timings],
-            );
+            $existingSchedule = BranchRewardSchedule::query()
+                ->where('branch_id', $branch->id)
+                ->whereDate('effective_on', $today)
+                ->first();
+            if ($existingSchedule) {
+                $existingSchedule->update([
+                    'weekly_off' => $branch->weekly_off ?: [],
+                    'timings' => $branch->timings,
+                ]);
+            } else {
+                BranchRewardSchedule::query()->create([
+                    'branch_id' => $branch->id,
+                    'effective_on' => $today,
+                    'weekly_off' => $branch->weekly_off ?: [],
+                    'timings' => $branch->timings,
+                ]);
+            }
             if (! $this->gymEnabled((int) $branch->gym_id)) {
                 return;
             }

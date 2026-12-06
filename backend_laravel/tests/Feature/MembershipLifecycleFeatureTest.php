@@ -8,6 +8,7 @@ use App\Models\Branch;
 use App\Models\Gym;
 use App\Models\MemberMembership;
 use App\Models\MemberProfile;
+use App\Models\MembershipCommissionAllocation;
 use App\Models\MembershipPlan;
 use App\Models\ScheduledReminder;
 use App\Models\User;
@@ -322,6 +323,162 @@ class MembershipLifecycleFeatureTest extends TestCase
             ->postJson('/api/gym/memberships/'.$membership->id.'/cancel', [], $headers)
             ->assertOk()
             ->assertJsonPath('data.status', 'cancelled');
+    }
+
+    public function test_expired_membership_ledger_and_renewal_form_show_and_edit_pt_custom_fee(): void
+    {
+        $owner = $this->makeRoleUser(RoleName::GymOwner->value);
+        $trainer = $this->makeRoleUser(RoleName::Trainer->value, 'secret123', 'pt-trainer@example.com');
+        $member = $this->makeRoleUser(RoleName::Member->value, 'secret123', 'pt-member@example.com');
+        [$gym, $branch] = $this->makeGymWithBranch($owner, 'pt-renewal-gym', 'Main Branch');
+
+        $this->attachToGym($owner, $gym, [$branch]);
+        $this->attachToGym($trainer, $gym, [$branch]);
+        $this->attachToGym($member, $gym, [$branch]);
+
+        MemberProfile::query()->create([
+            'user_id' => $member->id,
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'membership_status' => 'expired',
+            'membership_expires_on' => now()->subDay()->toDateString(),
+            'is_active' => false,
+        ]);
+
+        $plan = MembershipPlan::query()->create([
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'name' => 'Starter',
+            'duration_days' => 30,
+            'plan_price' => 1000,
+            'joining_fee' => 0,
+            'pt_included' => false,
+            'status' => 'active',
+            'created_by_user_id' => $owner->id,
+        ]);
+
+        $expiredMembership = MemberMembership::query()->create([
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'member_id' => $member->id,
+            'membership_plan_id' => $plan->id,
+            'start_date' => now()->subDays(31)->toDateString(),
+            'expiry_date' => now()->subDay()->toDateString(),
+            'status' => 'expired',
+            'default_plan_price' => 1000,
+            'default_joining_fee' => 0,
+            'custom_fee_enabled' => true,
+            'custom_fee_amount' => 1000,
+            'discount_type' => 'none',
+            'discount_amount' => 0,
+            'custom_joining_fee' => 0,
+            'joining_fee_waived' => true,
+            'partial_month_fee' => 0,
+            'pt_custom_fee' => 4000,
+            'final_payable_amount' => 5000,
+            'amount_paid' => 5000,
+            'due_amount' => 0,
+            'payment_status' => 'paid',
+            'due_date' => now()->subDay()->toDateString(),
+            'custom_fee_reason' => 'Monthly PT add-on',
+            'approved_by_admin_id' => $owner->id,
+        ]);
+
+        MembershipCommissionAllocation::query()->create([
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'member_membership_id' => $expiredMembership->id,
+            'recipient_user_id' => $trainer->id,
+            'recipient_type' => 'trainer',
+            'category' => 'pt',
+            'calculation_type' => 'percentage',
+            'value' => 50,
+            'recurrence' => 'recurring',
+            'commissionable_extra_amount' => 4000,
+            'expected_commission_amount' => 2000,
+            'status' => 'active',
+        ]);
+
+        $this->loginGymUser($owner);
+
+        $this->get(route('web.gym.memberships.index', ['gym' => $gym->id, 'branch' => $branch->id]))
+            ->assertOk()
+            ->assertSee('action=renew#renew-membership', false)
+            ->assertDontSee('action=freeze#pause-membership', false);
+
+        $this->get(route('web.gym.memberships.show', [
+            'gym' => $gym->id,
+            'branch' => $branch->id,
+            'membership' => $expiredMembership->id,
+            'flow' => 'lifecycle',
+            'action' => 'renew',
+        ]))
+            ->assertOk()
+            ->assertSee('PT ₹4,000.00')
+            ->assertSee('Previous cycle payable ₹5,000.00')
+            ->assertSee('Monthly PT add-on')
+            ->assertSee('1 recurring commission')
+            ->assertSee('name="pt_custom_fee" value="4000"', false)
+            ->assertDontSee('id="pause-membership"', false);
+
+        $firstRenewStart = now()->toDateString();
+        $firstRenewDue = now()->addDays(30)->toDateString();
+
+        $response = $this->post(route('web.gym.memberships.renew', [
+            'gym' => $gym->id,
+            'branch' => $branch->id,
+            'membership' => $expiredMembership->id,
+        ]), [
+            'start_date' => $firstRenewStart,
+            'due_date' => $firstRenewDue,
+            'custom_fee_enabled' => 1,
+            'custom_fee_amount' => 1000,
+            'discount_type' => 'none',
+            'discount_amount' => 0,
+            'pt_custom_fee' => 4000,
+            'custom_fee_reason' => 'Monthly PT add-on',
+            'amount_paid' => 5000,
+            'initial_payment_mode' => 'upi',
+        ]);
+
+        $renewedWithPt = MemberMembership::query()->latest('id')->firstOrFail();
+        $response->assertRedirect(route('web.gym.memberships.show', [
+            'membership' => $renewedWithPt->id,
+            'gym' => $gym->id,
+            'branch' => $branch->id,
+        ]));
+
+        $this->assertSame(4000.0, (float) $renewedWithPt->pt_custom_fee);
+        $this->assertSame(5000.0, (float) $renewedWithPt->final_payable_amount);
+        $this->assertSame(5000.0, (float) $renewedWithPt->amount_paid);
+        $this->assertSame('paid', $renewedWithPt->payment_status);
+        $this->assertCount(1, $renewedWithPt->commissionAllocations);
+        $this->assertGreaterThan(0, $renewedWithPt->customFeeAuditLogs()->count());
+
+        $nextCycleStart = $renewedWithPt->expiry_date->copy()->addDay()->toDateString();
+        $nextCycleDue = $renewedWithPt->expiry_date->copy()->addDays(31)->toDateString();
+
+        $this->post(route('web.gym.memberships.renew', [
+            'gym' => $gym->id,
+            'branch' => $branch->id,
+            'membership' => $renewedWithPt->id,
+        ]), [
+            'start_date' => $nextCycleStart,
+            'due_date' => $nextCycleDue,
+            'custom_fee_enabled' => 0,
+            'discount_type' => 'none',
+            'discount_amount' => 0,
+            'pt_custom_fee' => 0,
+            'amount_paid' => 1000,
+            'initial_payment_mode' => 'cash',
+        ])->assertRedirect();
+
+        $renewedPlanOnly = MemberMembership::query()->latest('id')->firstOrFail();
+        $this->assertNotSame($renewedWithPt->id, $renewedPlanOnly->id);
+        $this->assertFalse((bool) $renewedPlanOnly->custom_fee_enabled);
+        $this->assertSame(0.0, (float) $renewedPlanOnly->pt_custom_fee);
+        $this->assertSame(1000.0, (float) $renewedPlanOnly->final_payable_amount);
+        $this->assertCount(0, $renewedPlanOnly->commissionAllocations);
     }
 
     private function makeGymWithBranch(User $owner, string $gymSlug, string $branchName): array

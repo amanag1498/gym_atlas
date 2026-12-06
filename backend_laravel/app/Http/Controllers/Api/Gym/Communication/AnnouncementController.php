@@ -21,10 +21,13 @@ class AnnouncementController extends Controller
 
     public function index(Request $request)
     {
+        $gymId = (int) ($request->integer('gym_id') ?: $request->header('X-Gym-Id')) ?: null;
+        $branchId = (int) ($request->integer('branch_id') ?: $request->header('X-Branch-Id')) ?: null;
+
         $paginator = $this->announcementService->listAnnouncementsForActor(
             actor: $request->user(),
-            gymId: $request->integer('gym_id') ?: null,
-            branchId: $request->integer('branch_id') ?: null,
+            gymId: $gymId,
+            branchId: $branchId,
             filters: $request->only(['search', 'audience_type', 'per_page']),
         );
 
@@ -33,7 +36,10 @@ class AnnouncementController extends Controller
 
     public function store(StoreAnnouncementRequest $request)
     {
-        $this->assertSendAnnouncementsAccess($request, $request->integer('gym_id') ?: null, $request->integer('branch_id') ?: null);
+        $gymId = (int) ($request->integer('gym_id') ?: $request->header('X-Gym-Id')) ?: null;
+        $branchId = (int) ($request->integer('branch_id') ?: $request->header('X-Branch-Id')) ?: null;
+
+        $this->assertSendAnnouncementsAccess($request, $gymId, $branchId);
         $announcement = $this->announcementService->createAnnouncement($request->user(), $request->validated());
 
         return $this->success(AnnouncementResource::make($announcement), 'Announcement created successfully.', 201);
@@ -43,7 +49,7 @@ class AnnouncementController extends Controller
     {
         return $this->success(
             AnnouncementResource::make(
-                $this->announcementService->resolveAnnouncementForActor($request->user(), $announcement)->loadCount('recipients')
+                $this->announcementService->showAnnouncementForActor($request->user(), $announcement)
             ),
             'Announcement fetched successfully.'
         );

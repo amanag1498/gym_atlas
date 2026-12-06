@@ -30,6 +30,20 @@ class TokenStorage {
 
   Future<String?> readToken() => _storage.read(key: _tokenKey);
 
+  Future<({int? gymId, int? branchId})> readWorkspaceScope(AppUser user) async {
+    final raw = await _storage.read(key: _scopeKey(user));
+    final ids = raw?.split(':') ?? const <String>[];
+    return (
+      gymId: ids.isEmpty ? null : int.tryParse(ids.first),
+      branchId: ids.length == 2 ? int.tryParse(ids.last) : null,
+    );
+  }
+
+  Future<void> writeWorkspaceScope(AppUser user, int? gymId, int? branchId) =>
+      _storage.write(key: _scopeKey(user), value: '${gymId ?? ''}:${branchId ?? ''}');
+
+  String _scopeKey(AppUser user) => 'admin_workspace_${user.id}_${user.activeRole}';
+
   Future<AppUser?> readUser() async {
     final raw = await _storage.read(key: _userKey);
     if (raw == null || raw.isEmpty) {

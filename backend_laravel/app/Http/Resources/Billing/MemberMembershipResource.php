@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Billing;
 
+use App\Http\Resources\Gym\BranchResource;
 use App\Http\Resources\User\UserResource;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -42,8 +43,55 @@ class MemberMembershipResource extends JsonResource
             'approved_by_admin_id' => $this->approved_by_admin_id,
             'member' => UserResource::make($this->whenLoaded('member')),
             'membership_plan' => MembershipPlanResource::make($this->whenLoaded('membershipPlan')),
+            'branch' => BranchResource::make($this->whenLoaded('branch')),
+            'approver' => UserResource::make($this->whenLoaded('approver')),
             'payments' => PaymentResource::collection($this->whenLoaded('payments')),
             'custom_fee_audit_logs' => CustomFeeAuditLogResource::collection($this->whenLoaded('customFeeAuditLogs')),
+            'latest_custom_fee_audit_log' => $this->whenLoaded(
+                'latestCustomFeeAuditLog',
+                fn () => $this->latestCustomFeeAuditLog ? [
+                    'id' => $this->latestCustomFeeAuditLog->id,
+                    'member_id' => $this->latestCustomFeeAuditLog->member_id,
+                    'member_membership_id' => $this->latestCustomFeeAuditLog->member_membership_id,
+                    'old_values' => $this->latestCustomFeeAuditLog->old_values,
+                    'new_values' => $this->latestCustomFeeAuditLog->new_values,
+                    'changed_by' => $this->latestCustomFeeAuditLog->changed_by,
+                    'changed_by_name' => $this->latestCustomFeeAuditLog->relationLoaded('changer')
+                        ? $this->latestCustomFeeAuditLog->changer?->name
+                        : null,
+                    'changer' => $this->latestCustomFeeAuditLog->relationLoaded('changer') && $this->latestCustomFeeAuditLog->changer ? [
+                        'id' => $this->latestCustomFeeAuditLog->changer->id,
+                        'name' => $this->latestCustomFeeAuditLog->changer->name,
+                    ] : null,
+                    'reason' => $this->latestCustomFeeAuditLog->reason,
+                    'changed_at' => $this->latestCustomFeeAuditLog->changed_at?->toIso8601String(),
+                ] : null,
+            ),
+            'commission_allocations' => $this->whenLoaded(
+                'commissionAllocations',
+                fn () => $this->commissionAllocations->map(fn ($allocation): array => [
+                    'id' => $allocation->id,
+                    'gym_id' => $allocation->gym_id,
+                    'branch_id' => $allocation->branch_id,
+                    'member_membership_id' => $allocation->member_membership_id,
+                    'recipient_user_id' => $allocation->recipient_user_id,
+                    'recipient_type' => $allocation->recipient_type,
+                    'category' => $allocation->category,
+                    'calculation_type' => $allocation->calculation_type,
+                    'value' => (float) $allocation->value,
+                    'recurrence' => $allocation->recurrence,
+                    'commissionable_extra_amount' => (float) $allocation->commissionable_extra_amount,
+                    'expected_commission_amount' => (float) $allocation->expected_commission_amount,
+                    'status' => $allocation->status,
+                    'recipient' => $allocation->relationLoaded('recipient') && $allocation->recipient ? [
+                        'id' => $allocation->recipient->id,
+                        'name' => $allocation->recipient->name,
+                        'email' => $allocation->recipient->email,
+                        'phone' => $allocation->recipient->phone,
+                        'avatar' => $allocation->recipient->avatar,
+                    ] : null,
+                ])->values()->all(),
+            ),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
         ];

@@ -68,6 +68,8 @@ class GymReportService
             'trainers' => 'Trainer Performance Report',
             'custom-fees' => 'Custom Fee / Discount Report',
             'leads' => 'Lead / Trial Conversion Report',
+            'inactive-members' => 'Inactive Members Report',
+            'branch-comparison' => 'Branch Comparison Report',
         ];
     }
 
@@ -205,6 +207,10 @@ class GymReportService
                 ['label' => 'Trials', 'value' => $leads['summary_cards'][0]['value'], 'hint' => 'Lead funnel volume'],
                 ['label' => 'Branches', 'value' => $branchComparison['summary_cards'][0]['value'], 'hint' => 'Branches in scope'],
             ],
+            'charts' => [
+                'revenue' => $revenue['chart_series'] ?? [],
+                'attendance' => $attendance['chart_series'] ?? [],
+            ],
             'columns' => $branchComparison['columns'],
             'rows' => $branchComparison['rows'],
             'empty_state' => $branchComparison['empty_state'],
@@ -226,6 +232,11 @@ class GymReportService
             ->latest('paid_at')
             ->get();
 
+        $dailyRevenue = $payments
+            ->groupBy(fn (Payment $payment): string => optional($payment->paid_at)->format('Y-m-d') ?: '')
+            ->map(fn ($group): float => round((float) $group->sum('amount'), 2))
+            ->all();
+
         return [
             'key' => 'revenue',
             'title' => 'Revenue Report',
@@ -235,6 +246,9 @@ class GymReportService
                 ['label' => 'Payments', 'value' => (string) $payments->count()],
                 ['label' => 'Average Payment', 'value' => $this->money($payments->avg('amount'))],
             ],
+            'chart_series' => $this->buildDailySeries($filters['start_date'], $filters['end_date'], $dailyRevenue),
+            'chart_title' => 'Revenue Trend',
+            'chart_unit' => 'Rs',
             'columns' => ['Date', 'Member', 'Branch', 'Mode', 'Amount', 'Receipt'],
             'rows' => $payments->map(fn (Payment $payment): array => [
                 optional($payment->paid_at)->format('d M Y'),
@@ -391,10 +405,15 @@ class GymReportService
     private function attendanceReport(Gym $gym, array $filters): array
     {
         $attendance = $this->attendanceQuery($gym, $filters)
-            ->with(['member', 'branch'])
+            ->with(['member', 'branch', 'checkedInByUser:id,name'])
             ->whereBetween('checked_in_at', [$filters['start_date'], $filters['end_date']])
             ->latest('checked_in_at')
             ->get();
+
+        $dailyCheckIns = $attendance
+            ->groupBy(fn (AttendanceLog $log): string => optional($log->checked_in_at)->format('Y-m-d') ?: '')
+            ->map(fn ($group): float => (float) $group->count())
+            ->all();
 
         return [
             'key' => 'attendance',
@@ -406,13 +425,16 @@ class GymReportService
                 ['label' => 'Biometric Check-ins', 'value' => (string) $attendance->where('check_in_method', 'biometric')->count()],
                 ['label' => 'Manual Check-ins', 'value' => (string) $attendance->where('check_in_method', 'manual')->count()],
             ],
+            'chart_series' => $this->buildDailySeries($filters['start_date'], $filters['end_date'], $dailyCheckIns),
+            'chart_title' => 'Attendance Trend',
+            'chart_unit' => 'visits',
             'columns' => ['Check-in At', 'Member', 'Branch', 'Method', 'Checked In By'],
             'rows' => $attendance->map(fn (AttendanceLog $log): array => [
                 optional($log->checked_in_at)->format('d M Y H:i'),
                 $log->member?->name ?? 'Member',
                 $log->branch?->name ?? 'Branch',
                 strtoupper((string) $log->check_in_method),
-                (string) ($log->checked_in_by ?: 'System'),
+                $log->checkedInByUser?->name ?? 'System',
             ])->all(),
             'empty_state' => [
                 'title' => 'No attendance data',
@@ -424,7 +446,7 @@ class GymReportService
                 $log->member?->name ?? 'Member',
                 $log->branch?->name ?? 'Branch',
                 strtoupper((string) $log->check_in_method),
-                (string) ($log->checked_in_by ?: 'System'),
+                $log->checkedInByUser?->name ?? 'System',
             ])->all()),
         ];
     }
@@ -492,7 +514,7 @@ class GymReportService
     private function customFeeReport(Gym $gym, array $filters): array
     {
         $audits = $this->customFeeAuditQuery($gym, $filters)
-            ->with(['member', 'membership.membershipPlan', 'membership.branch'])
+            ->with(['member', 'membership.membershipPlan', 'membership.branch', 'changer:id,name'])
             ->whereBetween('changed_at', [$filters['start_date'], $filters['end_date']])
             ->latest('changed_at')
             ->get();
@@ -521,7 +543,7 @@ class GymReportService
                 $audit->membership?->branch?->name ?? 'Branch',
                 $audit->membership?->membershipPlan?->name ?? 'Plan',
                 $audit->reason ?: 'No reason',
-                (string) $audit->changed_by,
+                $audit->changer?->name ?? 'System',
             ])->all(),
             'empty_state' => [
                 'title' => 'No custom fee changes',
@@ -534,7 +556,7 @@ class GymReportService
                 $audit->membership?->branch?->name ?? 'Branch',
                 $audit->membership?->membershipPlan?->name ?? 'Plan',
                 $audit->reason ?: 'No reason',
-                (string) $audit->changed_by,
+                $audit->changer?->name ?? 'System',
             ])->all()),
         ];
     }
@@ -873,5 +895,32 @@ class GymReportService
         }
 
         return 'expiring-soon';
+    }
+
+    /**
+     * @param  array<string, float|int>  $dailyMap
+     * @return list<array{date: string, label: string, value: float}>
+     */
+    private function buildDailySeries($startDate, $endDate, array $dailyMap): array
+    {
+        $start = $startDate->copy()->startOfDay();
+        $end = $endDate->copy()->startOfDay();
+        if ($start->diffInDays($end) > 60) {
+            $start = $end->copy()->subDays(59);
+        }
+
+        $series = [];
+        $cursor = $start->copy();
+        while ($cursor->lte($end)) {
+            $iso = $cursor->format('Y-m-d');
+            $series[] = [
+                'date' => $iso,
+                'label' => $cursor->format('d M'),
+                'value' => round((float) ($dailyMap[$iso] ?? 0), 2),
+            ];
+            $cursor->addDay();
+        }
+
+        return $series;
     }
 }

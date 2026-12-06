@@ -54,4 +54,9 @@ class Announcement extends Model
     {
         return $this->hasMany(AnnouncementRecipient::class);
     }
+
+    public function readRecipients(): HasMany
+    {
+        return $this->hasMany(AnnouncementRecipient::class)->whereNotNull('read_at');
+    }
 }

@@ -38,6 +38,8 @@ class StoreBranchRequest extends FormRequest
             'weekly_off.*' => ['string', 'max:20'],
             'photo_urls' => ['nullable', 'array', 'max:10'],
             'photo_urls.*' => ['string', 'url', 'max:2048'],
+            'gallery_images' => ['nullable', 'array', 'max:10'],
+            'gallery_images.*' => ['file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:6144'],
             'facility_ids' => ['nullable', 'array'],
             'facility_ids.*' => ['integer', 'exists:facilities,id'],
             'is_active' => ['sometimes', 'boolean'],

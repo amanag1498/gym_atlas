@@ -65,31 +65,38 @@ class UpdateGymProfileRequest extends FormRequest
             'pricing_visible' => ['sometimes', 'boolean'],
             'trial_available' => ['sometimes', 'boolean'],
             'contact_visible' => ['sometimes', 'boolean'],
+            'women_friendly' => ['sometimes', 'boolean'],
+            'women_only' => ['sometimes', 'boolean'],
         ];
     }
 
     protected function prepareForValidation(): void
     {
-        $address = $this->input('address', $this->input('address_line'));
-        $showPricingInput = $this->has('show_pricing')
-            ? $this->input('show_pricing')
-            : $this->input('pricing_visible');
+        $merged = [];
 
-        $this->merge([
-            'address' => $address,
-            'address_line' => $address,
-            'show_pricing' => $showPricingInput,
-            'pricing_visible' => $showPricingInput,
-            'public_listing_enabled' => $this->has('public_listing_enabled')
-                ? $this->boolean('public_listing_enabled')
-                : $this->input('public_listing_enabled'),
-            'trial_available' => $this->has('trial_available')
-                ? $this->boolean('trial_available')
-                : $this->input('trial_available'),
-            'contact_visible' => $this->has('contact_visible')
-                ? $this->boolean('contact_visible')
-                : $this->input('contact_visible'),
-        ]);
+        if ($this->has('address') || $this->has('address_line')) {
+            $address = $this->input('address', $this->input('address_line'));
+            $merged['address'] = $address;
+            $merged['address_line'] = $address;
+        }
+
+        if ($this->has('show_pricing') || $this->has('pricing_visible')) {
+            $showPricingInput = $this->has('show_pricing')
+                ? $this->boolean('show_pricing')
+                : $this->boolean('pricing_visible');
+            $merged['show_pricing'] = $showPricingInput;
+            $merged['pricing_visible'] = $showPricingInput;
+        }
+
+        foreach (['public_listing_enabled', 'trial_available', 'contact_visible', 'women_friendly', 'women_only'] as $booleanField) {
+            if ($this->has($booleanField)) {
+                $merged[$booleanField] = $this->boolean($booleanField);
+            }
+        }
+
+        if ($merged !== []) {
+            $this->merge($merged);
+        }
     }
 
     public function withValidator(Validator $validator): void

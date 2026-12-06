@@ -194,7 +194,15 @@ class DemoLoginTest extends TestCase
             ->assertJsonPath('data.demo_admin_login_enabled', true)
             ->assertJsonMissingPath('data.demo_admin_login_email');
 
-        $response = $this->postJson('/api/public/auth/demo/login', $payload)
+        $settings->update(['force_upgrade_enabled' => true, 'admin_ios_min_build' => 2]);
+        $headers = ['X-Atlas-App' => 'admin', 'X-Client-Platform' => 'ios'];
+        $this->withHeaders([...$headers, 'X-App-Version-Code' => '1'])
+            ->postJson('/api/public/auth/demo/login', $payload)
+            ->assertStatus(426)
+            ->assertJsonPath('errors.minimum_build_number', 2);
+
+        $response = $this->withHeaders([...$headers, 'X-App-Version-Code' => '2'])
+            ->postJson('/api/public/auth/demo/login', $payload)
             ->assertOk()
             ->assertJsonPath('data.user.id', $owner->id)
             ->assertJsonPath('data.user.active_role', RoleName::GymOwner->value);

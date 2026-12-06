@@ -36,7 +36,7 @@ class AuditLogController extends Controller
             'You do not have permission to view audit logs.'
         );
 
-        if ($request->user()->hasRole(RoleName::GymStaff->value)) {
+        if ($request->user()->active_role === RoleName::GymStaff->value) {
             abort_unless(
                 $this->scopedPermissionResolver->hasCustomPermission($request->user(), 'view_reports', $gym->id, $branchScopeId),
                 403,
@@ -66,7 +66,7 @@ class AuditLogController extends Controller
             ->all();
         $branchScopeId = $branch?->id ?? (count($branchIds) === 1 ? $branchIds[0] : null);
         abort_unless($this->scopedPermissionResolver->hasPermission($request->user(), PermissionName::GymDashboardView->value, $gym->id, $branchScopeId), 403, 'You do not have permission to export audit logs.');
-        if ($request->user()->hasRole(RoleName::GymStaff->value)) {
+        if ($request->user()->active_role === RoleName::GymStaff->value) {
             abort_unless($this->scopedPermissionResolver->hasCustomPermission($request->user(), 'view_reports', $gym->id, $branchScopeId), 403);
         }
         $filters = $this->gymAuditLogService->parseFilters($request, $branch ? [(int) $branch->id] : $branchIds);

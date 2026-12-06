@@ -80,7 +80,7 @@ class GoogleAuthService
 
             return [
                 'token' => $user->createToken($deviceName)->plainTextToken,
-                'user' => $user->fresh(['roles', 'permissions']),
+                'user' => $user->fresh(['roles', 'permissions', 'gyms.branches', 'branches', 'staffAssignments.gym', 'staffAssignments.branch']),
             ];
         });
     }

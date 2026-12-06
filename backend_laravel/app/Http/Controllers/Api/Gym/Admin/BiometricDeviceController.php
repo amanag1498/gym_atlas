@@ -7,6 +7,7 @@ use App\Http\Requests\Biometric\EnrollMemberBiometricRequest;
 use App\Http\Requests\Biometric\StoreBiometricDeviceRequest;
 use App\Http\Requests\Biometric\UpdateBiometricDeviceRequest;
 use App\Models\BiometricDevice;
+use App\Models\BiometricDeviceEvent;
 use App\Models\BiometricMemberLink;
 use App\Models\Branch;
 use App\Models\MemberProfile;
@@ -15,6 +16,7 @@ use App\Services\Audit\AuditLogService;
 use App\Services\Authorization\ScopeResolver;
 use App\Services\Biometric\BiometricAdapterCatalog;
 use App\Services\Biometric\BiometricEnrollmentService;
+use App\Services\Biometric\BiometricEventIngestionService;
 use App\Services\Biometric\EbioServerClient;
 use Illuminate\Http\Request;
 
@@ -24,20 +26,88 @@ class BiometricDeviceController extends Controller
         private readonly ScopeResolver $scope,
         private readonly BiometricAdapterCatalog $catalog,
         private readonly BiometricEnrollmentService $enrollments,
+        private readonly BiometricEventIngestionService $ingestion,
         private readonly AuditLogService $audit,
     ) {}
 
     public function index(Request $request)
     {
         $gym = $this->scope->resolveGym($request, true);
-        $branchIds = $this->scope->branchesQuery($request->user())->where('gym_id', $gym->id)->pluck('branches.id');
-        $devices = BiometricDevice::query()->with('branch:id,name')->withCount('memberLinks')
-            ->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds)->latest()->get();
+        $selectedBranch = $this->scope->resolveBranch($request, false);
+        $branchIds = $selectedBranch
+            ? collect([(int) $selectedBranch->id])
+            : $this->scope->branchesQuery($request->user())->where('gym_id', $gym->id)->pluck('branches.id');
+
+        $devices = BiometricDevice::query()
+            ->with('branch:id,name')
+            ->withCount('memberLinks')
+            ->where('gym_id', $gym->id)
+            ->whereIn('branch_id', $branchIds)
+            ->latest()
+            ->get();
+
+        $recentEvents = BiometricDeviceEvent::query()
+            ->with([
+                'device:id,name,branch_id,adapter_key',
+                'branch:id,name',
+                'memberLink.memberProfile.user:id,name,email,phone,avatar',
+            ])
+            ->where('gym_id', $gym->id)
+            ->whereIn('branch_id', $branchIds)
+            ->latest()
+            ->take(30)
+            ->get();
 
         return $this->success([
             'adapters' => $this->catalog->all(),
             'devices' => $devices->map(fn (BiometricDevice $device): array => $this->devicePayload($device)),
+            'recent_events' => $recentEvents->map(fn (BiometricDeviceEvent $event): array => $this->eventPayload($event))->values(),
+            'device_instructions' => $devices->mapWithKeys(
+                fn (BiometricDevice $device): array => [$device->id => $this->enrollments->instructions($device)]
+            ),
         ], 'Biometric devices fetched successfully.');
+    }
+
+    public function resolveEvent(Request $request, BiometricDeviceEvent $event)
+    {
+        $gym = $this->scope->resolveGym($request, true);
+        abort_unless(
+            (int) $event->gym_id === (int) $gym->id
+                && $this->scope->canAccessBranch($request->user(), $event->branch_id),
+            404,
+        );
+
+        $data = $request->validate([
+            'member_id' => ['required', 'integer', 'exists:users,id'],
+        ]);
+
+        $profile = MemberProfile::query()
+            ->where('gym_id', $gym->id)
+            ->where('user_id', $data['member_id'])
+            ->firstOrFail();
+
+        $event = $this->ingestion->resolveUnmatched($event, $profile, $request->user());
+        $event->load(['device:id,name,branch_id,adapter_key', 'branch:id,name', 'memberLink.memberProfile.user:id,name,email,phone,avatar']);
+
+        $this->audit->log(
+            'gym.biometric_event.resolved',
+            'update',
+            $request,
+            $event,
+            $gym,
+            $event->branch,
+            context: [
+                'member_profile_id' => $profile->id,
+                'attendance_log_id' => $event->attendance_log_id,
+            ],
+        );
+
+        return $this->success(
+            $this->eventPayload($event),
+            $event->status === 'accepted'
+                ? 'Device user mapped and attendance recorded.'
+                : 'Device user mapped. Attendance result: '.$event->status.'.',
+        );
     }
 
     public function store(StoreBiometricDeviceRequest $request)
@@ -215,6 +285,46 @@ class BiometricDeviceController extends Controller
             'status' => $link->status, 'sync_error' => $link->sync_error,
             'enrolled_at' => $link->enrolled_at?->toIso8601String(),
             'last_synced_at' => $link->last_synced_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function eventPayload(BiometricDeviceEvent $event): array
+    {
+        $memberUser = $event->memberLink?->memberProfile?->user;
+
+        return [
+            'id' => $event->id,
+            'gym_id' => $event->gym_id,
+            'branch_id' => $event->branch_id,
+            'branch_name' => $event->branch?->name,
+            'biometric_device_id' => $event->biometric_device_id,
+            'biometric_member_link_id' => $event->biometric_member_link_id,
+            'attendance_log_id' => $event->attendance_log_id,
+            'vendor_event_id' => $event->vendor_event_id,
+            'external_user_id' => $event->external_user_id,
+            'event_type' => $event->event_type,
+            'modality' => $event->modality,
+            'direction' => $event->direction,
+            'status' => $event->status,
+            'error_message' => $event->error_message,
+            'occurred_at_device' => $event->occurred_at_device?->toIso8601String(),
+            'received_at' => $event->received_at?->toIso8601String(),
+            'device' => $event->device ? [
+                'id' => $event->device->id,
+                'name' => $event->device->name,
+                'branch_id' => $event->device->branch_id,
+                'adapter_key' => $event->device->adapter_key,
+            ] : null,
+            'member' => $memberUser ? [
+                'id' => $memberUser->id,
+                'name' => $memberUser->name,
+                'email' => $memberUser->email,
+                'phone' => $memberUser->phone,
+                'avatar' => $memberUser->avatar,
+            ] : null,
         ];
     }
 }

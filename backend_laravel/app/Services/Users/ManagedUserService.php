@@ -43,7 +43,13 @@ class ManagedUserService
 
             $this->activeRoleManager->ensureValidActiveRole($user);
 
-            return $user->fresh(['gyms', 'branches', 'roles', 'permissions']);
+            return $user->fresh([
+                'gyms',
+                'branches',
+                'roles',
+                'permissions',
+                'staffAssignments' => fn ($query) => $query->where('gym_id', $gym->id)->with(['gym', 'branch']),
+            ]);
         });
     }
 
@@ -60,7 +66,13 @@ class ManagedUserService
 
             $this->activeRoleManager->ensureValidActiveRole($user);
 
-            return $user->fresh(['gyms', 'branches', 'roles', 'permissions']);
+            return $user->fresh([
+                'gyms',
+                'branches',
+                'roles',
+                'permissions',
+                'staffAssignments' => fn ($query) => $query->where('gym_id', $gym->id)->with(['gym', 'branch']),
+            ]);
         });
     }
 

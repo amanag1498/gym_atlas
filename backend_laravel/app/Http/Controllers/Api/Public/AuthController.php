@@ -17,6 +17,15 @@ use Illuminate\Http\Request;
 
 class AuthController extends Controller
 {
+    private const AUTH_USER_RELATIONS = [
+        'roles',
+        'permissions',
+        'gyms.branches',
+        'branches',
+        'staffAssignments.gym',
+        'staffAssignments.branch',
+    ];
+
     public function __construct(
         private readonly GoogleAuthService $googleAuthService,
         private readonly FirebaseAuthService $firebaseAuthService,
@@ -30,6 +39,7 @@ class AuthController extends Controller
             idToken: $request->validated('id_token'),
             deviceName: $request->validated('device_name', 'flutter-app'),
         );
+        $session['user']->loadMissing(self::AUTH_USER_RELATIONS);
 
         return $this->success(
             AuthSessionResource::make($session),
@@ -53,6 +63,8 @@ class AuthController extends Controller
             );
         }
 
+        $session['user']->loadMissing(self::AUTH_USER_RELATIONS);
+
         return $this->success(
             AuthSessionResource::make($session),
             'Firebase login successful.',
@@ -61,7 +73,7 @@ class AuthController extends Controller
 
     public function me(Request $request)
     {
-        return $this->success(UserResource::make($request->user()));
+        return $this->success(UserResource::make($request->user()->load(self::AUTH_USER_RELATIONS)));
     }
 
     public function logout(Request $request)
@@ -83,7 +95,7 @@ class AuthController extends Controller
         );
 
         return $this->success(
-            UserResource::make($user->fresh(['roles', 'permissions'])),
+            UserResource::make($user->fresh(self::AUTH_USER_RELATIONS)),
             'Active role updated successfully.',
         );
     }

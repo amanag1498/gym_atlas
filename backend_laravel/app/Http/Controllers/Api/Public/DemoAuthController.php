@@ -109,7 +109,7 @@ class DemoAuthController extends Controller
         }
         $session = [
             'token' => $user->createToken($deviceName, ['role:'.($adminDemo ? RoleName::GymOwner->value : $appType)])->plainTextToken,
-            'user' => $user->fresh(['roles', 'permissions']),
+            'user' => $user->fresh(['roles', 'permissions', 'gyms.branches', 'branches', 'staffAssignments.gym', 'staffAssignments.branch']),
         ];
 
         Log::info('AUTH_DEMO_LOGIN_SUCCESS', [

@@ -45,6 +45,8 @@ class GymProfileManagementService
             'pricing_visible' => $showPricing,
             'trial_available' => Arr::exists($data, 'trial_available') ? (bool) $data['trial_available'] : (bool) $gym->trial_available,
             'contact_visible' => Arr::exists($data, 'contact_visible') ? (bool) $data['contact_visible'] : (bool) $gym->contact_visible,
+            'women_friendly' => Arr::exists($data, 'women_friendly') ? (bool) $data['women_friendly'] : (bool) $gym->women_friendly,
+            'women_only' => Arr::exists($data, 'women_only') ? (bool) $data['women_only'] : (bool) $gym->women_only,
         ];
 
         $requestedPublic = Arr::exists($data, 'public_listing_enabled')
@@ -192,6 +194,8 @@ class GymProfileManagementService
             'pricing_visible' => $showPricing,
             'trial_available' => Arr::exists($data, 'trial_available') ? (bool) $data['trial_available'] : (bool) $gym->trial_available,
             'contact_visible' => Arr::exists($data, 'contact_visible') ? (bool) $data['contact_visible'] : (bool) $gym->contact_visible,
+            'women_friendly' => Arr::exists($data, 'women_friendly') ? (bool) $data['women_friendly'] : (bool) $gym->women_friendly,
+            'women_only' => Arr::exists($data, 'women_only') ? (bool) $data['women_only'] : (bool) $gym->women_only,
         ];
 
         if (Arr::exists($data, 'public_listing_enabled')) {

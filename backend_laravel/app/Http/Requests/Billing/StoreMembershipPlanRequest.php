@@ -33,7 +33,8 @@ class StoreMembershipPlanRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
-        $plan = $this->route('plan');
+        $plan = $this->route('membershipPlan') ?? $this->route('plan');
+        $gymId = $this->input('gym_id') ?? $plan?->gym_id ?? ($this->header('X-Gym-Id') ? (int) $this->header('X-Gym-Id') : null);
         $billingType = (string) ($this->input('billing_type') ?: ($plan?->billing_type ?: (((float) ($plan?->plan_price ?? $this->input('plan_price', 0))) <= 0 ? 'free' : 'paid')));
         $billingPeriod = (string) ($this->input('billing_period') ?: ($plan?->billing_period ?: 'custom'));
         $intervalCount = max(1, (int) ($this->input('billing_interval_count') ?: ($plan?->billing_interval_count ?: 1)));
@@ -44,7 +45,7 @@ class StoreMembershipPlanRequest extends FormRequest
             $rawDurationDays
         );
 
-        $this->merge([
+        $merged = [
             'billing_type' => $billingType,
             'billing_period' => $billingPeriod,
             'billing_interval_count' => $intervalCount,
@@ -54,7 +55,13 @@ class StoreMembershipPlanRequest extends FormRequest
                 ? 0
                 : $this->input('joining_fee', $plan?->joining_fee ?? 0),
             'pt_included' => $this->boolean('pt_included', (bool) ($plan?->pt_included ?? false)),
-        ]);
+        ];
+
+        if ($gymId !== null) {
+            $merged['gym_id'] = $gymId;
+        }
+
+        $this->merge($merged);
     }
 
     public function withValidator(Validator $validator): void

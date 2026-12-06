@@ -68,7 +68,9 @@ class AnnouncementService
                 $this->deliverAnnouncement($announcement);
             }
 
-            return $announcement->loadCount('recipients');
+            return $announcement
+                ->load(['creator:id,name,email', 'branch:id,name'])
+                ->loadCount(['recipients', 'readRecipients']);
         });
     }
 

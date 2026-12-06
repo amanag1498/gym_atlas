@@ -7,17 +7,25 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Attendance\BiometricAttendanceRequest;
 use App\Http\Requests\Attendance\ManualAttendanceRequest;
 use App\Http\Resources\Attendance\AttendanceLogResource;
+use App\Http\Resources\User\UserResource;
+use App\Models\AttendanceCorrectionRequest;
 use App\Models\AttendanceLog;
+use App\Models\Branch;
 use App\Models\Gym;
 use App\Models\MemberMembership;
 use App\Models\MemberProfile;
 use App\Models\User;
+use App\Services\Attendance\AttendanceCorrectionService;
 use App\Services\Attendance\AttendanceService;
 use App\Services\Audit\AuditLogService;
 use App\Services\Authorization\ScopedPermissionResolver;
 use App\Services\Authorization\ScopeResolver;
 use App\Services\Members\GymMemberAccessService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class AttendanceController extends Controller
@@ -26,6 +34,7 @@ class AttendanceController extends Controller
         private readonly ScopeResolver $scopeResolver,
         private readonly ScopedPermissionResolver $scopedPermissionResolver,
         private readonly AttendanceService $attendanceService,
+        private readonly AttendanceCorrectionService $attendanceCorrectionService,
         private readonly AuditLogService $auditLogService,
         private readonly GymMemberAccessService $gymMemberAccessService,
     ) {}
@@ -33,14 +42,27 @@ class AttendanceController extends Controller
     public function index(Request $request)
     {
         $gym = $this->resolveGym($request);
-        $this->assertAttendanceViewAccess($request, $gym);
+        $scopedBranch = $this->scopeResolver->resolveBranch($request, false);
+        $this->assertAttendanceViewAccess($request, $gym, $scopedBranch?->id);
+        $searchInput = trim($request->string('member_search')->toString() ?: $request->string('search')->toString());
         $query = AttendanceLog::query()
             ->with(['member', 'checkedInByUser', 'branch'])
             ->where('gym_id', $gym->id)
             ->whereIn('branch_id', $this->accessibleBranchIds($request, $gym))
-            ->when($request->filled('branch_id'), fn ($builder) => $builder->where('branch_id', $request->integer('branch_id')))
+            ->when($request->filled('branch_id') || $scopedBranch, fn ($builder) => $builder->where('branch_id', $request->integer('branch_id') ?: $scopedBranch?->id))
             ->when($request->filled('member_id'), fn ($builder) => $builder->where('member_id', $request->integer('member_id')))
             ->when($request->filled('check_in_method'), fn ($builder) => $builder->where('check_in_method', $request->string('check_in_method')))
+            ->when($searchInput !== '', function ($builder) use ($searchInput): void {
+                $like = '%'.$searchInput.'%';
+                $hasPhone = Schema::hasColumn('users', 'phone');
+                $builder->whereHas('member', function ($memberQuery) use ($like, $hasPhone): void {
+                    $memberQuery->where('name', 'like', $like)
+                        ->orWhere('email', 'like', $like);
+                    if ($hasPhone) {
+                        $memberQuery->orWhere('phone', 'like', $like);
+                    }
+                });
+            })
             ->latest('checked_in_at');
 
         $this->applyAttendanceDateFilters($query, $request, $gym);
@@ -55,33 +77,42 @@ class AttendanceController extends Controller
         $gym = $this->resolveGym($request);
         $branch = $this->scopeResolver->resolveBranch($request);
         $this->assertAttendanceViewAccess($request, $gym, $branch?->id);
+        $scopedBranchIds = $branch ? [(int) $branch->id] : $this->accessibleBranchIds($request, $gym);
 
         [$dayStart, $dayEnd] = $this->attendanceService->localDayBounds($gym, $branch);
         $query = AttendanceLog::query()
             ->with(['member', 'checkedInByUser', 'branch'])
             ->where('gym_id', $gym->id)
-            ->whereBetween('checked_in_at', [$dayStart, $dayEnd]);
+            ->whereBetween('checked_in_at', [$dayStart, $dayEnd])
+            ->whereIn('branch_id', $scopedBranchIds);
 
-        if ($branch) {
-            $query->where('branch_id', $branch->id);
-        } else {
-            $query->whereIn('branch_id', $this->accessibleBranchIds($request, $gym));
-        }
-
+        $todaySearch = trim($request->string('member_search')->toString() ?: $request->string('search')->toString());
         $query
             ->when($request->filled('member_id'), fn ($builder) => $builder->where('member_id', $request->integer('member_id')))
             ->when($request->filled('check_in_method'), fn ($builder) => $builder->where('check_in_method', $request->string('check_in_method')->toString()))
-            ->when($request->filled('member_search'), function ($builder) use ($request): void {
-                $search = $request->string('member_search')->toString();
-                $builder->whereHas('member', fn ($memberQuery) => $memberQuery
-                    ->where('name', 'like', "%{$search}%")
-                    ->orWhere('email', 'like', "%{$search}%"));
+            ->when($todaySearch !== '', function ($builder) use ($todaySearch): void {
+                $like = '%'.$todaySearch.'%';
+                $hasPhone = Schema::hasColumn('users', 'phone');
+                $builder->whereHas('member', function ($memberQuery) use ($like, $hasPhone): void {
+                    $memberQuery->where('name', 'like', $like)
+                        ->orWhere('email', 'like', $like);
+                    if ($hasPhone) {
+                        $memberQuery->orWhere('phone', 'like', $like);
+                    }
+                });
             });
 
         $paginator = $query
             ->latest('checked_in_at')
             ->latest('id')
             ->paginate($request->integer('per_page', 20));
+
+        $currentPresence = $this->currentPresence($gym->id, $scopedBranchIds);
+        $pendingCorrectionsCount = AttendanceCorrectionRequest::query()
+            ->where('gym_id', $gym->id)
+            ->whereIn('branch_id', $scopedBranchIds)
+            ->where('status', 'pending')
+            ->count();
 
         return $this->successWithMeta([
             'count' => $paginator->total(),
@@ -96,7 +127,239 @@ class AttendanceController extends Controller
                 'to' => $paginator->lastItem(),
                 'total' => $paginator->total(),
             ],
+            'current_presence' => AttendanceLogResource::collection($currentPresence),
+            'pending_corrections_count' => $pendingCorrectionsCount,
         ], 'Today check-ins fetched successfully.');
+    }
+
+    public function checkout(Request $request, AttendanceLog $attendanceLog)
+    {
+        $gym = $this->resolveGym($request);
+        $this->assertAttendanceManageAccess($request, $gym, $attendanceLog->branch_id);
+        $branchIds = $this->accessibleBranchIds($request, $gym);
+        abort_unless(
+            (int) $attendanceLog->gym_id === (int) $gym->id
+                && in_array((int) $attendanceLog->branch_id, $branchIds, true),
+            404,
+        );
+
+        if ($attendanceLog->checked_out_at !== null) {
+            return $this->success(
+                AttendanceLogResource::make($attendanceLog->load(['member', 'checkedInByUser', 'branch'])),
+                'This attendance visit is already checked out.',
+            );
+        }
+
+        $before = $attendanceLog->toArray();
+        $checkoutAt = now();
+        if ($attendanceLog->attendance_window_ends_at?->lt($checkoutAt)) {
+            $checkoutAt = $attendanceLog->attendance_window_ends_at;
+        }
+
+        $attendanceLog->forceFill([
+            'checked_out_at' => $checkoutAt,
+            'last_presence_at' => $attendanceLog->check_in_method === 'smart_attendance'
+                ? $checkoutAt
+                : $attendanceLog->last_presence_at,
+        ])->save();
+
+        $this->auditLogService->log(
+            event: 'gym.attendance.checked_out',
+            action: 'update',
+            request: $request,
+            subject: $attendanceLog,
+            gym: $gym,
+            branch: $attendanceLog->branch,
+            oldValues: $before,
+            newValues: $attendanceLog->fresh()->toArray(),
+        );
+
+        $attendanceLog->load(['member', 'checkedInByUser', 'branch']);
+
+        return $this->success(
+            AttendanceLogResource::make($attendanceLog),
+            ($attendanceLog->member?->name ?? 'Member').' checked out successfully.',
+        );
+    }
+
+    public function corrections(Request $request)
+    {
+        $gym = $this->resolveGym($request);
+        $branch = $this->scopeResolver->resolveBranch($request);
+        $this->assertAttendanceViewAccess($request, $gym, $branch?->id);
+        $branchIds = $branch ? [(int) $branch->id] : $this->accessibleBranchIds($request, $gym);
+
+        $query = AttendanceCorrectionRequest::query()
+            ->with(['member', 'attendanceLog', 'requestedByUser', 'reviewedByUser', 'branch'])
+            ->where('gym_id', $gym->id)
+            ->whereIn('branch_id', $branchIds)
+            ->when($request->filled('branch_id'), fn ($builder) => $builder->where('branch_id', $request->integer('branch_id')))
+            ->when($request->filled('status'), fn ($builder) => $builder->where('status', $request->string('status')->toString()))
+            ->latest('created_at')
+            ->latest('id');
+
+        $paginator = $query->paginate((int) $request->integer('per_page', 15));
+
+        return $this->paginated(
+            $paginator,
+            $paginator->getCollection()->map(fn (AttendanceCorrectionRequest $correction): array => $this->correctionPayload($correction))->values(),
+            'Attendance correction requests fetched successfully.',
+        );
+    }
+
+    public function storeCorrection(Request $request)
+    {
+        $gym = $this->resolveGym($request);
+        $validated = $request->validate([
+            'gym_id' => ['nullable', 'integer', 'exists:gyms,id'],
+            'branch_id' => ['nullable', 'integer', 'exists:branches,id'],
+            'member_id' => ['required', 'integer', 'exists:users,id'],
+            'attendance_log_id' => ['nullable', 'integer', 'exists:attendance_logs,id'],
+            'requested_check_in_at' => ['required', 'date'],
+            'reason' => ['required', 'string', 'max:2000'],
+        ]);
+
+        if (! empty($validated['gym_id'])) {
+            abort_unless((int) $validated['gym_id'] === (int) $gym->id, 422, 'Selected gym does not match the active gym scope.');
+        }
+
+        $member = User::query()->findOrFail((int) $validated['member_id']);
+        $log = ! empty($validated['attendance_log_id'])
+            ? AttendanceLog::query()->findOrFail((int) $validated['attendance_log_id'])
+            : null;
+
+        $branch = $this->scopeResolver->resolveBranch($request, false);
+        if (! $branch) {
+            $fallbackBranchId = $log?->branch_id
+                ?? MemberProfile::query()
+                    ->where('gym_id', $gym->id)
+                    ->where('user_id', $member->id)
+                    ->value('branch_id');
+            if ($fallbackBranchId) {
+                $branch = Branch::query()->find($fallbackBranchId);
+            }
+        }
+        if (! $branch) {
+            throw ValidationException::withMessages([
+                'branch_id' => ['A branch scope is required for this request.'],
+            ]);
+        }
+
+        abort_unless((int) $branch->gym_id === (int) $gym->id, 422, 'Selected branch does not belong to the selected gym.');
+        abort_unless(in_array((int) $branch->id, $this->accessibleBranchIds($request, $gym), true), 403);
+        $this->assertAttendanceManageAccess($request, $gym, $branch->id);
+
+        $memberInGym = MemberProfile::query()
+            ->where('gym_id', $gym->id)
+            ->where('user_id', $member->id)
+            ->exists();
+        if (! $memberInGym) {
+            throw ValidationException::withMessages([
+                'member_id' => ['Selected member does not belong to this gym.'],
+            ]);
+        }
+
+        $correction = $this->attendanceCorrectionService->request(
+            gym: $gym,
+            branch: $branch,
+            member: $member,
+            requestedBy: $request->user(),
+            requestedCheckInAt: Carbon::parse($validated['requested_check_in_at']),
+            reason: $validated['reason'],
+            attendanceLog: $log,
+        );
+
+        $this->auditLogService->log(
+            event: 'gym.attendance.correction.requested',
+            action: 'create',
+            request: $request,
+            subject: $correction,
+            gym: $gym,
+            branch: $branch,
+            newValues: $correction->toArray(),
+        );
+
+        $correction->load(['member', 'attendanceLog', 'requestedByUser', 'reviewedByUser', 'branch']);
+
+        return $this->success(
+            $this->correctionPayload($correction),
+            'Attendance correction request submitted.',
+            201,
+        );
+    }
+
+    public function approveCorrection(Request $request, AttendanceCorrectionRequest $correction)
+    {
+        $gym = $this->resolveGym($request);
+        abort_unless((int) $correction->gym_id === (int) $gym->id, 404);
+        abort_unless(in_array((int) $correction->branch_id, $this->accessibleBranchIds($request, $gym), true), 403);
+        $this->assertAttendanceManageAccess($request, $gym, $correction->branch_id);
+
+        $validated = $request->validate([
+            'notes' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $oldValues = $correction->toArray();
+        $correction = $this->attendanceCorrectionService->approve(
+            $correction,
+            $request->user(),
+            $validated['notes'] ?? null,
+        );
+
+        $this->auditLogService->log(
+            event: 'gym.attendance.correction.approved',
+            action: 'update',
+            request: $request,
+            subject: $correction,
+            gym: $gym,
+            branch: $correction->branch,
+            oldValues: $oldValues,
+            newValues: $correction->toArray(),
+        );
+
+        $correction->loadMissing(['member', 'attendanceLog', 'requestedByUser', 'reviewedByUser', 'branch']);
+
+        return $this->success(
+            $this->correctionPayload($correction),
+            'Attendance correction approved.',
+        );
+    }
+
+    public function rejectCorrection(Request $request, AttendanceCorrectionRequest $correction)
+    {
+        $gym = $this->resolveGym($request);
+        abort_unless((int) $correction->gym_id === (int) $gym->id, 404);
+        abort_unless(in_array((int) $correction->branch_id, $this->accessibleBranchIds($request, $gym), true), 403);
+        $this->assertAttendanceManageAccess($request, $gym, $correction->branch_id);
+
+        $validated = $request->validate([
+            'notes' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $oldValues = $correction->toArray();
+        $correction = $this->attendanceCorrectionService->reject(
+            $correction,
+            $request->user(),
+            $validated['notes'] ?? null,
+        );
+
+        $this->auditLogService->log(
+            event: 'gym.attendance.correction.rejected',
+            action: 'update',
+            request: $request,
+            subject: $correction,
+            gym: $gym,
+            branch: $correction->branch,
+            oldValues: $oldValues,
+            newValues: $correction->toArray(),
+        );
+
+        $correction->loadMissing(['member', 'attendanceLog', 'requestedByUser', 'reviewedByUser', 'branch']);
+
+        return $this->success(
+            $this->correctionPayload($correction),
+            'Attendance correction rejected.',
+        );
     }
 
     public function manual(ManualAttendanceRequest $request)
@@ -270,8 +533,22 @@ class AttendanceController extends Controller
     private function assertAttendanceViewAccess(Request $request, Gym $gym, ?int $branchId = null): void
     {
         $user = $request->user();
+        $user->loadMissing(['gyms', 'branches']);
+        $branchId ??= $this->scopeResolver->resolveBranch($request, false)?->id;
 
-        if ($user->active_role === RoleName::GymStaff->value
+        if ($user->active_role === RoleName::GymStaff->value) {
+            $hasAccess = $this->scopedPermissionResolver->hasCustomPermission($user, 'manage_attendance', $gym->id, $branchId)
+                || $user->hasDirectPermission('attendance.view')
+                || $user->hasDirectPermission('attendance.manage');
+
+            if (! $hasAccess) {
+                throw new HttpException(403, 'You do not have attendance access for this scope.');
+            }
+
+            return;
+        }
+
+        if (! $this->scopedPermissionResolver->hasAnyPermission($user, ['attendance.view', 'attendance.manage'], $gym->id, $branchId)
             && ! $this->scopedPermissionResolver->hasCustomPermission($user, 'manage_attendance', $gym->id, $branchId)) {
             throw new HttpException(403, 'You do not have attendance access for this scope.');
         }
@@ -279,7 +556,14 @@ class AttendanceController extends Controller
 
     private function assertAttendanceManageAccess(Request $request, Gym $gym, ?int $branchId = null): void
     {
-        $this->assertAttendanceViewAccess($request, $gym, $branchId);
+        $user = $request->user()->loadMissing(['gyms', 'branches']);
+        $branchId ??= $this->scopeResolver->resolveBranch($request, false)?->id;
+        $canManage = $user->active_role === RoleName::GymStaff->value
+            ? $user->hasDirectPermission('attendance.manage')
+                || $this->scopedPermissionResolver->hasCustomPermission($user, 'manage_attendance', $gym->id, $branchId)
+            : $this->scopedPermissionResolver->hasPermission($user, 'attendance.manage', $gym->id, $branchId);
+
+        abort_unless($canManage, 403, 'You do not have permission to manage attendance for this scope.');
     }
 
     /**
@@ -292,5 +576,68 @@ class AttendanceController extends Controller
             ->pluck('branches.id')
             ->map(fn (mixed $id): int => (int) $id)
             ->all();
+    }
+
+    /**
+     * @param  list<int>  $branchIds
+     * @return Collection<int, AttendanceLog>
+     */
+    private function currentPresence(int $gymId, array $branchIds): Collection
+    {
+        return AttendanceLog::query()
+            ->with(['member', 'branch', 'checkedInByUser', 'smartAttendanceHub'])
+            ->where('gym_id', $gymId)
+            ->whereIn('branch_id', $branchIds)
+            ->whereNull('checked_out_at')
+            ->where('checked_in_at', '>=', now()->subHours(6))
+            ->where(function ($query): void {
+                $query->where('check_in_method', '!=', 'smart_attendance')
+                    ->orWhere(function ($smart): void {
+                        $smart->where('check_in_method', 'smart_attendance')
+                            ->where('last_presence_at', '>', now()->subHours(2));
+                    });
+            })
+            ->latest('checked_in_at')
+            ->get()
+            ->unique('member_id')
+            ->values();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function correctionPayload(AttendanceCorrectionRequest $correction): array
+    {
+        return [
+            'id' => $correction->id,
+            'attendance_log_id' => $correction->attendance_log_id,
+            'gym_id' => $correction->gym_id,
+            'branch_id' => $correction->branch_id,
+            'member_id' => $correction->member_id,
+            'requested_by' => $correction->requested_by,
+            'reviewed_by' => $correction->reviewed_by,
+            'status' => $correction->status,
+            'reason' => $correction->reason,
+            'requested_check_in_at' => $correction->requested_check_in_at?->toIso8601String(),
+            'reviewed_at' => $correction->reviewed_at?->toIso8601String(),
+            'created_at' => $correction->created_at?->toIso8601String(),
+            'updated_at' => $correction->updated_at?->toIso8601String(),
+            'branch' => $correction->branch ? [
+                'id' => $correction->branch->id,
+                'name' => $correction->branch->name,
+            ] : null,
+            'member' => $correction->member ? UserResource::make($correction->member) : null,
+            'attendance_log' => $correction->attendanceLog ? AttendanceLogResource::make($correction->attendanceLog) : null,
+            'requested_by_user' => $correction->requestedByUser ? [
+                'id' => $correction->requestedByUser->id,
+                'name' => $correction->requestedByUser->name,
+                'email' => $correction->requestedByUser->email,
+            ] : null,
+            'reviewed_by_user' => $correction->reviewedByUser ? [
+                'id' => $correction->reviewedByUser->id,
+                'name' => $correction->reviewedByUser->name,
+                'email' => $correction->reviewedByUser->email,
+            ] : null,
+        ];
     }
 }

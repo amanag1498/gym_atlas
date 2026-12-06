@@ -34,6 +34,7 @@ class GymAuditLogResource extends JsonResource
                 'id' => $this->branch->id,
                 'name' => $this->branch->name,
             ] : null,
+            'context' => $auditLogService->sanitizeValue($this->context ?? []),
             'old_values' => $auditLogService->sanitizeValue($this->old_values ?? []),
             'new_values' => $auditLogService->sanitizeValue($this->new_values ?? []),
             'occurred_at' => ($this->occurred_at ?? $this->created_at)?->toIso8601String(),

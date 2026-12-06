@@ -6,7 +6,9 @@
         $paymentModes = ['cash' => 'Cash', 'upi' => 'UPI', 'card' => 'Card', 'bank' => 'Bank'];
         $isCancelled = $membership->status === 'cancelled';
         $isFrozen = $membership->status === 'frozen';
-        $isExpired = $membership->status === 'expired';
+        $isExpired = $membership->status === 'expired'
+            || ($membership->status === 'active' && $membership->expiry_date && $membership->expiry_date->isPast());
+        $canPause = $membership->status === 'active' && ! $isExpired;
         $hasDue = (float) $membership->due_amount > 0;
         $hasCredit = (float) $membership->due_amount < 0;
         $creditAmount = abs((float) $membership->due_amount);
@@ -18,6 +20,30 @@
             $renewalStartDate = today();
         }
         $renewalProjectedEnd = $renewalStartDate->copy()->addDays((int) ($plan?->duration_days ?? 0));
+        $renewDefaultPlanPrice = (float) ($plan?->plan_price ?? $membership->default_plan_price);
+        $renewCustomFeeEnabled = (bool) old('custom_fee_enabled', $membership->custom_fee_enabled);
+        $renewCustomFeeAmount = old('custom_fee_amount', $membership->custom_fee_enabled ? (float) $membership->custom_fee_amount : $renewDefaultPlanPrice);
+        $renewDiscountType = (string) old('discount_type', $membership->discount_type ?? 'none');
+        $renewDiscountAmount = old('discount_amount', (float) $membership->discount_amount);
+        $renewPtCustomFee = old('pt_custom_fee', (float) $membership->pt_custom_fee);
+        $renewCustomFeeReason = old('custom_fee_reason', $membership->custom_fee_reason ?: ($membership->custom_fee_enabled ? 'Carried forward from previous cycle' : ''));
+        $renewEffectiveBase = $renewCustomFeeEnabled ? (float) $renewCustomFeeAmount : $renewDefaultPlanPrice;
+        $renewDiscountValue = match ($renewDiscountType) {
+            'percentage' => round($renewEffectiveBase * ((float) $renewDiscountAmount / 100), 2),
+            'fixed' => (float) $renewDiscountAmount,
+            default => 0.0,
+        };
+        $renewPayable = max(0, round(($renewEffectiveBase - $renewDiscountValue) + (float) $renewPtCustomFee, 2));
+        $renewAmountPaid = (float) old('amount_paid', 0);
+        $renewBalanceDue = round($renewPayable - $renewAmountPaid, 2);
+        $recurringCommissionsCount = $commissionAllocations->where('recurrence', 'recurring')->count();
+        $hasPreviousCommercialAdjustments = (bool) $membership->custom_fee_enabled
+            || (float) $membership->pt_custom_fee > 0
+            || (float) $membership->discount_amount > 0
+            || $recurringCommissionsCount > 0;
+        $openRenewPricingOverrides = $renewCustomFeeEnabled
+            || ($renewDiscountType !== 'none' && (float) $renewDiscountAmount > 0)
+            || $errors->hasAny(['custom_fee_enabled', 'custom_fee_amount', 'discount_type', 'discount_amount', 'custom_fee_reason']);
         $overviewHref = route('web.gym.memberships.show', ['membership' => $membership->id] + request()->except(['flow', 'action']));
         $workspaceHref = route('web.gym.memberships.show', ['membership' => $membership->id] + request()->except('action') + ['flow' => 'lifecycle']);
         $lifecycleHref = fn (string $action, string $anchor) => route('web.gym.memberships.show', [
@@ -38,6 +64,15 @@
                             <h1 class="text-2xl font-semibold tracking-tight">{{ $membership->member?->name ?? 'Member' }}</h1>
                             <x-status-badge :label="ucfirst((string) $membership->status)" :tone="$isCancelled ? 'danger' : (($isFrozen || $isExpired) ? 'warning' : 'success')" />
                             <x-status-badge :label="ucfirst((string) $membership->payment_status)" :tone="$hasDue ? 'warning' : 'info'" />
+                            @if ($membership->custom_fee_enabled)
+                                <x-status-badge :label="'Custom fee ₹'.number_format((float) $membership->custom_fee_amount, 2)" tone="info" />
+                            @endif
+                            @if ((float) $membership->pt_custom_fee > 0)
+                                <x-status-badge :label="'PT ₹'.number_format((float) $membership->pt_custom_fee, 2)" tone="verified" />
+                            @endif
+                            @if ((float) $membership->discount_amount > 0)
+                                <x-status-badge :label="'Discount '.($membership->discount_type === 'percentage' ? number_format((float) $membership->discount_amount, 2).'%' : '₹'.number_format((float) $membership->discount_amount, 2))" tone="warning" />
+                            @endif
                         </div>
                         <p class="mt-1 text-sm text-slate-300">{{ $plan?->name ?? 'Membership' }} #{{ $membership->id }} · {{ $membership->branch?->name ?? 'Gym-wide' }}</p>
                     </div>
@@ -58,7 +93,7 @@
                             <x-action-button as="a" href="{{ $lifecycleHref('renew', 'renew-membership') }}">Renew</x-action-button>
                             @if ($isFrozen)
                                 <x-action-button as="a" variant="secondary" href="{{ $lifecycleHref('reactivate', 'status-control') }}">Resume</x-action-button>
-                            @elseif (! $isCancelled)
+                            @elseif ($canPause)
                                 <x-action-button as="a" variant="secondary" href="{{ $lifecycleHref('freeze', 'status-control') }}">Pause</x-action-button>
                             @endif
                             @if (! $isCancelled)
@@ -178,6 +213,7 @@
                 <p class="text-xs font-semibold uppercase tracking-[0.16em] text-sky-700 dark:text-sky-300">Recommended next action</p>
                 <p class="mt-1 text-sm font-medium">
                     @if ($isCancelled) Renew this closed membership to create a new cycle.
+                    @elseif ($isExpired) Renew this expired membership to start the next cycle.
                     @elseif ($isFrozen) Reactivate the membership when the member returns.
                     @elseif ($hasDue) Collect ₹{{ number_format((float) $membership->due_amount, 2) }} before the due checkpoint.
                     @elseif ($hasCredit) Review the ₹{{ number_format($creditAmount, 2) }} member credit before renewal.
@@ -202,7 +238,7 @@
                         <x-action-button as="a" href="{{ $lifecycleHref('renew', 'renew-membership') }}">Renew</x-action-button>
                         @if ($isFrozen)
                             <x-action-button as="a" variant="secondary" href="{{ $lifecycleHref('reactivate', 'reactivate-membership') }}">Resume Membership</x-action-button>
-                        @elseif (! $isCancelled)
+                        @elseif ($canPause)
                             <x-action-button as="a" variant="secondary" href="{{ $lifecycleHref('freeze', 'pause-membership') }}">Pause Membership</x-action-button>
                         @endif
                         @if (! $isCancelled)
@@ -355,7 +391,7 @@
             @endif
 
             <div class="space-y-6">
-                @if ($focusLifecycle && $lifecycleAction)
+                @if ($focusLifecycle)
                 <x-premium-card class="p-5" id="lifecycle-workspace">
                     <div class="space-y-4">
                         @if ($canCollectPayments && in_array($lifecycleAction, [null, 'payment'], true))
@@ -426,27 +462,144 @@
 
                         @if ($canManageMemberships)
                             @if (in_array($lifecycleAction, [null, 'renew'], true))
-                            <details class="group rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/60" id="renew-membership" @if ($lifecycleAction === 'renew') open @endif>
+                            <details class="group rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/60" id="renew-membership" @if ($lifecycleAction === 'renew' || ($lifecycleAction === null && ($isExpired || $isCancelled))) open @endif>
                                 <summary class="flex cursor-pointer list-none items-center justify-between gap-3">
                                     <p class="text-sm font-semibold text-slate-950 dark:text-white">Renew membership</p>
                                     <span class="text-xs font-medium text-slate-500 transition group-open:rotate-180 dark:text-slate-400">⌄</span>
                                 </summary>
 
-                                <form method="POST" action="{{ route('web.gym.memberships.renew', ['membership' => $membership->id] + request()->query()) }}" class="mt-4 grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/70 md:grid-cols-2">
+                                <form id="renew-membership-form" method="POST" action="{{ route('web.gym.memberships.renew', ['membership' => $membership->id] + request()->query()) }}" data-default-plan-price="{{ $renewDefaultPlanPrice }}" data-can-edit-custom-fee="{{ $canEditCustomFee ? '1' : '0' }}" class="mt-4 grid gap-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/70 md:grid-cols-2">
                                     @csrf
-                                    <p class="md:col-span-2 text-sm text-slate-500 dark:text-slate-400">{{ $renewalStartDate->format('d M Y') }} – {{ $renewalProjectedEnd->format('d M Y') }} · joining fee waived</p>
-                                    <x-form-input type="date" name="start_date" label="New Cycle Start" :value="$renewalStartDate->format('Y-m-d')" required />
-                                    <x-form-input type="date" name="due_date" label="Due Date" :value="$renewalProjectedEnd->format('Y-m-d')" />
-                                    <x-form-input type="number" step="0.01" min="0" name="amount_paid" label="Initial Amount Paid" value="0" />
+                                    <div class="md:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/90 p-4 dark:border-slate-800 dark:bg-slate-900/70">
+                                        <div class="flex flex-wrap items-start justify-between gap-3">
+                                            <div>
+                                                <p class="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">Previous cycle & renewal window</p>
+                                                <p class="mt-1 font-semibold text-slate-950 dark:text-white">{{ $plan?->name ?? 'Membership' }} · {{ $renewalStartDate->format('d M Y') }} – {{ $renewalProjectedEnd->format('d M Y') }} · joining fee waived</p>
+                                                <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                                    Standard plan ₹{{ number_format($renewDefaultPlanPrice, 2) }} · Previous cycle payable ₹{{ number_format((float) $membership->final_payable_amount, 2) }}
+                                                </p>
+                                            </div>
+                                            <div class="flex flex-wrap gap-1.5">
+                                                <x-status-badge :label="'Base ₹'.number_format((float) $membership->default_plan_price, 2)" tone="neutral" />
+                                                @if ($membership->custom_fee_enabled)
+                                                    <x-status-badge :label="'Custom fee ₹'.number_format((float) $membership->custom_fee_amount, 2)" tone="info" />
+                                                @endif
+                                                @if ((float) $membership->pt_custom_fee > 0)
+                                                    <x-status-badge :label="'PT ₹'.number_format((float) $membership->pt_custom_fee, 2)" tone="verified" />
+                                                @endif
+                                                @if ((float) $membership->discount_amount > 0)
+                                                    <x-status-badge :label="'Discount '.($membership->discount_type === 'percentage' ? number_format((float) $membership->discount_amount, 2).'%' : '₹'.number_format((float) $membership->discount_amount, 2))" tone="warning" />
+                                                @endif
+                                                @if ($recurringCommissionsCount > 0)
+                                                    <x-status-badge :label="$recurringCommissionsCount.' recurring commission'.($recurringCommissionsCount === 1 ? '' : 's')" tone="info" />
+                                                @endif
+                                            </div>
+                                        </div>
+                                        @if ($hasPreviousCommercialAdjustments && $membership->custom_fee_reason)
+                                            <p class="mt-2 text-xs text-slate-600 dark:text-slate-300">Previous pricing note: {{ $membership->custom_fee_reason }}</p>
+                                        @endif
+                                    </div>
+
+                                    <x-form-input type="date" name="start_date" label="New Cycle Start" :value="old('start_date', $renewalStartDate->format('Y-m-d'))" required />
+                                    <x-form-input type="date" name="due_date" label="Due Date" :value="old('due_date', $renewalProjectedEnd->format('Y-m-d'))" />
+
+                                    <div class="md:col-span-2 grid gap-4 rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-900/50 lg:grid-cols-[minmax(0,1.25fr)_minmax(260px,0.75fr)]">
+                                        <div class="space-y-4">
+                                            <div>
+                                                <label for="renew_pt_custom_fee" class="panel-label">Personal Training / PT Fee (₹)</label>
+                                                <input id="renew_pt_custom_fee" type="number" inputmode="decimal" step="0.01" min="0" name="pt_custom_fee" value="{{ $renewPtCustomFee }}" class="panel-input" @disabled(! $canEditCustomFee)>
+                                                <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                                    @if ((float) $membership->pt_custom_fee > 0)
+                                                        Carried forward from ₹{{ number_format((float) $membership->pt_custom_fee, 2) }} on the previous cycle. Keep, adjust, or set to 0 for plan-only renewal.
+                                                    @else
+                                                        Optional PT or commissionable add-on for this renewed cycle.
+                                                    @endif
+                                                </p>
+                                                @error('pt_custom_fee') <p class="mt-1 text-xs text-rose-600">{{ $message }}</p> @enderror
+                                            </div>
+
+                                            <details class="rounded-xl border border-slate-200 bg-white px-3.5 py-3 dark:border-slate-800 dark:bg-slate-950/70" @if ($openRenewPricingOverrides) open @endif>
+                                                <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                                    <span>Custom member base price & discount</span>
+                                                    <span class="text-slate-400">⌄</span>
+                                                </summary>
+                                                <div class="mt-3 grid gap-3 sm:grid-cols-2">
+                                                    <div class="sm:col-span-2">
+                                                        <label class="flex cursor-pointer items-center gap-2.5 text-sm font-medium text-slate-800 dark:text-slate-200">
+                                                            <input type="hidden" name="custom_fee_enabled" value="0" @disabled(! $canEditCustomFee)>
+                                                            <input id="renew_custom_fee_enabled" type="checkbox" name="custom_fee_enabled" value="1" class="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500" @checked($renewCustomFeeEnabled) @disabled(! $canEditCustomFee)>
+                                                            <span>Override base plan price (standard ₹{{ number_format($renewDefaultPlanPrice, 2) }})</span>
+                                                        </label>
+                                                    </div>
+                                                    <div id="renew_custom_amount_group" @class(['sm:col-span-2', 'hidden' => ! $renewCustomFeeEnabled])>
+                                                        <label for="renew_custom_fee_amount" class="panel-label">Member Base Price (₹)</label>
+                                                        <input id="renew_custom_fee_amount" type="number" inputmode="decimal" step="0.01" min="0" name="custom_fee_amount" value="{{ $renewCustomFeeAmount }}" class="panel-input" @disabled(! $canEditCustomFee)>
+                                                        @error('custom_fee_amount') <p class="mt-1 text-xs text-rose-600">{{ $message }}</p> @enderror
+                                                    </div>
+                                                    <div>
+                                                        <label for="renew_discount_type" class="panel-label">Discount Type</label>
+                                                        <select id="renew_discount_type" name="discount_type" class="panel-select" @disabled(! $canEditCustomFee)>
+                                                            <option value="none" @selected($renewDiscountType === 'none')>No discount</option>
+                                                            <option value="fixed" @selected($renewDiscountType === 'fixed')>Fixed (₹)</option>
+                                                            <option value="percentage" @selected($renewDiscountType === 'percentage')>Percentage (%)</option>
+                                                        </select>
+                                                    </div>
+                                                    <div id="renew_discount_amount_group" @class(['hidden' => $renewDiscountType === 'none'])>
+                                                        <label for="renew_discount_amount" class="panel-label">Discount Amount <span id="renew_discount_unit">{{ $renewDiscountType === 'percentage' ? '(%)' : '(₹)' }}</span></label>
+                                                        <input id="renew_discount_amount" type="number" inputmode="decimal" step="0.01" min="0" name="discount_amount" value="{{ $renewDiscountAmount }}" class="panel-input" @disabled(! $canEditCustomFee)>
+                                                        @error('discount_amount') <p class="mt-1 text-xs text-rose-600">{{ $message }}</p> @enderror
+                                                    </div>
+                                                    <div class="sm:col-span-2">
+                                                        <label for="renew_custom_fee_reason" class="panel-label">Pricing Reason / Note</label>
+                                                        <input id="renew_custom_fee_reason" type="text" name="custom_fee_reason" value="{{ $renewCustomFeeReason }}" class="panel-input" placeholder="Reason for custom fee, PT adjustment, or discount" @disabled(! $canEditCustomFee)>
+                                                        @error('custom_fee_reason') <p class="mt-1 text-xs text-rose-600">{{ $message }}</p> @enderror
+                                                    </div>
+                                                </div>
+                                            </details>
+                                            @unless ($canEditCustomFee)
+                                                <p class="text-xs text-amber-700 dark:text-amber-300">Pricing carries forward as shown. Custom fee edit permission is required to modify PT or custom pricing.</p>
+                                            @endunless
+                                        </div>
+
+                                        <div class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+                                            <p class="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">New cycle price summary</p>
+                                            <dl class="mt-3 space-y-2 text-sm">
+                                                <div class="flex justify-between gap-2"><dt class="text-slate-500 dark:text-slate-400">Plan base</dt><dd id="renew_base_preview" class="font-medium text-slate-900 dark:text-white">₹{{ number_format($renewEffectiveBase, 2) }}</dd></div>
+                                                <div class="flex justify-between gap-2"><dt class="text-slate-500 dark:text-slate-400">Discount</dt><dd id="renew_discount_preview" class="font-medium text-slate-900 dark:text-white">−₹{{ number_format($renewDiscountValue, 2) }}</dd></div>
+                                                <div class="flex justify-between gap-2"><dt class="text-slate-500 dark:text-slate-400">Joining fee</dt><dd class="font-medium text-emerald-600 dark:text-emerald-400">₹0.00 (waived)</dd></div>
+                                                <div class="flex justify-between gap-2"><dt class="text-slate-500 dark:text-slate-400">PT / extra</dt><dd id="renew_pt_preview" class="font-medium text-slate-900 dark:text-white">₹{{ number_format((float) $renewPtCustomFee, 2) }}</dd></div>
+                                            </dl>
+                                            <div class="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+                                                <div class="flex items-baseline justify-between gap-2">
+                                                    <span class="text-sm font-semibold text-slate-700 dark:text-slate-200">Payable</span>
+                                                    <strong id="renew_payable_preview" class="text-lg font-semibold text-slate-950 dark:text-white">₹{{ number_format($renewPayable, 2) }}</strong>
+                                                </div>
+                                                <div class="mt-1.5 flex items-baseline justify-between gap-2 text-xs">
+                                                    <span id="renew_due_label" class="text-slate-500 dark:text-slate-400">{{ $renewBalanceDue < 0 ? 'Credit after payment' : 'Balance due' }}</span>
+                                                    <span id="renew_due_preview" class="font-semibold text-slate-700 dark:text-slate-200">₹{{ number_format(abs($renewBalanceDue), 2) }}</span>
+                                                </div>
+                                            </div>
+                                            <p id="renew_pricing_error" class="mt-2 hidden text-xs text-rose-600" role="alert"></p>
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <div class="flex items-center justify-between gap-2">
+                                            <label for="renew_amount_paid" class="panel-label">Initial Amount Paid</label>
+                                            <button type="button" id="renew_fill_full_payable" class="text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400">Use full payable</button>
+                                        </div>
+                                        <input id="renew_amount_paid" type="number" step="0.01" min="0" name="amount_paid" value="{{ old('amount_paid', 0) }}" class="panel-input">
+                                        @error('amount_paid') <p class="mt-1 text-xs text-rose-600">{{ $message }}</p> @enderror
+                                    </div>
                                     <x-form-select name="initial_payment_mode" label="Initial Payment Mode" :options="$paymentModes" />
-                                    <x-form-input type="datetime-local" name="paid_at" label="Payment Date" :value="now()->format('Y-m-d\\TH:i')" />
+                                    <x-form-input type="datetime-local" name="paid_at" label="Payment Date" :value="old('paid_at', now()->format('Y-m-d\\TH:i'))" />
                                     <div>
                                         <label class="panel-label">External Reference</label>
-                                        <input type="text" name="external_reference" class="panel-input" placeholder="Txn / receipt reference">
+                                        <input type="text" name="external_reference" value="{{ old('external_reference') }}" class="panel-input" placeholder="Txn / receipt reference">
                                     </div>
                                     <div class="md:col-span-2">
                                         <label class="panel-label">Renewal Notes</label>
-                                        <textarea name="payment_notes" class="panel-textarea" placeholder="Optional payment or renewal note"></textarea>
+                                        <textarea name="payment_notes" class="panel-textarea" placeholder="Optional payment or renewal note">{{ old('payment_notes') }}</textarea>
                                     </div>
                                     <div class="md:col-span-2">
                                         <x-action-button type="submit">Renew Membership</x-action-button>
@@ -479,7 +632,7 @@
                                             </div>
                                             <x-action-button type="submit">Resume & Extend Membership</x-action-button>
                                         </form>
-                                    @elseif (! $isCancelled && in_array($lifecycleAction, [null, 'freeze'], true))
+                                    @elseif ($canPause && in_array($lifecycleAction, [null, 'freeze'], true))
                                         <form id="pause-membership" method="POST" action="{{ route('web.gym.memberships.freeze', ['membership' => $membership->id] + request()->query()) }}" class="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/70">
                                             @csrf
                                             <div>
@@ -616,4 +769,93 @@
             </div>
         </div>
     </div>
+
+    <script>
+        window.panelOnLoad(() => {
+            const form = document.getElementById('renew-membership-form');
+            if (!form) return;
+
+            const money = (amount) => `₹${amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            const number = (value) => Number.parseFloat(value || '0') || 0;
+            const defaultPlanPrice = Number(form.dataset.defaultPlanPrice || '0');
+            const canEditCustomFee = form.dataset.canEditCustomFee === '1';
+
+            const fields = {
+                ptCustomFee: document.getElementById('renew_pt_custom_fee'),
+                customFeeEnabled: document.getElementById('renew_custom_fee_enabled'),
+                customFeeAmount: document.getElementById('renew_custom_fee_amount'),
+                customAmountGroup: document.getElementById('renew_custom_amount_group'),
+                discountType: document.getElementById('renew_discount_type'),
+                discountAmount: document.getElementById('renew_discount_amount'),
+                discountAmountGroup: document.getElementById('renew_discount_amount_group'),
+                discountUnit: document.getElementById('renew_discount_unit'),
+                amountPaid: document.getElementById('renew_amount_paid'),
+                fillFullPayable: document.getElementById('renew_fill_full_payable'),
+                basePreview: document.getElementById('renew_base_preview'),
+                discountPreview: document.getElementById('renew_discount_preview'),
+                ptPreview: document.getElementById('renew_pt_preview'),
+                payablePreview: document.getElementById('renew_payable_preview'),
+                dueLabel: document.getElementById('renew_due_label'),
+                duePreview: document.getElementById('renew_due_preview'),
+                error: document.getElementById('renew_pricing_error'),
+                submit: form.querySelector('button[type="submit"]'),
+            };
+
+            let latestPayable = 0;
+
+            const update = () => {
+                const customEnabled = Boolean(fields.customFeeEnabled?.checked);
+                const discountType = fields.discountType?.value || 'none';
+                const basePrice = customEnabled ? number(fields.customFeeAmount?.value) : defaultPlanPrice;
+                const discountInput = number(fields.discountAmount?.value);
+                const discount = discountType === 'percentage'
+                    ? Math.round(basePrice * discountInput) / 100
+                    : (discountType === 'fixed' ? discountInput : 0);
+                const ptFee = number(fields.ptCustomFee?.value);
+                const payable = Math.max(0, Math.round((basePrice - discount + ptFee) * 100) / 100);
+                const paid = number(fields.amountPaid?.value);
+                const balance = Math.round((payable - paid) * 100) / 100;
+                const invalidDiscount = discount > basePrice;
+
+                latestPayable = payable;
+
+                fields.customAmountGroup?.classList.toggle('hidden', !customEnabled);
+                if (fields.customFeeAmount) {
+                    fields.customFeeAmount.required = customEnabled && canEditCustomFee;
+                }
+                fields.discountAmountGroup?.classList.toggle('hidden', discountType === 'none');
+                if (fields.discountUnit) {
+                    fields.discountUnit.textContent = discountType === 'percentage' ? '(%)' : '(₹)';
+                }
+                if (fields.discountAmount) {
+                    fields.discountAmount.max = discountType === 'percentage' ? '100' : '';
+                    fields.discountAmount.setCustomValidity(invalidDiscount ? 'Discount exceeds the membership price.' : '');
+                }
+
+                if (fields.basePreview) fields.basePreview.textContent = money(basePrice);
+                if (fields.discountPreview) fields.discountPreview.textContent = `−${money(discount)}`;
+                if (fields.ptPreview) fields.ptPreview.textContent = money(ptFee);
+                if (fields.payablePreview) fields.payablePreview.textContent = money(payable);
+                if (fields.dueLabel) fields.dueLabel.textContent = balance < 0 ? 'Credit after payment' : 'Balance due';
+                if (fields.duePreview) fields.duePreview.textContent = money(Math.abs(balance));
+                if (fields.error) {
+                    fields.error.textContent = invalidDiscount ? 'The discount cannot exceed the base membership price.' : '';
+                    fields.error.classList.toggle('hidden', !invalidDiscount);
+                }
+                if (fields.submit) {
+                    fields.submit.disabled = invalidDiscount;
+                }
+            };
+
+            fields.fillFullPayable?.addEventListener('click', () => {
+                if (!fields.amountPaid) return;
+                fields.amountPaid.value = latestPayable.toFixed(2);
+                update();
+            });
+
+            form.addEventListener('input', update);
+            form.addEventListener('change', update);
+            update();
+        });
+    </script>
 @endsection

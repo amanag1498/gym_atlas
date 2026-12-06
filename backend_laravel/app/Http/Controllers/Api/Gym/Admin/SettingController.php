@@ -87,8 +87,11 @@ class SettingController extends Controller
 
     private function assertAccess(Request $request, int $gymId, ?int $branchId): void
     {
+        $user = $request->user();
+        $user->loadMissing(['gyms', 'branches']);
+
         abort_unless(
-            $this->scopedPermissionResolver->hasAnyPermission($request->user(), [
+            $this->scopedPermissionResolver->hasAnyPermission($user, [
                 PermissionName::GymDashboardView->value,
                 PermissionName::StaffManage->value,
             ], $gymId, $branchId),
@@ -96,14 +99,10 @@ class SettingController extends Controller
             'You do not have permission to manage settings.'
         );
 
-        if ($request->user()->hasRole(RoleName::GymStaff->value)) {
+        if ($user->active_role === RoleName::GymStaff->value) {
             abort_unless(
-                $this->scopedPermissionResolver->hasCustomPermission(
-                    $request->user(),
-                    'view_reports',
-                    $gymId,
-                    $branchId,
-                ),
+                $this->scopedPermissionResolver->hasCustomPermission($user, 'view_reports', $gymId, $branchId)
+                    || $this->scopedPermissionResolver->hasCustomPermission($user, 'manage_staff', $gymId, $branchId),
                 403,
                 'You do not have permission to manage settings.'
             );

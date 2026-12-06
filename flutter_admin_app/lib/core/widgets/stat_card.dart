@@ -26,11 +26,12 @@ class StatCard extends StatelessWidget {
     return PremiumCard(
       glowColor: accent,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Container(
-            width: 54,
-            height: 54,
+            width: 48,
+            height: 48,
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
@@ -44,12 +45,17 @@ class StatCard extends StatelessWidget {
             ),
             child: Icon(icon, color: accent),
           ),
-          const SizedBox(height: AppSpacing.lg),
-          Text(
-            value,
-            style: Theme.of(
-              context,
-            ).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800),
+          const SizedBox(height: AppSpacing.md),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: Theme.of(
+                context,
+              ).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800),
+            ),
           ),
           const SizedBox(height: AppSpacing.xs),
           Row(
@@ -57,6 +63,8 @@ class StatCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: AppColors.textSecondary,
                   ),
@@ -65,8 +73,13 @@ class StatCard extends StatelessWidget {
             ],
           ),
           if ((caption ?? '').trim().isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.sm),
-            Text(caption!, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              caption!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ],
         ],
       ),

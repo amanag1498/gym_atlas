@@ -102,7 +102,7 @@ class BranchController extends Controller
         $this->assertManageAllowed($request->user(), $gym, $branch);
 
         $oldValues = $branch->load('facilities')->toArray();
-        $branch = $this->branchManagementService->update($branch, $request->validated());
+        $branch = $this->branchManagementService->update($branch, $request->validated(), $request);
 
         $this->auditLogService->log(
             event: 'gym.branch.updated',
