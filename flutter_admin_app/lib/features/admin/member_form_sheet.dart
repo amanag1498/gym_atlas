@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -212,7 +213,7 @@ class _MemberFormSheetState extends State<_MemberFormSheet> {
     );
 
     final rawDob = _memberText(prefill['date_of_birth'] ?? profile['date_of_birth']);
-    final parsedDob = DateTime.tryParse(rawDob);
+    final parsedDob = tryParseIndiaDate(rawDob);
     _dobController = TextEditingController(
       text: parsedDob != null
           ? DateFormat('yyyy-MM-dd').format(parsedDob)
@@ -378,12 +379,13 @@ class _MemberFormSheetState extends State<_MemberFormSheet> {
 
   Future<void> _pickDob() async {
     if (_saving) return;
-    final parsed = DateTime.tryParse(_dobController.text.trim());
-    final now = DateTime.now();
+    final parsed = tryParseIndiaDate(_dobController.text.trim());
+    final now = indiaNow();
     final initial = parsed != null && !parsed.isAfter(now)
         ? parsed
         : DateTime(now.year - 25, now.month, now.day);
     final picked = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: initial,
       firstDate: DateTime(1920),

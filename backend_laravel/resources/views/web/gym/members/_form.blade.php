@@ -323,19 +323,21 @@
             const partialMonthFeeInput = document.getElementById('partial_month_fee');
             const ptCustomFeeInput = document.getElementById('pt_custom_fee');
 
+            const indiaToday = @js(now()->toDateString());
+
             const formatDate = (date) => {
-                const year = date.getFullYear();
-                const month = `${date.getMonth() + 1}`.padStart(2, '0');
-                const day = `${date.getDate()}`.padStart(2, '0');
+                const year = date.getUTCFullYear();
+                const month = `${date.getUTCMonth() + 1}`.padStart(2, '0');
+                const day = `${date.getUTCDate()}`.padStart(2, '0');
                 return `${year}-${month}-${day}`;
             };
 
             const addDays = (dateValue, days) => {
-                const base = dateValue ? new Date(`${dateValue}T00:00:00`) : new Date();
+                const base = new Date(`${dateValue || indiaToday}T00:00:00Z`);
                 if (Number.isNaN(base.getTime())) {
                     return '';
                 }
-                base.setDate(base.getDate() + Math.max(0, days));
+                base.setUTCDate(base.getUTCDate() + Math.max(0, days));
                 return formatDate(base);
             };
 
@@ -378,7 +380,7 @@
                 const durationDays = parseInt(selected.dataset.durationDays || '0', 10);
                 const planPrice = parseFloat(selected.dataset.planPrice || '0');
                 const joiningFee = parseFloat(selected.dataset.joiningFee || '0');
-                const startDate = startDateInput?.value || formatDate(new Date());
+                const startDate = startDateInput?.value || indiaToday;
                 const expiryDate = durationDays > 0 ? addDays(startDate, durationDays) : '';
                 const totalPayable = Math.max(0, planPrice + joiningFee);
 

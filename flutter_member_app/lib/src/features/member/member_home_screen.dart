@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -1990,12 +1991,12 @@ class _DashboardPage extends StatelessWidget {
   List<_WeeklyActivityDay> _weeklyActivityDays(
     List<Map<String, dynamic>> sessions,
   ) {
-    final today = DateTime.now();
-    final normalizedToday = DateTime(today.year, today.month, today.day);
+    final today = indiaNow();
+    final normalizedToday = indiaDateTime(today.year, today.month, today.day);
     return List<_WeeklyActivityDay>.generate(7, (index) {
       final day = normalizedToday.subtract(Duration(days: 6 - index));
       final count = sessions.where((session) {
-        final date = DateTime.tryParse(
+        final date = tryParseIndiaDate(
           session['session_date']?.toString() ?? '',
         );
         if (date == null) {
@@ -2018,8 +2019,8 @@ class _DashboardPage extends StatelessWidget {
   ) {
     final sortedHistory = [...history]
       ..sort((a, b) {
-        final aDate = DateTime.tryParse(a['session_date']?.toString() ?? '');
-        final bDate = DateTime.tryParse(b['session_date']?.toString() ?? '');
+        final aDate = tryParseIndiaDate(a['session_date']?.toString() ?? '');
+        final bDate = tryParseIndiaDate(b['session_date']?.toString() ?? '');
         return (bDate ?? DateTime.fromMillisecondsSinceEpoch(0)).compareTo(
           aDate ?? DateTime.fromMillisecondsSinceEpoch(0),
         );
@@ -2030,7 +2031,7 @@ class _DashboardPage extends StatelessWidget {
           session['plan_name']?.toString() ??
           session['workout_name']?.toString() ??
           'Workout session';
-      final date = DateTime.tryParse(session['session_date']?.toString() ?? '');
+      final date = tryParseIndiaDate(session['session_date']?.toString() ?? '');
       final calories = _roundedNumber(session['estimated_kcal']);
       final duration = _roundedNumber(session['duration_minutes']);
       final rawStatus = (session['status']?.toString() ?? '').toLowerCase();
@@ -2058,10 +2059,10 @@ class _DashboardPage extends StatelessWidget {
         sessions
             .map(
               (session) =>
-                  DateTime.tryParse(session['session_date']?.toString() ?? ''),
+                  tryParseIndiaDate(session['session_date']?.toString() ?? ''),
             )
             .whereType<DateTime>()
-            .map((date) => DateTime(date.year, date.month, date.day))
+            .map((date) => indiaDateTime(date.year, date.month, date.day))
             .toSet()
             .toList()
           ..sort((a, b) => b.compareTo(a));
@@ -2084,13 +2085,13 @@ class _DashboardPage extends StatelessWidget {
   }
 
   bool _isExpiringSoon(String? date) {
-    final parsed = DateTime.tryParse(date ?? '');
+    final parsed = tryParseIndiaDate(date ?? '');
     if (parsed == null) {
       return false;
     }
-    final now = DateTime.now();
+    final now = indiaNow();
     final diff = parsed
-        .difference(DateTime(now.year, now.month, now.day))
+        .difference(indiaDateTime(now.year, now.month, now.day))
         .inDays;
     return diff >= 0 && diff <= 7;
   }
@@ -5626,7 +5627,7 @@ class __WorkoutPageState extends State<_WorkoutPage>
         ...workoutStartPayload(
           workoutPlanId: selectedPlanId,
           workoutPlanDayId: (selectedDay?['id'] as num?)?.toInt(),
-          sessionDate: DateTime.now().toIso8601String().split('T').first,
+          sessionDate: indiaNow().toIso8601String().split('T').first,
         ),
         ...preWorkout,
       });
@@ -5647,8 +5648,8 @@ class __WorkoutPageState extends State<_WorkoutPage>
                       ?.toInt()
                 : null);
         _activeStartedAt =
-            DateTime.tryParse(data['started_at']?.toString() ?? '') ??
-            DateTime.now();
+            tryParseIndiaDate(data['started_at']?.toString() ?? '') ??
+            indiaNow();
         _activePlanDayLabel = _sessionDayLabel(data);
         _sessionExercises = _normalizeSessionExercises(data['exercises']);
         _showPrAchievement = false;
@@ -5692,7 +5693,7 @@ class __WorkoutPageState extends State<_WorkoutPage>
     try {
       final response = await widget.repository
           .completeWorkoutSession(sessionId, {
-            'completed_at': DateTime.now().toIso8601String(),
+            'completed_at': indiaNow().toIso8601String(),
             'notes': 'Completed from member app',
             'exercises': _buildCompletionPayload(),
           });
@@ -6179,7 +6180,7 @@ class __WorkoutPageState extends State<_WorkoutPage>
       _restExerciseIndex = exerciseIndex;
       _restRemainingSeconds = duration;
       _restTotalSeconds = duration;
-      _restEndsAt = DateTime.now().add(Duration(seconds: duration));
+      _restEndsAt = indiaNow().add(Duration(seconds: duration));
     });
     _restTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
@@ -6228,7 +6229,7 @@ class __WorkoutPageState extends State<_WorkoutPage>
   void _refreshRestTimerFromClock() {
     final endsAt = _restEndsAt;
     if (endsAt == null || !mounted) return;
-    final remaining = endsAt.difference(DateTime.now()).inSeconds;
+    final remaining = endsAt.difference(indiaNow()).inSeconds;
     if (remaining <= 0) {
       _restTimer?.cancel();
       setState(() {
@@ -6250,9 +6251,9 @@ class __WorkoutPageState extends State<_WorkoutPage>
     final endsAt = _restEndsAt;
     if (endsAt == null) return;
     final adjusted = endsAt.add(Duration(seconds: seconds));
-    _restEndsAt = adjusted.isAfter(DateTime.now())
+    _restEndsAt = adjusted.isAfter(indiaNow())
         ? adjusted
-        : DateTime.now().add(const Duration(seconds: 1));
+        : indiaNow().add(const Duration(seconds: 1));
     _restTotalSeconds = math.max(1, _restTotalSeconds + seconds);
     _refreshRestTimerFromClock();
     _scheduleRestNotification();
@@ -6277,7 +6278,7 @@ class __WorkoutPageState extends State<_WorkoutPage>
     setState(() {
       _workExerciseIndex = exerciseIndex;
       _workSetIndex = setIndex;
-      _workStartedAt = DateTime.now();
+      _workStartedAt = indiaNow();
       _workElapsedSeconds = 0;
     });
     _workTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -6351,10 +6352,10 @@ class __WorkoutPageState extends State<_WorkoutPage>
   }
 
   String _historyDurationLabel(Map<String, dynamic> session) {
-    final startedAt = DateTime.tryParse(
+    final startedAt = tryParseIndiaDate(
       session['started_at']?.toString() ?? '',
     );
-    final completedAt = DateTime.tryParse(
+    final completedAt = tryParseIndiaDate(
       session['completed_at']?.toString() ?? '',
     );
 
@@ -6510,8 +6511,8 @@ class __WorkoutPageState extends State<_WorkoutPage>
         setState(() {
           _activeSessionId = (data['id'] as num?)?.toInt();
           _activeStartedAt =
-              DateTime.tryParse(data['started_at']?.toString() ?? '') ??
-              DateTime.now();
+              tryParseIndiaDate(data['started_at']?.toString() ?? '') ??
+              indiaNow();
           _activePlanDayLabel = _sessionDayLabel(data);
           _sessionExercises = _normalizeSessionExercises(data['exercises']);
         });
@@ -6562,8 +6563,8 @@ class __WorkoutPageState extends State<_WorkoutPage>
       setState(() {
         _activeSessionId = (data['id'] as num?)?.toInt() ?? sessionId;
         _activeStartedAt =
-            DateTime.tryParse(data['started_at']?.toString() ?? '') ??
-            DateTime.now();
+            tryParseIndiaDate(data['started_at']?.toString() ?? '') ??
+            indiaNow();
         _activePlanDayLabel = _sessionDayLabel(data);
         _sessionExercises = _normalizeSessionExercises(data['exercises']);
       });
@@ -6578,19 +6579,19 @@ class __WorkoutPageState extends State<_WorkoutPage>
     final runtime = Map<String, dynamic>.from(
       session['runtime_state'] as Map? ?? const {},
     );
-    final endsAt = DateTime.tryParse(runtime['rest_ends_at']?.toString() ?? '');
+    final endsAt = tryParseIndiaDate(runtime['rest_ends_at']?.toString() ?? '');
     final exerciseIndex = (runtime['rest_exercise_index'] as num?)?.toInt();
     if (endsAt != null &&
         exerciseIndex != null &&
-        endsAt.isAfter(DateTime.now())) {
+        endsAt.isAfter(indiaNow())) {
       _restTimer?.cancel();
       setState(() {
         _restExerciseIndex = exerciseIndex;
         _restEndsAt = endsAt;
         _restTotalSeconds =
             (runtime['rest_total_seconds'] as num?)?.toInt() ??
-            endsAt.difference(DateTime.now()).inSeconds;
-        _restRemainingSeconds = endsAt.difference(DateTime.now()).inSeconds;
+            endsAt.difference(indiaNow()).inSeconds;
+        _restRemainingSeconds = endsAt.difference(indiaNow()).inSeconds;
       });
       _restTimer = Timer.periodic(
         const Duration(seconds: 1),
@@ -6599,7 +6600,7 @@ class __WorkoutPageState extends State<_WorkoutPage>
       _scheduleRestNotification();
     }
 
-    final workStartedAt = DateTime.tryParse(
+    final workStartedAt = tryParseIndiaDate(
       runtime['work_started_at']?.toString() ?? '',
     );
     final workExerciseIndex = (runtime['work_exercise_index'] as num?)?.toInt();

@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -67,9 +68,9 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
   @override
   void initState() {
     super.initState();
-    _checkIn = DateTime.tryParse(
+    _checkIn = tryParseIndiaDate(
       widget.prefill['checked_in_at']?.toString() ?? '',
-    )?.toLocal();
+    );
     _notes = TextEditingController(text: widget.prefill['notes']?.toString());
     final branches = widget.branches;
     final members = widget.members;
@@ -170,9 +171,10 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
   }
 
   Future<void> _pickCheckIn() async {
-    final now = DateTime.now();
+    final now = indiaNow();
     final initial = _checkIn ?? now;
     final date = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: initial,
       firstDate: DateTime(2000),
@@ -185,7 +187,7 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
     );
     if (time == null || !mounted) return;
     setState(
-      () => _checkIn = DateTime(
+      () => _checkIn = indiaDateTime(
         date.year,
         date.month,
         date.day,
@@ -365,24 +367,27 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
                       vertical: 4,
                     ),
                   ),
-                  child: ListTile(
-                    enabled: !_saving,
-                    onTap: _saving ? null : _pickCheckIn,
-                    leading: const Icon(Icons.schedule_rounded),
-                    title: Text(
-                      time == null
-                          ? 'Now'
-                          : DateFormat.yMMMd().add_jm().format(time),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: ListTile(
+                      enabled: !_saving,
+                      onTap: _saving ? null : _pickCheckIn,
+                      leading: const Icon(Icons.schedule_rounded),
+                      title: Text(
+                        time == null
+                            ? 'Now'
+                            : DateFormat.yMMMd().add_jm().format(time),
+                      ),
+                      trailing: time == null
+                          ? null
+                          : IconButton(
+                              tooltip: 'Use current time',
+                              onPressed: _saving
+                                  ? null
+                                  : () => setState(() => _checkIn = null),
+                              icon: const Icon(Icons.close_rounded),
+                            ),
                     ),
-                    trailing: time == null
-                        ? null
-                        : IconButton(
-                            tooltip: 'Use current time',
-                            onPressed: _saving
-                                ? null
-                                : () => setState(() => _checkIn = null),
-                            icon: const Icon(Icons.close_rounded),
-                          ),
                   ),
                 ),
                 TextField(

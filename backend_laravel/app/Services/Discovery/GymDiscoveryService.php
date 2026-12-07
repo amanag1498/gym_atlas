@@ -84,7 +84,7 @@ class GymDiscoveryService
     {
         $schedule = OperatingHours::normalize($timings, $weeklyOff);
 
-        return OperatingHours::isOpenNow($schedule, $timezone);
+        return OperatingHours::isOpenNow($schedule, config('app.timezone'));
     }
 
     private function decorateGym(Gym $gym, ?float $latitude = null, ?float $longitude = null): Gym
@@ -227,7 +227,6 @@ class GymDiscoveryService
     {
         if ($this->isLocationOpenNow(
             $gym->timings,
-            $gym->timezone,
             $gym->weekly_off ?? [],
             $gym->opening_time,
             $gym->closing_time,
@@ -238,7 +237,6 @@ class GymDiscoveryService
         return $gym->branches->contains(fn ($branch): bool => $branch->is_active
             && $this->isLocationOpenNow(
                 $branch->timings,
-                $branch->timezone ?: $gym->timezone,
                 $branch->weekly_off ?? [],
                 $branch->opening_time,
                 $branch->closing_time,
@@ -247,7 +245,6 @@ class GymDiscoveryService
 
     private function isLocationOpenNow(
         ?array $timings,
-        ?string $timezone,
         array $weeklyOff,
         ?string $openingTime,
         ?string $closingTime,
@@ -261,7 +258,7 @@ class GymDiscoveryService
             );
         }
 
-        return OperatingHours::isOpenNow($schedule, $timezone);
+        return OperatingHours::isOpenNow($schedule, config('app.timezone'));
     }
 
     private function paginateCollection(Collection $items, int $perPage, int $page): LengthAwarePaginator

@@ -70,12 +70,17 @@ class MemberController extends Controller
         $paginator = $query->paginate((int) $request->integer('per_page', 15));
         $this->engagementScoreService->enrichUsers($paginator->getCollection(), $gym->id);
         $paginator->getCollection()->each(function (User $member): void {
-            $currentMembershipId = $member->relationLoaded('memberMemberships')
-                ? $member->memberMemberships->first()?->id
+            $currentMembership = $member->relationLoaded('memberMemberships')
+                ? $member->memberMemberships->first()
                 : null;
+            $currentMembershipId = $currentMembership?->id;
             $member->setAttribute('current_membership_id', $currentMembershipId);
             if ($member->relationLoaded('memberProfile') && $member->memberProfile !== null) {
                 $member->memberProfile->setAttribute('current_membership_id', $currentMembershipId);
+                if ($currentMembership !== null && in_array($currentMembership->status, ['active', 'frozen'], true)) {
+                    $member->memberProfile->setAttribute('membership_expires_on', $currentMembership->expiry_date);
+                    $member->memberProfile->setAttribute('membership_status', $currentMembership->status);
+                }
             }
         });
 
@@ -330,10 +335,15 @@ class MemberController extends Controller
                 ->with('membershipPlan')
                 ->currentFirst(),
         ]);
-        $currentMembershipId = $member->memberMemberships->first()?->id;
+        $currentMembership = $member->memberMemberships->first();
+        $currentMembershipId = $currentMembership?->id;
         $member->setAttribute('current_membership_id', $currentMembershipId);
         $profile->loadMissing(['branch', 'assignedTrainer', 'fitnessGoals']);
         $profile->setAttribute('current_membership_id', $currentMembershipId);
+        if ($currentMembership !== null && in_array($currentMembership->status, ['active', 'frozen'], true)) {
+            $profile->setAttribute('membership_expires_on', $currentMembership->expiry_date);
+            $profile->setAttribute('membership_status', $currentMembership->status);
+        }
         $member->setRelation('memberProfile', $profile);
 
         return $this->success(

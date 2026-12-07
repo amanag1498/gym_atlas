@@ -224,7 +224,7 @@ class ProgressController extends Controller
         $validated = validator($request->query(), [
             'from' => ['nullable', 'date'], 'to' => ['nullable', 'date'], 'timezone' => ['nullable', 'timezone'],
         ])->validate();
-        $timezone = $validated['timezone'] ?? $request->user()->workoutPreference?->timezone ?? 'Asia/Kolkata';
+        $timezone = config('app.timezone');
         $to = isset($validated['to']) ? CarbonImmutable::parse($validated['to'], $timezone)->startOfDay() : CarbonImmutable::now($timezone)->startOfDay();
         $from = isset($validated['from']) ? CarbonImmutable::parse($validated['from'], $timezone)->startOfDay() : $to->subDays($defaultDays - 1);
         if ($from->gt($to) || $from->diffInDays($to) > 366) {

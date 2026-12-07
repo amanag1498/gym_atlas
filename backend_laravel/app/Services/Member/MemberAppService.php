@@ -752,11 +752,7 @@ class MemberAppService
         $membership = $this->attendanceMembershipFor($user, $profile);
         $gym = $profile?->gym ?? $membership?->gym;
         $branch = $profile?->branch ?? $membership?->branch;
-        $timezone = $branch?->timezone ?: $gym?->timezone ?: config('app.timezone', 'UTC');
-        if (! in_array($timezone, timezone_identifiers_list(), true)) {
-            $timezone = 'UTC';
-        }
-        $localToday = now()->timezone($timezone)->toDateString();
+        $localToday = now()->toDateString();
         $enabled = $user->is_active
             && $profile?->gym_id !== null
             && $profile->is_active
@@ -799,8 +795,8 @@ class MemberAppService
             ];
         }
 
-        $localStart = Carbon::parse($localToday, $timezone)->startOfDay()->setTimezone(config('app.timezone'));
-        $localEnd = Carbon::parse($localToday, $timezone)->endOfDay()->setTimezone(config('app.timezone'));
+        $localStart = Carbon::parse($localToday)->startOfDay();
+        $localEnd = Carbon::parse($localToday)->endOfDay();
 
         $todayCheckIn = AttendanceLog::query()
             ->where('member_id', $user->id)
@@ -952,13 +948,7 @@ class MemberAppService
 
     public function stepTimezoneFor(User $user, ?MemberProfile $profile = null): string
     {
-        $profile ??= $user->relationLoaded('memberProfile')
-            ? $user->memberProfile
-            : $this->memberProfileFor($user);
-
-        return $profile?->gym?->timezone
-            ?? $profile?->branch?->timezone
-            ?? config('app.timezone', 'UTC');
+        return config('app.timezone');
     }
 
     private function stepSummaryCacheKey(User $user, string $timezone): string

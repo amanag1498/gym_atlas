@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -465,13 +466,13 @@ class AppSearchField extends StatelessWidget {
 }
 
 String prettyDate(dynamic raw) {
-  final date = DateTime.tryParse(raw?.toString() ?? '');
+  final date = tryParseIndiaDate(raw?.toString() ?? '');
   if (date == null) return '--';
   return DateFormat('dd MMM yyyy').format(date);
 }
 
 String prettyDateTime(dynamic raw) {
-  final date = DateTime.tryParse(raw?.toString() ?? '');
+  final date = tryParseIndiaDate(raw?.toString() ?? '');
   if (date == null) return '--';
   return DateFormat('dd MMM, hh:mm a').format(date);
 }

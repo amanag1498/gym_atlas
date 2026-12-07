@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -231,11 +232,12 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
             }
 
             Future<void> pickScheduledFor() async {
-              final now = DateTime.now();
+              final now = indiaNow();
               final initial = scheduledFor != null && scheduledFor!.isAfter(now)
                   ? scheduledFor!
                   : now.add(const Duration(hours: 1));
               final date = await showDatePicker(
+                currentDate: indiaToday(),
                 context: context,
                 initialDate: initial,
                 firstDate: DateTime(now.year, now.month, now.day),
@@ -247,7 +249,7 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                 initialTime: TimeOfDay.fromDateTime(initial),
               );
               if (time == null || !context.mounted) return;
-              final combined = DateTime(
+              final combined = indiaDateTime(
                 date.year,
                 date.month,
                 date.day,
@@ -639,7 +641,7 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                                       'Provide exactly $expectedVarCount WhatsApp parameter value(s) (currently ${parsedParams.length}).';
                                 } else if (scheduledFor != null &&
                                     scheduledFor!.isBefore(
-                                      DateTime.now().subtract(
+                                      indiaNow().subtract(
                                         const Duration(minutes: 1),
                                       ),
                                     )) {
@@ -1288,7 +1290,7 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
         convMap['service_window_expires_at'] ??
         conversation['service_window_expires_at'];
     final expiresAt = rawExpiresAt != null
-        ? DateTime.tryParse(rawExpiresAt.toString())
+        ? tryParseIndiaDate(rawExpiresAt.toString())
         : null;
     final windowOpen =
         expiresAt != null && expiresAt.toUtc().isAfter(DateTime.now().toUtc());

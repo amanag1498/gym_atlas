@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:gym_flutter_core/diet_plan_meals_editor.dart';
@@ -535,12 +536,13 @@ class _TrainerDietPlanScreenState extends State<TrainerDietPlanScreen> {
                             ? null
                             : () async {
                                 final value = await showDatePicker(
+                                  currentDate: indiaToday(),
                                   context: context,
-                                  initialDate: startsOn ?? DateTime.now(),
-                                  firstDate: DateTime.now().subtract(
+                                  initialDate: startsOn ?? indiaNow(),
+                                  firstDate: indiaNow().subtract(
                                     const Duration(days: 365),
                                   ),
-                                  lastDate: DateTime.now().add(
+                                  lastDate: indiaNow().add(
                                     const Duration(days: 3650),
                                   ),
                                 );
@@ -563,15 +565,16 @@ class _TrainerDietPlanScreenState extends State<TrainerDietPlanScreen> {
                             ? null
                             : () async {
                                 final value = await showDatePicker(
+                                  currentDate: indiaToday(),
                                   context: context,
                                   initialDate:
-                                      endsOn ?? startsOn ?? DateTime.now(),
+                                      endsOn ?? startsOn ?? indiaNow(),
                                   firstDate:
                                       startsOn ??
-                                      DateTime.now().subtract(
+                                      indiaNow().subtract(
                                         const Duration(days: 365),
                                       ),
-                                  lastDate: DateTime.now().add(
+                                  lastDate: indiaNow().add(
                                     const Duration(days: 3650),
                                   ),
                                 );

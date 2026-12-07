@@ -124,7 +124,7 @@ class EventController extends Controller
                 $url,
                 'ATLAS EVENT',
                 $event->title,
-                $event->starts_at->timezone($event->timezone)->format('D, d M Y · g:i A'),
+                $event->starts_at->timezone(config('app.timezone'))->format('D, d M Y · g:i A'),
                 footer: 'Reserve your place · Powered by GymAtlas',
             )
             : $this->qrCodes->code($url);

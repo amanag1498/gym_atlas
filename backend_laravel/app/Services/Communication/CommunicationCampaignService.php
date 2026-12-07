@@ -33,7 +33,9 @@ class CommunicationCampaignService
                 'audience_type' => $data['audience_type'],
                 'audience_filters' => ['member_ids' => $data['member_ids'] ?? []],
                 'status' => 'draft',
-                'scheduled_for' => $data['scheduled_for'] ?? null,
+                'scheduled_for' => isset($data['scheduled_for'])
+                    ? Carbon::parse($data['scheduled_for'])->setTimezone(config('app.timezone'))
+                    : null,
                 'created_by_user_id' => $actor->id,
             ]);
 
@@ -113,7 +115,7 @@ class CommunicationCampaignService
     public function schedule(CommunicationCampaign $campaign, ?string $scheduledFor = null): CommunicationCampaign
     {
         abort_unless(in_array($campaign->status, ['draft', 'scheduled'], true), 422, 'Only a draft campaign can be scheduled.');
-        $targetTime = $scheduledFor ? Carbon::parse($scheduledFor) : ($campaign->scheduled_for ?? now());
+        $targetTime = $scheduledFor ? Carbon::parse($scheduledFor)->setTimezone(config('app.timezone')) : ($campaign->scheduled_for ?? now());
         $this->assertMarketingSendingWindow($campaign, $targetTime);
         $campaign->forceFill([
             'status' => 'scheduled',
@@ -243,9 +245,7 @@ class CommunicationCampaignService
         if (! $hasMarketing) {
             return;
         }
-        $timezone = $campaign->gym?->timezone
-            ?: (string) config('services.meta_whatsapp.platform_timezone', 'Asia/Kolkata');
-        $local = $targetTime->copy()->timezone($timezone);
+        $local = $targetTime->copy()->timezone(config('app.timezone'));
         $minute = ($local->hour * 60) + $local->minute;
         [$startHour, $startMinute] = array_map('intval', explode(':', (string) config('services.meta_whatsapp.quiet_hours_start', '21:00')));
         [$endHour, $endMinute] = array_map('intval', explode(':', (string) config('services.meta_whatsapp.quiet_hours_end', '08:00')));

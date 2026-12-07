@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'notification_preferences_sheet.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'dart:async';
@@ -970,7 +971,7 @@ class _TrainerHomeScreenState extends State<TrainerHomeScreen> {
       'created_at':
           map['created_at']?.toString() ??
           map['createdAt']?.toString() ??
-          DateTime.now().toIso8601String(),
+          indiaNow().toIso8601String(),
       'read_at': map['read_at']?.toString() ?? map['readAt']?.toString(),
       'pending': map['pending'] == true,
       'failed': map['failed'] == true,
@@ -1961,7 +1962,7 @@ class _TrainerHomeScreenState extends State<TrainerHomeScreen> {
     final memberName = member['name']?.toString() ?? 'Member';
     int? selectedTemplateId = (_templates.firstOrNull?['id'] as num?)?.toInt();
     final startDateController = TextEditingController(
-      text: DateTime.now().toIso8601String().split('T').first,
+      text: indiaNow().toIso8601String().split('T').first,
     );
     final notesController = TextEditingController();
     bool submitting = false;
@@ -8228,7 +8229,7 @@ class __WorkoutPageState extends State<_WorkoutPage> {
         if (relationshipId != null)
           'independent_trainer_member_relationship_id': relationshipId,
         'member_ids': <int>[memberId],
-        'starts_on': DateTime.now().toIso8601String().split('T').first,
+        'starts_on': indiaNow().toIso8601String().split('T').first,
       });
       if (!mounted) {
         return;
@@ -10480,7 +10481,7 @@ class _TrainerChatThreadScreenState extends State<_TrainerChatThreadScreen>
     final readAt =
         receipt['readAt']?.toString() ??
         receipt['read_at']?.toString() ??
-        DateTime.now().toIso8601String();
+        indiaNow().toIso8601String();
     setState(() {
       for (var index = 0; index < _messages.length; index++) {
         if (ids.contains(_messages[index]['id']?.toString())) {
@@ -10593,7 +10594,7 @@ class _TrainerChatThreadScreenState extends State<_TrainerChatThreadScreen>
       'recipient_id': widget.memberId,
       'body': body,
       'client_message_id': clientMessageId,
-      'created_at': DateTime.now().toIso8601String(),
+      'created_at': indiaNow().toIso8601String(),
       'pending': true,
     };
     _controller.clear();
@@ -13049,7 +13050,7 @@ Map<String, dynamic> _normalizeThreadMessage(dynamic value) {
     'created_at':
         map['created_at']?.toString() ??
         map['createdAt']?.toString() ??
-        DateTime.now().toIso8601String(),
+        indiaNow().toIso8601String(),
     'read_at': map['read_at']?.toString() ?? map['readAt']?.toString(),
     'pending': map['pending'] == true,
     'failed': map['failed'] == true,
@@ -13069,8 +13070,8 @@ String _chatMessageKey(Map<String, dynamic> message) {
 }
 
 int _compareChatMessages(Map<String, dynamic> a, Map<String, dynamic> b) {
-  final aTime = DateTime.tryParse(a['created_at']?.toString() ?? '');
-  final bTime = DateTime.tryParse(b['created_at']?.toString() ?? '');
+  final aTime = tryParseIndiaDate(a['created_at']?.toString() ?? '');
+  final bTime = tryParseIndiaDate(b['created_at']?.toString() ?? '');
   return (aTime ?? DateTime.fromMillisecondsSinceEpoch(0)).compareTo(
     bTime ?? DateTime.fromMillisecondsSinceEpoch(0),
   );
@@ -13084,25 +13085,25 @@ int? _intValue(dynamic value) {
 }
 
 String _chatTime(dynamic value) {
-  final parsed = DateTime.tryParse(value?.toString() ?? '');
+  final parsed = tryParseIndiaDate(value?.toString() ?? '');
   if (parsed == null) {
     return 'Just now';
   }
-  final local = parsed.toLocal();
+  final local = inIndia(parsed);
   final hour = local.hour.toString().padLeft(2, '0');
   final minute = local.minute.toString().padLeft(2, '0');
   return '$hour:$minute';
 }
 
 String _chatDayLabel(dynamic value) {
-  final parsed = DateTime.tryParse(value?.toString() ?? '');
+  final parsed = tryParseIndiaDate(value?.toString() ?? '');
   if (parsed == null) {
     return 'Today';
   }
-  final local = parsed.toLocal();
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final messageDay = DateTime(local.year, local.month, local.day);
+  final local = inIndia(parsed);
+  final now = indiaNow();
+  final today = indiaDateTime(now.year, now.month, now.day);
+  final messageDay = indiaDateTime(local.year, local.month, local.day);
   final difference = today.difference(messageDay).inDays;
   if (difference == 0) {
     return 'Today';

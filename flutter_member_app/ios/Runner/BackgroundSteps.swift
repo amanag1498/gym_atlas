@@ -114,7 +114,8 @@ final class BackgroundSteps {
         endBackgroundTask()
       }
       var calendar = Calendar(identifier: .gregorian)
-      calendar.timeZone = .current
+      guard let indiaTimeZone = TimeZone(identifier: "Asia/Kolkata") else { return }
+      calendar.timeZone = indiaTimeZone
       let now = Date()
       let today = calendar.startOfDay(for: now)
       guard let yesterday = calendar.date(byAdding: .day, value: -1, to: today) else { return }

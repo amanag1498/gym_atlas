@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:intl/intl.dart';
@@ -148,7 +149,7 @@ class _MemberNotificationsScreenState extends State<MemberNotificationsScreen> {
     try {
       await widget.repository.markNotificationRead(id);
       setState(() {
-        notification['read_at'] = DateTime.now().toIso8601String();
+        notification['read_at'] = indiaNow().toIso8601String();
       });
       await widget.onChanged();
     } catch (exception) {
@@ -211,7 +212,7 @@ class _MemberNotificationsScreenState extends State<MemberNotificationsScreen> {
     try {
       await widget.repository.markAllNotificationsRead();
       setState(() {
-        final now = DateTime.now().toIso8601String();
+        final now = indiaNow().toIso8601String();
         for (final item in _notifications) {
           item['read_at'] ??= now;
         }
@@ -1224,12 +1225,12 @@ class _NotificationCard extends StatelessWidget {
         notification['created_at']?.toString() ??
         notification['sent_at']?.toString() ??
         notification['updated_at']?.toString();
-    final date = DateTime.tryParse(value ?? '');
+    final date = tryParseIndiaDate(value ?? '');
     if (date == null) {
       return 'Just now';
     }
 
-    return DateFormat('dd MMM • hh:mm a').format(date.toLocal());
+    return DateFormat('dd MMM • hh:mm a').format(inIndia(date));
   }
 
   int? _gymInvitationId(Map<String, dynamic> notification) {

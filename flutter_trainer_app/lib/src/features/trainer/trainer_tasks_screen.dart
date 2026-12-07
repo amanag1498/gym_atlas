@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:intl/intl.dart';
@@ -59,7 +60,7 @@ class _TrainerTasksScreenState extends State<TrainerTasksScreen> {
     _followUpDateController = TextEditingController(
       text: DateFormat(
         'yyyy-MM-dd',
-      ).format(DateTime.now().add(const Duration(days: 1))),
+      ).format(indiaNow().add(const Duration(days: 1))),
     );
     _load();
   }
@@ -173,7 +174,7 @@ class _TrainerTasksScreenState extends State<TrainerTasksScreen> {
       _noteController.clear();
       _followUpDateController.text = DateFormat(
         'yyyy-MM-dd',
-      ).format(DateTime.now().add(const Duration(days: 1)));
+      ).format(indiaNow().add(const Duration(days: 1)));
       await _showSuccessOverlay(
         title: 'Follow-up saved',
         message: 'The trainer note is now in your coaching timeline.',
@@ -473,7 +474,7 @@ class _TrainerTasksScreenState extends State<TrainerTasksScreen> {
 List<Map<String, dynamic>> _todayFollowUps(
   List<Map<String, dynamic>> followUps,
 ) {
-  final today = DateUtils.dateOnly(DateTime.now());
+  final today = indiaToday();
   return followUps.where((note) {
     final date = _parseDate(note['follow_up_date']);
     return date != null && DateUtils.isSameDay(date, today);
@@ -483,7 +484,7 @@ List<Map<String, dynamic>> _todayFollowUps(
 List<Map<String, dynamic>> _overdueFollowUps(
   List<Map<String, dynamic>> followUps,
 ) {
-  final today = DateUtils.dateOnly(DateTime.now());
+  final today = indiaToday();
   return followUps.where((note) {
     final date = _parseDate(note['follow_up_date']);
     return date != null && date.isBefore(today);
@@ -495,7 +496,7 @@ String _followUpStatus(Map<String, dynamic> note) {
   if (date == null) {
     return 'pending';
   }
-  final today = DateUtils.dateOnly(DateTime.now());
+  final today = indiaToday();
   if (date.isBefore(today)) {
     return 'overdue';
   }
@@ -510,7 +511,7 @@ DateTime? _parseDate(dynamic value) {
   if (raw == null || raw.trim().isEmpty) {
     return null;
   }
-  return DateTime.tryParse(raw.trim());
+  return tryParseIndiaDate(raw.trim());
 }
 
 String _prettyDate(dynamic value) {

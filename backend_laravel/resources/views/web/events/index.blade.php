@@ -118,8 +118,8 @@
                                     <td>
                                         <div class="flex min-w-[250px] items-center gap-3">
                                             <div class="inline-flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-2xl bg-brand-50 text-brand-700 dark:bg-brand-500/10 dark:text-brand-300">
-                                                <span class="text-[10px] font-semibold uppercase">{{ $event->starts_at->timezone($event->timezone)->format('M') }}</span>
-                                                <span class="text-base font-bold leading-none">{{ $event->starts_at->timezone($event->timezone)->format('d') }}</span>
+                                                <span class="text-[10px] font-semibold uppercase">{{ $event->starts_at->timezone(config('app.timezone'))->format('M') }}</span>
+                                                <span class="text-base font-bold leading-none">{{ $event->starts_at->timezone(config('app.timezone'))->format('d') }}</span>
                                             </div>
                                             <div>
                                                 <a href="{{ $showRoute }}" class="font-semibold text-slate-950 transition hover:text-brand-600 dark:text-white dark:hover:text-brand-300">{{ $event->title }}</a>
@@ -138,8 +138,8 @@
                                         </div>
                                     </td>
                                     <td class="text-sm text-slate-600 dark:text-slate-300">
-                                        <div class="font-medium text-slate-900 dark:text-slate-100">{{ $event->starts_at->timezone($event->timezone)->format('d M Y, g:i A') }}</div>
-                                        <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">to {{ $event->ends_at->timezone($event->timezone)->format('g:i A') }} · {{ $event->timezone }}</div>
+                                        <div class="font-medium text-slate-900 dark:text-slate-100">{{ $event->starts_at->timezone(config('app.timezone'))->format('d M Y, g:i A') }}</div>
+                                        <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">to {{ $event->ends_at->timezone(config('app.timezone'))->format('g:i A') }} · {{ config('app.timezone') }}</div>
                                     </td>
                                     <td class="text-sm text-slate-600 dark:text-slate-300">
                                         <div>{{ $event->host?->name ?: 'No named host' }}</div>

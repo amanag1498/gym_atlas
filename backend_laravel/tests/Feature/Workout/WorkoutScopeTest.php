@@ -1139,7 +1139,7 @@ class WorkoutScopeTest extends TestCase
         ]);
     }
 
-    public function test_workout_calendar_uses_requested_timezone_at_utc_india_day_boundary(): void
+    public function test_workout_calendar_uses_indian_date_even_when_utc_is_requested(): void
     {
         CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-09-15 00:30:00', 'Asia/Kolkata'));
         $this->seed(PermissionSeeder::class);
@@ -1155,7 +1155,7 @@ class WorkoutScopeTest extends TestCase
 
         $this->actingAs($member, 'sanctum')
             ->getJson('/api/member/workout-calendar?from=2026-09-14&to=2026-09-14&timezone=UTC')
-            ->assertOk()->assertJsonPath('data.range.timezone', 'UTC')->assertJsonPath('data.items.0.status', 'planned');
+            ->assertOk()->assertJsonPath('data.range.timezone', 'Asia/Kolkata')->assertJsonPath('data.items.0.status', 'missed');
         $this->actingAs($member, 'sanctum')
             ->getJson('/api/member/workout-calendar?from=2026-09-14&to=2026-09-14&timezone=Asia%2FKolkata')
             ->assertOk()->assertJsonPath('data.range.timezone', 'Asia/Kolkata')->assertJsonPath('data.items.0.status', 'missed');

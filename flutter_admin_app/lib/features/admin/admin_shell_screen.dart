@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -17,6 +18,8 @@ import '../../core/theme/app_colors.dart';
 import '../../core/models/session_models.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../auth/session_controller.dart';
+import 'admin_metric_strip.dart';
+import 'team_roster_summary.dart';
 import 'admin_repository.dart';
 import 'diet_plans_workspace.dart';
 import 'communications_workspace.dart';
@@ -37,6 +40,7 @@ import 'attendance_entry_card.dart';
 import 'attendance_member_picker.dart';
 import 'manual_check_in_sheet.dart';
 import 'membership_plans_workspace.dart';
+import 'memberships_workspace.dart';
 import 'staff_workspace.dart';
 import 'trainer_form_sheet.dart';
 import 'trainer_workspace.dart';
@@ -582,7 +586,6 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       ),
       _AdminDestination('Reports', Icons.analytics_rounded),
       _AdminDestination('Settings', Icons.settings_rounded),
-      _AdminDestination('Audit Logs', Icons.history_rounded),
       _AdminDestination(
         'Public Listing',
         Icons.travel_explore_rounded,
@@ -682,7 +685,6 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       case 'Scheduled Reminders':
         return user.hasPermission('notification.manage');
       case 'Reports':
-      case 'Audit Logs':
         return canViewReports;
       case 'Settings':
         return isStaff
@@ -773,6 +775,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     final isTrainers = selected.title == 'Trainers';
     final isTrialRequests = selected.title == 'Trial Requests';
     final isMembershipPlans = selected.title == 'Membership Plans';
+    final isMemberships = selected.title == 'Memberships';
     final isCustomFees = selected.title == 'Custom Fees';
     final isBilling = selected.title == 'Payments' || selected.title == 'Dues';
     final isCompactWorkspace =
@@ -782,6 +785,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
         isSelfEnrollment ||
         isTrialRequests ||
         isMembershipPlans ||
+        isMemberships ||
         isCustomFees ||
         isBilling;
     final selectedGym = _contextGyms
@@ -799,6 +803,12 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
             appUser: user,
             destinations: destinations,
             selected: selected,
+            navChips: _buildNavSummaryChips(
+              user,
+              destinations,
+              _dashboard,
+              selectedGym,
+            ),
             isModalDrawer: !isDockedSidebar,
             scopeSummary: user.isGymSideAdmin && _contextGyms.isNotEmpty
                 ? '${_activeGymLabel()} · ${_activeBranchLabel()}'
@@ -989,6 +999,18 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                           repository: _repository,
                         ),
                       )
+                    : isMemberships
+                    ? SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: GymMembershipsWorkspace(
+                          key: scopeKey,
+                          appUser: user,
+                          repository: _repository,
+                          onOpenMemberDetail: _openMemberDetail,
+                        ),
+                      )
                     : isCustomFees
                     ? SafeArea(
                         top: false,
@@ -1039,12 +1061,6 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         onOpenPrivacyRequests: _openPrivacyRequests,
                         onOpenSection: _openDashboardSection,
                       )
-                    : selected.title == 'Audit Logs'
-                    ? _GymAuditLogsWorkspaceSection(
-                        key: scopeKey,
-                        appUser: user,
-                        repository: _repository,
-                      )
                     : selected.endpoint == null
                     ? _buildDashboardOrForm(
                         selected,
@@ -1083,6 +1099,363 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
             )
           : mainContent,
     );
+  }
+
+  Map<String, _AdminNavChipInfo> _buildNavSummaryChips(
+    AppUser user,
+    List<_AdminDestination> destinations,
+    Map<String, dynamic> dashboard,
+    Map<String, dynamic>? selectedGym,
+  ) {
+    final navSummary = _recordMap(dashboard['nav_summary']);
+    final stats = _recordMap(dashboard['stats']);
+    final onboarding = _recordMap(dashboard['onboarding']);
+    final branchSnapshots =
+        dashboard['branch_snapshots'] as List<dynamic>? ?? const [];
+    final gymBranches =
+        selectedGym?['branches'] as List<dynamic>? ?? const [];
+
+    int? optInt(Object? raw) {
+      if (raw == null) return null;
+      if (raw is num) return raw.toInt();
+      return int.tryParse(raw.toString().trim());
+    }
+
+    String compactRs(double amount) {
+      if (amount >= 100000) {
+        final scaled = (amount / 100000)
+            .toStringAsFixed(1)
+            .replaceAll(RegExp(r'\.0$'), '');
+        return 'Rs ${scaled}L';
+      }
+      if (amount >= 1000) {
+        final scaled = (amount / 1000)
+            .toStringAsFixed(1)
+            .replaceAll(RegExp(r'\.0$'), '');
+        return 'Rs ${scaled}k';
+      }
+      return 'Rs ${amount.round()}';
+    }
+
+    final isPlatform = user.activeRole == 'platform_admin';
+    final totalMembers = optInt(
+      isPlatform ? stats['total_members'] : dashboard['total_members'],
+    );
+    final activeMembers = optInt(
+      isPlatform ? stats['active_members'] : dashboard['active_members'],
+    );
+    final totalTrainers = optInt(
+      isPlatform ? stats['total_trainers'] : dashboard['total_trainers'],
+    );
+    final pendingTrials = optInt(
+      isPlatform
+          ? stats['total_trial_requests']
+          : dashboard['pending_trial_requests'],
+    );
+    final customFeeCount = optInt(dashboard['custom_fee_members_count']);
+    final expiring = optInt(
+      dashboard['expiring_memberships'] ?? dashboard['expiring_soon'],
+    );
+    final todayCheckIns = optInt(
+      dashboard['today_check_ins'] ?? dashboard['today_checkins'],
+    );
+    final inGymNow = optInt(dashboard['members_in_gym_count']);
+    final pendingDues = _toDouble(dashboard['pending_dues']);
+    final overdueDues = _toDouble(dashboard['overdue_dues']);
+    final monthlyCollection = _toDouble(
+      dashboard['monthly_collection'] ?? dashboard['revenue'],
+    );
+
+    final activeStaff = optInt(navSummary['active_staff']);
+    final activeLinks = optInt(navSummary['active_enrollment_links']);
+    final activePlans = optInt(navSummary['active_plans']);
+    final activeMemberships = optInt(navSummary['active_memberships']);
+    final openPayroll = optInt(navSummary['open_payroll_statements']);
+    final upcomingEvents = optInt(navSummary['upcoming_events']);
+    final activeDietPlans = optInt(navSummary['active_diet_plans']);
+    final rewardEvents30d = optInt(navSummary['reward_events_30d']);
+    final biometricDevices = optInt(navSummary['biometric_devices']);
+    final smartHubs = optInt(navSummary['smart_hubs']);
+    final announcementsCount = optInt(navSummary['announcements']);
+    final campaignsCount = optInt(navSummary['campaigns']);
+    final pendingReminders = optInt(navSummary['pending_reminders']);
+    final publicListingStatus = navSummary['public_listing_status']
+        ?.toString()
+        .trim()
+        .toLowerCase();
+    final publicListingLive =
+        navSummary['public_listing_live'] == true ||
+        selectedGym?['public_listing_enabled'] == true;
+
+    final branchCount = _contextBranches.isNotEmpty
+        ? _contextBranches.length
+        : (branchSnapshots.isNotEmpty
+              ? branchSnapshots.length
+              : gymBranches.length);
+    final onboardingPercent = optInt(
+      onboarding['completion_percent'] ?? onboarding['percent'],
+    );
+
+    // Platform stats
+    final activeGyms = optInt(stats['active_gyms']) ?? optInt(stats['total_gyms']);
+    final pendingApprovals = optInt(stats['pending_gym_approvals']);
+    final totalUsers = optInt(stats['total_users']);
+    final featuredGyms = optInt(stats['featured_gyms']) ?? 0;
+    final promotedGyms = optInt(stats['promoted_gyms']) ?? 0;
+
+    final chips = <String, _AdminNavChipInfo>{};
+    for (final destination in destinations) {
+      final title = destination.title;
+      chips[title] = switch (title) {
+        'Dashboard' =>
+          isPlatform
+              ? _AdminNavChipInfo(
+                  activeGyms != null ? '$activeGyms live' : 'Pulse',
+                  tone: _AdminNavChipTone.primary,
+                )
+              : _AdminNavChipInfo(
+                  activeMembers != null ? '$activeMembers active' : 'Live',
+                  tone: _AdminNavChipTone.primary,
+                ),
+        'Members' =>
+          activeMembers != null &&
+                  (activeMembers > 0 || (totalMembers ?? 0) == 0)
+              ? _AdminNavChipInfo(
+                  '$activeMembers active',
+                  tone: _AdminNavChipTone.primary,
+                )
+              : totalMembers != null
+              ? _AdminNavChipInfo('$totalMembers total')
+              : const _AdminNavChipInfo('Directory'),
+        'Trainers' =>
+          totalTrainers != null
+              ? _AdminNavChipInfo(
+                  '$totalTrainers active',
+                  tone: totalTrainers > 0
+                      ? _AdminNavChipTone.primary
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Coaches'),
+        'Staff' =>
+          activeStaff != null
+              ? _AdminNavChipInfo(
+                  '$activeStaff active',
+                  tone: activeStaff > 0
+                      ? _AdminNavChipTone.primary
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Team'),
+        'Trial Requests' =>
+          pendingTrials != null && pendingTrials > 0
+              ? _AdminNavChipInfo(
+                  '$pendingTrials pending',
+                  tone: _AdminNavChipTone.warning,
+                )
+              : pendingTrials != null
+              ? const _AdminNavChipInfo('Clear', tone: _AdminNavChipTone.success)
+              : const _AdminNavChipInfo('Leads'),
+        'Self-Enrollment QR' =>
+          activeLinks != null
+              ? _AdminNavChipInfo(
+                  activeLinks > 0 ? '$activeLinks live' : 'Paused',
+                  tone: activeLinks > 0
+                      ? _AdminNavChipTone.success
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('QR links'),
+        'Membership Plans' =>
+          activePlans != null
+              ? _AdminNavChipInfo(
+                  '$activePlans active',
+                  tone: activePlans > 0
+                      ? _AdminNavChipTone.primary
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Catalog'),
+        'Memberships' =>
+          (expiring ?? 0) > 0
+              ? _AdminNavChipInfo(
+                  '$expiring due',
+                  tone: _AdminNavChipTone.warning,
+                )
+              : activeMemberships != null
+              ? _AdminNavChipInfo(
+                  '$activeMemberships active',
+                  tone: _AdminNavChipTone.primary,
+                )
+              : const _AdminNavChipInfo('Cycles'),
+        'Custom Fees' =>
+          customFeeCount != null && customFeeCount > 0
+              ? _AdminNavChipInfo(
+                  '$customFeeCount active',
+                  tone: _AdminNavChipTone.primary,
+                )
+              : const _AdminNavChipInfo('None'),
+        'Payments' =>
+          dashboard.isEmpty
+              ? const _AdminNavChipInfo('Ledger')
+              : _AdminNavChipInfo(
+                  compactRs(monthlyCollection),
+                  tone: monthlyCollection > 0
+                      ? _AdminNavChipTone.success
+                      : _AdminNavChipTone.neutral,
+                ),
+        'Dues' =>
+          overdueDues > 0
+              ? _AdminNavChipInfo(
+                  '${compactRs(overdueDues)} overdue',
+                  tone: _AdminNavChipTone.danger,
+                )
+              : pendingDues > 0
+              ? _AdminNavChipInfo(
+                  compactRs(pendingDues),
+                  tone: _AdminNavChipTone.warning,
+                )
+              : const _AdminNavChipInfo(
+                  'Clear',
+                  tone: _AdminNavChipTone.success,
+                ),
+        'Salary & Commission' =>
+          openPayroll != null
+              ? _AdminNavChipInfo(
+                  openPayroll > 0 ? '$openPayroll open' : 'Settled',
+                  tone: openPayroll > 0
+                      ? _AdminNavChipTone.warning
+                      : _AdminNavChipTone.success,
+                )
+              : const _AdminNavChipInfo('Payroll'),
+        'Attendance' =>
+          (inGymNow ?? 0) > 0
+              ? _AdminNavChipInfo(
+                  '$inGymNow in gym',
+                  tone: _AdminNavChipTone.success,
+                )
+              : todayCheckIns != null
+              ? _AdminNavChipInfo(
+                  '$todayCheckIns today',
+                  tone: todayCheckIns > 0
+                      ? _AdminNavChipTone.primary
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Floor'),
+        'Events' =>
+          upcomingEvents != null
+              ? _AdminNavChipInfo(
+                  upcomingEvents > 0 ? '$upcomingEvents soon' : 'None',
+                  tone: upcomingEvents > 0
+                      ? _AdminNavChipTone.primary
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Schedule'),
+        'Diet Plans' =>
+          activeDietPlans != null
+              ? _AdminNavChipInfo(
+                  '$activeDietPlans active',
+                  tone: activeDietPlans > 0
+                      ? _AdminNavChipTone.primary
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Meals'),
+        'Rewards' =>
+          rewardEvents30d != null
+              ? _AdminNavChipInfo(
+                  rewardEvents30d > 0 ? '$rewardEvents30d pts' : 'Active',
+                  tone: rewardEvents30d > 0
+                      ? _AdminNavChipTone.success
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Points'),
+        'Biometric Devices' =>
+          biometricDevices != null
+              ? _AdminNavChipInfo(
+                  biometricDevices > 0 ? '$biometricDevices live' : 'None',
+                  tone: biometricDevices > 0
+                      ? _AdminNavChipTone.success
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Hardware'),
+        'Smart Attendance' =>
+          smartHubs != null
+              ? _AdminNavChipInfo(
+                  smartHubs > 0 ? '$smartHubs live' : 'Setup',
+                  tone: smartHubs > 0
+                      ? _AdminNavChipTone.success
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Hubs'),
+        'Branches' => _AdminNavChipInfo(
+          branchCount > 0 ? '$branchCount active' : 'Setup',
+          tone: branchCount > 0
+              ? _AdminNavChipTone.primary
+              : _AdminNavChipTone.neutral,
+        ),
+        'Announcements' =>
+          announcementsCount != null
+              ? _AdminNavChipInfo('$announcementsCount sent')
+              : const _AdminNavChipInfo('Feed'),
+        'Communications' =>
+          campaignsCount != null
+              ? _AdminNavChipInfo('$campaignsCount sent')
+              : const _AdminNavChipInfo('Hub'),
+        'Scheduled Reminders' =>
+          pendingReminders != null
+              ? _AdminNavChipInfo(
+                  pendingReminders > 0 ? '$pendingReminders queued' : 'Idle',
+                  tone: pendingReminders > 0
+                      ? _AdminNavChipTone.primary
+                      : _AdminNavChipTone.neutral,
+                )
+              : const _AdminNavChipInfo('Rules'),
+        'Gym Profile' =>
+          onboardingPercent != null
+              ? _AdminNavChipInfo(
+                  '$onboardingPercent%',
+                  tone: onboardingPercent >= 100
+                      ? _AdminNavChipTone.success
+                      : _AdminNavChipTone.primary,
+                )
+              : const _AdminNavChipInfo('Setup'),
+        'Public Listing' =>
+          publicListingLive || publicListingStatus == 'approved'
+              ? const _AdminNavChipInfo(
+                  'Live',
+                  tone: _AdminNavChipTone.success,
+                )
+              : publicListingStatus == 'pending'
+              ? const _AdminNavChipInfo(
+                  'Pending',
+                  tone: _AdminNavChipTone.warning,
+                )
+              : const _AdminNavChipInfo('Draft'),
+        'Reports' => const _AdminNavChipInfo(
+          'KPIs',
+          tone: _AdminNavChipTone.primary,
+        ),
+        'Settings' => const _AdminNavChipInfo('Config'),
+        'Gyms' =>
+          (pendingApprovals ?? 0) > 0
+              ? _AdminNavChipInfo(
+                  '$pendingApprovals pending',
+                  tone: _AdminNavChipTone.warning,
+                )
+              : _AdminNavChipInfo(
+                  activeGyms != null ? '$activeGyms live' : 'Network',
+                  tone: _AdminNavChipTone.primary,
+                ),
+        'Users' => _AdminNavChipInfo(
+          totalUsers != null ? '$totalUsers total' : 'Accounts',
+        ),
+        'Facilities' => const _AdminNavChipInfo('Tags'),
+        'Listings' => _AdminNavChipInfo(
+          (featuredGyms + promotedGyms) > 0
+              ? '${featuredGyms + promotedGyms} promo'
+              : 'Directory',
+        ),
+        'Exercises' => const _AdminNavChipInfo('Library'),
+        _ => const _AdminNavChipInfo('Info'),
+      };
+    }
+    return chips;
   }
 
   Widget _buildDashboardOrForm(
@@ -1259,7 +1632,6 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
               },
             );
           },
-          onNavigateSection: _openDashboardSection,
         ),
       ),
     );
@@ -1317,6 +1689,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       );
       return;
     }
+    final taskSheet = memberWorkflow || type == _AdminFormType.branch;
     final saved = type == _AdminFormType.manualAttendance
         ? await showManualCheckInSheet(
             context,
@@ -1349,6 +1722,13 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
             repository: _repository,
             prefill: prefill ?? const {},
           )
+        : type == _AdminFormType.membershipAssign
+        ? await showAssignMembershipSheet(
+            context,
+            appUser: user,
+            repository: _repository,
+            prefill: prefill ?? const {},
+          )
         : type == _AdminFormType.customFee
         ? await showCustomFeeFormSheet(
             context,
@@ -1366,13 +1746,13 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
         : await showModalBottomSheet<bool>(
             context: context,
             isScrollControlled: true,
-            useSafeArea: memberWorkflow,
-            isDismissible: !memberWorkflow,
-            enableDrag: !memberWorkflow,
-            backgroundColor: memberWorkflow
+            useSafeArea: taskSheet,
+            isDismissible: !taskSheet,
+            enableDrag: !taskSheet,
+            backgroundColor: taskSheet
                 ? Theme.of(context).colorScheme.surface
                 : null,
-            clipBehavior: memberWorkflow ? Clip.antiAlias : null,
+            clipBehavior: taskSheet ? Clip.antiAlias : null,
             builder: (context) => _AdminFormSheet(
               type: type,
               repository: _repository,
@@ -1404,6 +1784,10 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       } else if (type == _AdminFormType.customFee) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Custom fee override saved.')),
+        );
+      } else if (type == _AdminFormType.membershipAssign) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Membership assigned.')),
         );
       } else if (type == _AdminFormType.payment) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2003,6 +2387,117 @@ class _AdminNavGroupSpec {
   final List<String> titles;
 }
 
+enum _AdminNavChipTone { neutral, primary, success, warning, danger }
+
+class _AdminNavChipInfo {
+  const _AdminNavChipInfo(this.label, {this.tone = _AdminNavChipTone.neutral});
+
+  final String label;
+  final _AdminNavChipTone tone;
+}
+
+Map<String, _AdminNavChipInfo> _buildFallbackNavChips(
+  AppUser user,
+  List<_AdminDestination> destinations,
+  Map<String, _AdminNavChipInfo> provided,
+) {
+  final resolved = <String, _AdminNavChipInfo>{};
+  for (final d in destinations) {
+    final chip = provided[d.title];
+    if (chip != null) {
+      resolved[d.title] = chip;
+    } else {
+      resolved[d.title] = switch (d.title) {
+        'Dashboard' => const _AdminNavChipInfo(
+          'Live',
+          tone: _AdminNavChipTone.primary,
+        ),
+        'Dues' => const _AdminNavChipInfo(
+          'Clear',
+          tone: _AdminNavChipTone.success,
+        ),
+        'Payments' => const _AdminNavChipInfo('Ledger'),
+        'Reports' => const _AdminNavChipInfo(
+          'KPIs',
+          tone: _AdminNavChipTone.primary,
+        ),
+        'Settings' => const _AdminNavChipInfo('Config'),
+        _ => _AdminNavChipInfo(_dashboardTitleCase(user.activeRole)),
+      };
+    }
+  }
+  return resolved;
+}
+
+class _AdminNavSummaryChip extends StatelessWidget {
+  const _AdminNavSummaryChip({
+    required this.info,
+    this.onGradient = false,
+  });
+
+  final _AdminNavChipInfo info;
+  final bool onGradient;
+
+  @override
+  Widget build(BuildContext context) {
+    final (Color bg, Color fg, Color border) = onGradient
+        ? (
+            Colors.white.withValues(alpha: 0.22),
+            Colors.white,
+            Colors.white.withValues(alpha: 0.34),
+          )
+        : switch (info.tone) {
+            _AdminNavChipTone.primary => (
+              AppColors.primary.withValues(alpha: 0.10),
+              AppColors.primary,
+              AppColors.primary.withValues(alpha: 0.22),
+            ),
+            _AdminNavChipTone.success => (
+              AppColors.success.withValues(alpha: 0.10),
+              AppColors.success,
+              AppColors.success.withValues(alpha: 0.22),
+            ),
+            _AdminNavChipTone.warning => (
+              AppColors.warning.withValues(alpha: 0.12),
+              AppColors.warning,
+              AppColors.warning.withValues(alpha: 0.25),
+            ),
+            _AdminNavChipTone.danger => (
+              AppColors.error.withValues(alpha: 0.10),
+              AppColors.error,
+              AppColors.error.withValues(alpha: 0.22),
+            ),
+            _AdminNavChipTone.neutral => (
+              AppColors.surfaceSoft,
+              AppColors.textSecondary,
+              AppColors.stroke,
+            ),
+          };
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 86),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: border),
+        ),
+        child: Text(
+          info.label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: fg,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _AdminSideNavigationDrawer extends StatelessWidget {
   const _AdminSideNavigationDrawer({
     super.key,
@@ -2012,6 +2507,7 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
     required this.onOpenSection,
     required this.onPreferences,
     required this.onLogout,
+    this.navChips = const {},
     this.isModalDrawer = true,
     this.scopeSummary,
     this.onOpenScopeSettings,
@@ -2023,6 +2519,7 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
   final AppUser appUser;
   final List<_AdminDestination> destinations;
   final _AdminDestination selected;
+  final Map<String, _AdminNavChipInfo> navChips;
   final bool isModalDrawer;
   final String? scopeSummary;
   final Future<void> Function()? onOpenScopeSettings;
@@ -2082,7 +2579,6 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
         'Public Listing',
         'Reports',
         'Settings',
-        'Audit Logs',
       ],
     ),
     _AdminNavGroupSpec(
@@ -2135,6 +2631,7 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
         .where((d) => d.title == 'Dashboard')
         .firstOrNull;
     final isOverviewSelected = selected.title == 'Dashboard';
+    final navChipMap = _buildFallbackNavChips(appUser, destinations, navChips);
 
     final visibleGroups = <({String title, List<_AdminDestination> items})>[
       for (final group in _groups)
@@ -2149,17 +2646,20 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
     final accountEntries = <({
       IconData icon,
       String title,
+      _AdminNavChipInfo chip,
       VoidCallback onTap,
     })>[
       (
         icon: Icons.notifications_active_outlined,
         title: 'Alert preferences',
+        chip: const _AdminNavChipInfo('Alerts'),
         onTap: () => _runDrawerAction(context, () => unawaited(onPreferences())),
       ),
       if (onPrivacyConsents != null)
         (
           icon: Icons.tune_rounded,
           title: 'Privacy & consent',
+          chip: const _AdminNavChipInfo('Consent'),
           onTap: () => _runDrawerAction(
             context,
             () => unawaited(onPrivacyConsents!()),
@@ -2169,6 +2669,7 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
         (
           icon: Icons.manage_accounts_outlined,
           title: 'Data & account deletion',
+          chip: const _AdminNavChipInfo('Data'),
           onTap: () => _runDrawerAction(
             context,
             () => unawaited(onPrivacyRequests!()),
@@ -2178,6 +2679,7 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
         (
           icon: Icons.swap_horiz_rounded,
           title: 'Switch role',
+          chip: _AdminNavChipInfo(roleLabel, tone: _AdminNavChipTone.primary),
           onTap: () => _runDrawerAction(context, onRoles!),
         ),
     ];
@@ -2680,6 +3182,14 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
                                           ),
                                         ),
                                       ),
+                                      if (navChipMap['Dashboard'] != null) ...[
+                                        const SizedBox(width: 8),
+                                        _AdminNavSummaryChip(
+                                          info: navChipMap['Dashboard']!,
+                                          onGradient: isOverviewSelected,
+                                        ),
+                                      ],
+                                      const SizedBox(width: 8),
                                       Icon(
                                         isOverviewSelected
                                             ? Icons.circle
@@ -2713,6 +3223,7 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
                                 _AdminSideNavTile(
                                   icon: visibleGroups[i].items[j].icon,
                                   title: visibleGroups[i].items[j].title,
+                                  chip: navChipMap[visibleGroups[i].items[j].title],
                                   active:
                                       visibleGroups[i].items[j].title ==
                                       selected.title,
@@ -2737,6 +3248,7 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
                               _AdminSideNavTile(
                                 icon: accountEntries[k].icon,
                                 title: accountEntries[k].title,
+                                chip: accountEntries[k].chip,
                                 active: false,
                                 showDivider: k < accountEntries.length - 1,
                                 onTap: accountEntries[k].onTap,
@@ -2877,11 +3389,13 @@ class _AdminSideNavTile extends StatelessWidget {
     required this.title,
     required this.active,
     required this.onTap,
+    this.chip,
     this.showDivider = false,
   });
 
   final IconData icon;
   final String title;
+  final _AdminNavChipInfo? chip;
   final bool active;
   final VoidCallback onTap;
   final bool showDivider;
@@ -2959,7 +3473,11 @@ class _AdminSideNavTile extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    if (chip != null) ...[
+                      const SizedBox(width: 8),
+                      _AdminNavSummaryChip(info: chip!),
+                    ],
+                    const SizedBox(width: 6),
                     if (active)
                       Container(
                         width: 7,
@@ -3025,9 +3543,9 @@ class __CollectionSectionState extends State<_CollectionSection> {
   late _CollectionState _state;
   final TextEditingController _searchController = TextEditingController();
   String? _quickFilter;
-  Timer? _memberSearchDebounce;
-  int _memberRequest = 0;
-  int? _memberTotal;
+  Timer? _rosterSearchDebounce;
+  int _rosterRequest = 0;
+  int? _rosterTotal;
   bool _memberOptionsError = false;
   bool _memberFilterLoading = false;
   List<Map<String, dynamic>> _memberBranches = const [];
@@ -3037,6 +3555,9 @@ class __CollectionSectionState extends State<_CollectionSection> {
   int? _selectedMemberPlanId;
   int? _selectedMemberTrainerId;
   bool _exportMembersBusy = false;
+  int? _activeBranchCount;
+  int? _inactiveBranchCount;
+  int _branchSummaryRequest = 0;
 
   bool get _canManageBranches =>
       widget.appUser.activeRole == 'gym_owner' ||
@@ -3097,7 +3618,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
       final bytes = await widget.repository.exportGymMembersCsv(
         filters: _queryParameters(),
       );
-      final stamp = DateFormat('yyyy-MM-dd').format(DateTime.now());
+      final stamp = DateFormat('yyyy-MM-dd').format(indiaNow());
       await shareAdminExport(
         bytes: bytes,
         fileName: 'gym-members-$stamp.csv',
@@ -3123,12 +3644,13 @@ class __CollectionSectionState extends State<_CollectionSection> {
     if (widget.destination.title == 'Members') {
       _loadMemberFilterOptions();
     }
+    if (widget.destination.title == 'Branches') _loadBranchSummary();
     _load();
   }
 
   @override
   void dispose() {
-    _memberSearchDebounce?.cancel();
+    _rosterSearchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -3165,8 +3687,8 @@ class __CollectionSectionState extends State<_CollectionSection> {
   }
 
   Future<void> _load({bool reset = false}) async {
-    if (widget.destination.title == 'Members') {
-      return _loadMembers(reset: reset || _memberTotal == null);
+    if (const {'Members', 'Branches'}.contains(widget.destination.title)) {
+      return _loadRoster(reset: reset || _rosterTotal == null);
     }
     setState(() {
       _state.loading = true;
@@ -3239,10 +3761,27 @@ class __CollectionSectionState extends State<_CollectionSection> {
     if (saved && mounted) await _load(reset: true);
   }
 
-  Future<void> _loadMembers({required bool reset}) async {
-    _memberSearchDebounce?.cancel();
+  void _scheduleRosterSearch() {
+    _rosterSearchDebounce?.cancel();
+    setState(() {
+      ++_rosterRequest;
+      _state.loading = true;
+      _state.error = null;
+      _state.items = [];
+      _state.page = 1;
+      _state.lastPage = 1;
+      _rosterTotal = null;
+    });
+    _rosterSearchDebounce = Timer(
+      const Duration(milliseconds: 300),
+      () => _load(reset: true),
+    );
+  }
+
+  Future<void> _loadRoster({required bool reset}) async {
+    _rosterSearchDebounce?.cancel();
     if (!reset && (_state.loading || !_state.hasMore)) return;
-    final request = ++_memberRequest;
+    final request = ++_rosterRequest;
     final page = reset ? 1 : _state.page + 1;
     setState(() {
       _state.loading = true;
@@ -3251,7 +3790,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
         _state.page = 1;
         _state.lastPage = 1;
         _state.items = [];
-        _memberTotal = null;
+        _rosterTotal = null;
       }
     });
 
@@ -3261,21 +3800,21 @@ class __CollectionSectionState extends State<_CollectionSection> {
         page: page,
         queryParameters: _queryParameters(),
       );
-      if (!mounted || request != _memberRequest) return;
+      if (!mounted || request != _rosterRequest) return;
       setState(() {
         _state.items = reset
             ? response.items
             : [..._state.items, ...response.items];
         _state.page = response.currentPage;
         _state.lastPage = response.lastPage;
-        _memberTotal = response.total;
+        _rosterTotal = response.total;
       });
     } catch (error) {
-      if (mounted && request == _memberRequest) {
+      if (mounted && request == _rosterRequest) {
         setState(() => _state.error = userFacingError(error));
       }
     } finally {
-      if (mounted && request == _memberRequest) {
+      if (mounted && request == _rosterRequest) {
         setState(() => _state.loading = false);
       }
     }
@@ -3426,7 +3965,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
     );
   }
 
-  AtlasPillTab _memberTab(String title, IconData icon, String? filter) =>
+  AtlasPillTab _rosterTab(String title, IconData icon, String? filter) =>
       AtlasPillTab(
         label: title,
         icon: icon,
@@ -3444,7 +3983,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
 
   Widget _buildMemberWorkspace(BuildContext context) {
     final theme = Theme.of(context).textTheme;
-    final count = _memberTotal;
+    final count = _rosterTotal;
     final filtered =
         _quickFilter != null ||
         _hasMemberFilters ||
@@ -3485,22 +4024,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
                                   icon: const Icon(Icons.close_rounded),
                                 ),
                         ),
-                        onChanged: (_) {
-                          _memberSearchDebounce?.cancel();
-                          setState(() {
-                            ++_memberRequest;
-                            _state.loading = true;
-                            _state.error = null;
-                            _state.items = [];
-                            _state.page = 1;
-                            _state.lastPage = 1;
-                            _memberTotal = null;
-                          });
-                          _memberSearchDebounce = Timer(
-                            const Duration(milliseconds: 300),
-                            () => _load(reset: true),
-                          );
-                        },
+                        onChanged: (_) => _scheduleRosterSearch(),
                         onSubmitted: (_) => _load(reset: true),
                       ),
                     ),
@@ -3539,13 +4063,13 @@ class __CollectionSectionState extends State<_CollectionSection> {
                   borderColor: AppColors.stroke,
                   expand: true,
                   children: [
-                    _memberTab('All', Icons.groups_outlined, null),
-                    _memberTab(
+                    _rosterTab('All', Icons.groups_outlined, null),
+                    _rosterTab(
                       'Active',
                       Icons.check_circle_outline_rounded,
                       'members_active',
                     ),
-                    _memberTab(
+                    _rosterTab(
                       'Expired',
                       Icons.event_busy_outlined,
                       'members_expired',
@@ -3667,6 +4191,175 @@ class __CollectionSectionState extends State<_CollectionSection> {
                 child: OutlinedButton(
                   onPressed: _load,
                   child: const Text('Load more members'),
+                ),
+              ),
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 20)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _loadBranchSummary() async {
+    final request = ++_branchSummaryRequest;
+    Future<int> count(String status) async {
+      final result = await widget.repository.fetchCollection(
+        widget.destination.endpoint!,
+        perPage: 1,
+        queryParameters: {'status': status},
+      );
+      return result.total;
+    }
+
+    try {
+      final totals = await Future.wait([count('active'), count('inactive')]);
+      if (!mounted || request != _branchSummaryRequest) return;
+      setState(() {
+        _activeBranchCount = totals[0];
+        _inactiveBranchCount = totals[1];
+      });
+    } catch (_) {
+      if (!mounted || request != _branchSummaryRequest) return;
+      setState(() {
+        _activeBranchCount = null;
+        _inactiveBranchCount = null;
+      });
+    }
+  }
+
+  Future<void> _refreshBranches() async {
+    await Future.wait([_loadBranchSummary(), _load(reset: true)]);
+  }
+
+  Widget _buildBranchesWorkspace(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final filtered =
+        _quickFilter != null || _searchController.text.trim().isNotEmpty;
+    return RefreshIndicator(
+      onRefresh: _refreshBranches,
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                Column(
+                  children: [
+                    TeamRosterSummary(metrics: {
+                      'Total branches': _activeBranchCount == null ||
+                              _inactiveBranchCount == null
+                          ? null
+                          : _activeBranchCount! + _inactiveBranchCount!,
+                      'Active': _activeBranchCount,
+                      'Inactive': _inactiveBranchCount,
+                    }),
+                    const Divider(height: 1, color: AppColors.stroke),
+                  ],
+                ),
+                if (_canManageBranches)
+                  GradientButton(
+                    label: 'Add branch',
+                    icon: Icons.add_business_outlined,
+                    expanded: true,
+                    onPressed: () => widget.onOpenForm(_AdminFormType.branch),
+                  ),
+                AtlasPillTabBar(
+                  surface: AppColors.surfaceOverlay,
+                  borderColor: AppColors.stroke,
+                  expand: true,
+                  children: [
+                    _rosterTab('All', Icons.location_city_outlined, null),
+                    _rosterTab(
+                      'Active',
+                      Icons.check_circle_outline_rounded,
+                      'branches_active',
+                    ),
+                    _rosterTab(
+                      'Inactive',
+                      Icons.pause_circle_outline_rounded,
+                      'branches_inactive',
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    Expanded(child: Text('Locations', style: theme.titleLarge)),
+                    if (_rosterTotal case final count?)
+                      Expanded(
+                        child: Text(
+                          '$count ${count == 1 ? 'branch' : 'branches'}',
+                          style: theme.bodySmall,
+                          textAlign: TextAlign.end,
+                        ),
+                      ),
+                  ],
+                ),
+                TextField(
+                  controller: _searchController,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'Search name, city, or pincode',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _searchController.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear branch search',
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () {
+                              _searchController.clear();
+                              _load(reset: true);
+                            },
+                          ),
+                  ),
+                  onChanged: (_) => _scheduleRosterSearch(),
+                  onSubmitted: (_) => _load(reset: true),
+                ),
+                const SizedBox(height: 0),
+              ],
+            ),
+          ),
+          if (_state.loading)
+            SliverToBoxAdapter(
+              child: _state.items.isEmpty
+                  ? const LoadingState(label: 'Loading branches…')
+                  : const LinearProgressIndicator(),
+            ),
+          if (_state.error case final error?)
+            SliverToBoxAdapter(
+              child: ErrorState(
+                message: error,
+                onRetry: _state.items.isEmpty ? _refreshBranches : _load,
+              ),
+            )
+          else if (_state.items.isEmpty && !_state.loading)
+            SliverToBoxAdapter(
+              child: EmptyState(
+                title: filtered ? 'No matching branches' : 'No branches yet',
+                message: filtered
+                    ? 'Try another search or status.'
+                    : _canManageBranches
+                    ? 'Add a branch to manage a gym location.'
+                    : 'Branches available to you will appear here.',
+                icon: Icons.location_city_outlined,
+              ),
+            ),
+          SliverList.builder(
+            itemCount: _state.items.length,
+            itemBuilder: (context, index) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _buildCollectionRecord(_state.items[index], index),
+            ),
+          ),
+          if (_state.hasMore && !_state.loading && _state.error == null)
+            SliverToBoxAdapter(
+              child: Center(
+                child: OutlinedButton(
+                  onPressed: _load,
+                  child: const Text('Load more branches'),
                 ),
               ),
             ),
@@ -4017,9 +4710,10 @@ class __CollectionSectionState extends State<_CollectionSection> {
     TextEditingController controller, {
     VoidCallback? onChanged,
   }) async {
-    final now = DateTime.now();
-    final initial = DateTime.tryParse(controller.text.trim()) ?? now;
+    final now = indiaNow();
+    final initial = tryParseIndiaDate(controller.text.trim()) ?? now;
     final picked = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: initial,
       firstDate: DateTime(1940),
@@ -4039,7 +4733,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
       return;
     }
     final startDate = TextEditingController(
-      text: DateFormat('yyyy-MM-dd').format(DateTime.now()),
+      text: DateFormat('yyyy-MM-dd').format(indiaNow()),
     );
     final dueDate = TextEditingController(text: '');
     final amountPaid = TextEditingController(text: '0');
@@ -4794,82 +5488,88 @@ class __CollectionSectionState extends State<_CollectionSection> {
   }
 
   Future<void> _showBranchDetail(Map<String, dynamic> item) async {
-    final branchId = (item['id'] as num?)?.toInt();
+    final branchId = attendanceRecordId(item['id']);
     if (branchId == null) {
       return;
     }
 
+    var detail = widget.repository.fetchBranchDetail(branchId);
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => FutureBuilder<Map<String, dynamic>>(
-        future: widget.repository.fetchBranchDetail(branchId),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return const SizedBox(
-              height: 320,
-              child: LoadingState(label: 'Loading branch detail...'),
-            );
-          }
-          if (snapshot.hasError) {
-            return SizedBox(
-              height: 320,
-              child: ErrorState(
-                message: userFacingError(snapshot.error!),
-                onRetry: () {
-                  Navigator.of(context).pop();
-                  _showBranchDetail(item);
-                },
-              ),
-            );
-          }
+      useSafeArea: true,
+      clipBehavior: Clip.antiAlias,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setSheetState) => FutureBuilder<Map<String, dynamic>>(
+          future: detail,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const MemberTaskSheet(
+                title: 'Branch details',
+                sections: [LoadingState(label: 'Loading branch details…')],
+              );
+            }
+            if (snapshot.hasError) {
+              return MemberTaskSheet(
+                title: 'Branch details',
+                sections: [
+                  ErrorState(
+                    message: userFacingError(snapshot.error!),
+                    onRetry: () => setSheetState(() {
+                      detail = widget.repository.fetchBranchDetail(branchId);
+                    }),
+                  ),
+                ],
+              );
+            }
 
-          final branch = snapshot.data ?? item;
-          return _GymBranchDetailSheet(
-            branch: branch,
-            repository: widget.repository,
-            canEdit: _canManageBranches,
-            onBranchUpdated: (updated) async {
-              await widget.onContextChanged?.call();
-              if (mounted) {
-                await _load(reset: true);
-              }
-            },
-            onEdit: _canManageBranches
-                ? () async {
-                    Navigator.of(context).pop();
-                    await widget.onOpenForm(
-                      _AdminFormType.branch,
-                      prefill: branch,
-                    );
-                  }
-                : null,
-            onToggleStatus: _canManageBranches
-                ? () {
-                    Navigator.of(context).pop();
-                    _toggleBranchStatus(branch);
-                  }
-                : null,
-            onDelete: _canManageBranches
-                ? () {
-                    Navigator.of(context).pop();
-                    _deleteBranch(branch);
-                  }
-                : null,
-          );
-        },
+            final branch = snapshot.data ?? item;
+            return _GymBranchDetailSheet(
+              branch: branch,
+              repository: widget.repository,
+              canEdit: _canManageBranches,
+              onBranchUpdated: (_) async {
+                await widget.onContextChanged?.call();
+                if (mounted) {
+                  await _load(reset: true);
+                }
+              },
+              onEdit: _canManageBranches
+                  ? (updatedBranch) async {
+                      Navigator.of(context).pop();
+                      await widget.onOpenForm(
+                        _AdminFormType.branch,
+                        prefill: updatedBranch,
+                      );
+                    }
+                  : null,
+              onToggleStatus: _canManageBranches
+                  ? () {
+                      Navigator.of(context).pop();
+                      _toggleBranchStatus(branch);
+                    }
+                  : null,
+              onDelete: _canManageBranches
+                  ? () {
+                      Navigator.of(context).pop();
+                      _deleteBranch(branch);
+                    }
+                  : null,
+            );
+          },
+        ),
       ),
     );
   }
 
   Future<void> _toggleBranchStatus(Map<String, dynamic> item) async {
-    final branchId = (item['id'] as num?)?.toInt();
+    final branchId = attendanceRecordId(item['id']);
     if (branchId == null) {
       return;
     }
 
-    final isActive =
-        item['is_active'] == true || item['status']?.toString() == 'active';
+    final isActive = _branchIsActive(item);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => ConfirmationDialog(
@@ -4894,7 +5594,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
           content: Text('${item['name'] ?? 'Branch'} updated successfully.'),
         ),
       );
-      await _load(reset: true);
+      await _refreshBranches();
     } catch (exception) {
       if (!mounted) {
         return;
@@ -4906,7 +5606,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
   }
 
   Future<void> _deleteBranch(Map<String, dynamic> item) async {
-    final branchId = (item['id'] as num?)?.toInt();
+    final branchId = attendanceRecordId(item['id']);
     if (branchId == null) {
       return;
     }
@@ -4935,7 +5635,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
           content: Text('${item['name'] ?? 'Branch'} deleted successfully.'),
         ),
       );
-      await _load(reset: true);
+      await _refreshBranches();
     } catch (exception) {
       if (!mounted) {
         return;
@@ -5095,6 +5795,9 @@ class __CollectionSectionState extends State<_CollectionSection> {
   Widget build(BuildContext context) {
     if (widget.destination.title == 'Members') {
       return SafeArea(top: false, child: _buildMemberWorkspace(context));
+    }
+    if (widget.destination.title == 'Branches') {
+      return SafeArea(top: false, child: _buildBranchesWorkspace(context));
     }
     return Column(
       children: [
@@ -5475,7 +6178,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
     final search = _searchController.text.trim();
     if (search.isNotEmpty) {
       params['search'] = search;
-      if (widget.destination.title != 'Members') {
+      if (!const {'Members', 'Branches'}.contains(widget.destination.title)) {
         params['member_search'] = search;
       }
     }
@@ -5867,7 +6570,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
         'Search specializations by name or description',
       'Banners' => 'Search banners by title or link',
       'Exercises' => 'Search exercises by name, muscle group, or equipment',
-      'Audit Logs' => 'Search audit events, actors, or subjects',
       'Scheduled Reminders' => 'Search reminder jobs or notification type',
       'Branches' => 'Search branches by name, city, or pincode',
       _ => 'Search records in this section',
@@ -5918,6 +6620,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   String? _submitError;
   bool _optionsLoading = false;
   List<Map<String, dynamic>> _platformOwners = const [];
+  bool _branchOptionsFailed = false;
   List<Map<String, dynamic>> _platformFacilities = const [];
   String _ownerMode = 'existing';
   int? _selectedOwnerId;
@@ -5936,9 +6639,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   List<Map<String, dynamic>> _gymTrainers = const [];
   List<Map<String, dynamic>> _gymMembers = const [];
   List<Map<String, dynamic>> _gymMemberMemberships = const [];
-  List<Map<String, dynamic>> _gymMembershipPlans = const [];
-  List<Map<String, dynamic>> _commissionRecipients = const [];
-  List<Map<String, dynamic>> _commissionAllocations = const [];
   String _staffUserMode = 'new';
   String _trainerUserMode = 'new';
   String? _trainerOptionsError;
@@ -5970,7 +6670,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     'manage_members': 'Manage Members & Self-Enrollment',
     'manage_trainers': 'Manage Trainers & Assignments',
     'send_announcements': 'Send Announcements & Campaigns',
-    'view_reports': 'View Reports & Audit Logs',
+    'view_reports': 'View Reports',
     'manage_staff': 'Manage Staff & Gym Settings',
   };
 
@@ -6075,10 +6775,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     if (widget.type == _AdminFormType.plan) {
       _seedPlanState();
       _loadPlanOptions();
-    }
-    if (widget.type == _AdminFormType.membershipAssign) {
-      _seedMembershipAssignState();
-      _loadMembershipAssignOptions();
     }
     if (widget.type == _AdminFormType.payment) {
       _seedPaymentState();
@@ -6578,7 +7274,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   }
 
   Future<void> _loadGymScopedOptions() async {
-    setState(() => _optionsLoading = true);
+    setState(() {
+      _optionsLoading = true;
+      _submitError = null;
+      _branchOptionsFailed = false;
+    });
     try {
       List<Map<String, dynamic>> catalogFacilities = const [];
       try {
@@ -6619,8 +7319,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         controllerFor('pincode').text = gym['pincode']?.toString() ?? '';
         controllerFor('latitude').text = gym['latitude']?.toString() ?? '';
         controllerFor('longitude').text = gym['longitude']?.toString() ?? '';
-        controllerFor('timezone', 'Asia/Kolkata').text =
-            gym['timezone']?.toString() ?? 'Asia/Kolkata';
+        controllerFor('timezone', indiaTimeZone).text = indiaTimeZone;
         controllerFor('opening_time').text = _normalizeTimeText(
           gym['opening_time'],
         );
@@ -6637,8 +7336,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           widget.prefill.isEmpty) {
         controllerFor('country', 'India').text =
             gym['country']?.toString() ?? 'India';
-        controllerFor('timezone', 'Asia/Kolkata').text =
-            gym['timezone']?.toString() ?? 'Asia/Kolkata';
+        controllerFor('timezone', indiaTimeZone).text = indiaTimeZone;
       }
       if (widget.type == _AdminFormType.gymProfile ||
           widget.type == _AdminFormType.publicListing) {
@@ -6681,7 +7379,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       if (!mounted) {
         return;
       }
-      setState(() => _submitError = userFacingError(exception));
+      setState(() {
+        _submitError = userFacingError(exception);
+        _branchOptionsFailed = widget.type == _AdminFormType.branch;
+      });
     } finally {
       if (mounted) {
         setState(() => _optionsLoading = false);
@@ -6898,7 +7599,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         (widget.prefill['date_of_birth'] ?? profile['date_of_birth'])
             ?.toString() ??
         '';
-    final parsedDob = DateTime.tryParse(rawDob);
+    final parsedDob = tryParseIndiaDate(rawDob);
     controllerFor(
       'date_of_birth',
       parsedDob != null ? DateFormat('yyyy-MM-dd').format(parsedDob) : rawDob,
@@ -7075,25 +7776,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     }
   }
 
-  void _seedMembershipAssignState() {
-    controllerFor('member_id', widget.prefill['member_id']?.toString() ?? '');
-    controllerFor(
-      'membership_plan_id',
-      widget.prefill['membership_plan_id']?.toString() ?? '',
-    );
-    controllerFor(
-      'start_date',
-      widget.prefill['start_date']?.toString() ??
-          DateFormat('yyyy-MM-dd').format(DateTime.now()),
-    );
-    controllerFor('due_date', widget.prefill['due_date']?.toString() ?? '');
-    controllerFor(
-      'amount_paid',
-      (widget.prefill['amount_paid'] ?? 0).toString(),
-    );
-    controllerFor('status', widget.prefill['status']?.toString() ?? 'active');
-  }
-
   void _seedPaymentState() {
     controllerFor('member_id', widget.prefill['member_id']?.toString() ?? '');
     controllerFor(
@@ -7108,72 +7790,9 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     controllerFor(
       'payment_date',
       widget.prefill['payment_date']?.toString() ??
-          DateFormat('yyyy-MM-dd').format(DateTime.now()),
+          DateFormat('yyyy-MM-dd').format(indiaNow()),
     );
     controllerFor('notes', widget.prefill['notes']?.toString() ?? '');
-  }
-
-  Future<void> _loadCommissionRecipients({int? branchId}) async {
-    try {
-      final recipients = await widget.repository.fetchCommissionRecipients(
-        branchId: branchId,
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() => _commissionRecipients = recipients);
-    } catch (_) {
-      // Keep membership assignment working if compensation recipients cannot be fetched.
-    }
-  }
-
-  Future<void> _loadMembershipAssignOptions() async {
-    setState(() => _optionsLoading = true);
-    try {
-      final initialBranchId =
-          int.tryParse(controllerFor('branch_id').text.trim()) ??
-          widget.repository.activeBranchId;
-      final results = await Future.wait([
-        widget.repository.fetchGymProfile(),
-        widget.repository.fetchCollection('/gym/branches', perPage: 100),
-        if (_rosterMember.isEmpty)
-          widget.repository.fetchCollection('/gym/members', perPage: 100)
-        else
-          Future.value(PaginatedResponse(
-            items: [_rosterMember],
-            currentPage: 1,
-            lastPage: 1,
-            total: 1,
-          )),
-        widget.repository.fetchCollection(
-          '/gym/membership-plans',
-          perPage: 100,
-        ),
-      ]);
-      if (!mounted) {
-        return;
-      }
-      final gym = results[0] as Map<String, dynamic>;
-      final branches = results[1] as PaginatedResponse<Map<String, dynamic>>;
-      final members = results[2] as PaginatedResponse<Map<String, dynamic>>;
-      final plans = results[3] as PaginatedResponse<Map<String, dynamic>>;
-      controllerFor('gym_id').text = gym['id']?.toString() ?? '';
-      setState(() {
-        _gymBranches = branches.items;
-        _gymMembers = members.items;
-        _gymMembershipPlans = plans.items;
-      });
-      await _loadCommissionRecipients(branchId: initialBranchId);
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _submitError = userFacingError(exception));
-    } finally {
-      if (mounted) {
-        setState(() => _optionsLoading = false);
-      }
-    }
   }
 
   Future<void> _loadPaymentOptions() async {
@@ -7397,7 +8016,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             'longitude': double.tryParse(
               controllerFor('longitude').text.trim(),
             ),
-            'timezone': controllerFor('timezone', 'Asia/Kolkata').text.trim(),
+            'timezone': indiaTimeZone,
             'opening_time': openingTime.isEmpty ? null : openingTime,
             'closing_time': closingTime.isEmpty ? null : closingTime,
             'weekly_off': _selectedWeeklyOff.toList(),
@@ -7405,7 +8024,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           });
           break;
         case _AdminFormType.branch:
-          final branchId = (widget.prefill['id'] as num?)?.toInt();
+          final branchId = attendanceRecordId(widget.prefill['id']);
           final branchOpening = _normalizeTimeText(
             controllerFor('opening_time').text,
           );
@@ -7424,7 +8043,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             'longitude': double.tryParse(
               controllerFor('longitude').text.trim(),
             ),
-            'timezone': controllerFor('timezone', 'Asia/Kolkata').text.trim(),
+            'timezone': indiaTimeZone,
             'opening_time': branchOpening.isEmpty ? null : branchOpening,
             'closing_time': branchClosing.isEmpty ? null : branchClosing,
             'weekly_off': _selectedWeeklyOff.toList(),
@@ -7650,65 +8269,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           }
           break;
         case _AdminFormType.membershipAssign:
-          final selectedMemberId = int.tryParse(
-            controllerFor('member_id').text,
-          );
-          final computedExpiry = _computedMembershipExpiryDate();
-          final dueDateText = controllerFor('due_date').text.trim();
-          final payload = {
-            'gym_id': int.tryParse(controllerFor('gym_id').text),
-            'branch_id': int.tryParse(controllerFor('branch_id').text),
-            'member_id': selectedMemberId,
-            'membership_plan_id': int.tryParse(
-              controllerFor('membership_plan_id').text,
-            ),
-            'start_date': controllerFor(
-              'start_date',
-              DateFormat('yyyy-MM-dd').format(DateTime.now()),
-            ).text,
-            'expiry_date': computedExpiry == '--' ? null : computedExpiry,
-            'due_date': dueDateText.isEmpty ? null : dueDateText,
-            'amount_paid':
-                double.tryParse(
-                  controllerFor('amount_paid', '0').text.trim(),
-                ) ??
-                0,
-            'status': controllerFor('status', 'active').text.trim(),
-            'custom_fee_enabled': _customFeeEnabled,
-            'custom_fee_amount':
-                double.tryParse(controllerFor('custom_fee_amount', '0').text) ??
-                0,
-            'discount_type': _discountType,
-            'discount_amount':
-                double.tryParse(controllerFor('discount_amount', '0').text) ??
-                0,
-            'custom_joining_fee':
-                double.tryParse(
-                  controllerFor('custom_joining_fee', '0').text,
-                ) ??
-                0,
-            'joining_fee_waived': _joiningFeeWaived,
-            'partial_month_fee':
-                double.tryParse(controllerFor('partial_month_fee', '0').text) ??
-                0,
-            'pt_custom_fee':
-                double.tryParse(controllerFor('pt_custom_fee', '0').text) ?? 0,
-            'custom_fee_reason': controllerFor('custom_fee_reason').text,
-            if ((double.tryParse(controllerFor('pt_custom_fee', '0').text) ??
-                        0) >
-                    0 &&
-                _commissionAllocations.isNotEmpty)
-              'commissions': _commissionAllocations,
-          };
-          if (selectedMemberId != null) {
-            await widget.repository.assignMembershipForMember(
-              selectedMemberId,
-              payload,
-            );
-          } else {
-            await widget.repository.assignMembership(payload);
-          }
-          break;
+          throw StateError('Membership assignments use the dedicated sheet.');
         case _AdminFormType.customFee:
           final memberId = (widget.prefill['member_id'] as num?)?.toInt();
           final dueDateText = controllerFor('due_date').text.trim();
@@ -7773,7 +8334,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
             'notes': controllerFor('notes').text.trim(),
             'payment_date': controllerFor(
               'payment_date',
-              DateFormat('yyyy-MM-dd').format(DateTime.now()),
+              DateFormat('yyyy-MM-dd').format(indiaNow()),
             ).text,
           });
           break;
@@ -8047,22 +8608,18 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     if (widget.type == _AdminFormType.trainer) return _buildTrainerForm(context);
     final plan = _recordMap(_membershipDetail['membership_plan']);
     final rosterMember = _rosterMember;
-    final rosterAssignment = rosterMember.isNotEmpty &&
-        widget.type == _AdminFormType.membershipAssign;
     final fields = <Widget>[
       if (rosterMember.isNotEmpty) ...[
         MemberSheetRecipient(member: rosterMember),
         const SizedBox(height: 16),
       ],
-      if (rosterAssignment && _optionsLoading)
-        const LoadingState(label: 'Loading plans and branches…'),
       if (_submitError != null) ...[
         ErrorState(
           message: _submitError!,
           onRetry: widget.type == _AdminFormType.platformGym
-              ? () {
-                  _loadPlatformGymOptions();
-                }
+              ? _loadPlatformGymOptions
+              : widget.type == _AdminFormType.branch && _branchOptionsFailed
+              ? _loadGymScopedOptions
               : () => setState(() => _submitError = null),
         ),
         const SizedBox(height: 16),
@@ -8085,7 +8642,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         const SizedBox(height: 16),
       ],
       if (widget.type == _AdminFormType.customFee ||
-          (widget.type == _AdminFormType.membershipAssign && !rosterAssignment) ||
           widget.type == _AdminFormType.payment) ...[
         _buildAnimatedSummaryCard(context),
         const SizedBox(height: 16),
@@ -8098,7 +8654,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           const SizedBox(height: 16),
         ],
       ],
-      if (!rosterAssignment || !_optionsLoading) ...(widget.type == _AdminFormType.customFee
+      ...(widget.type == _AdminFormType.customFee
           ? [
               IgnorePointer(
                 ignoring: !_canEditCustomFee,
@@ -8111,10 +8667,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           : (widget.type == _AdminFormType.platformGym
                 ? _platformGymFields(context)
                 : _fieldsFor(widget.type))),
-      if (rosterAssignment && _selectedMembershipPlanRecord() != null) ...[
-        const SizedBox(height: 16),
-        _buildAnimatedSummaryCard(context),
-      ],
       if (widget.type == _AdminFormType.customFee &&
           _customFeeAudits.isNotEmpty) ...[
         const SizedBox(height: 20),
@@ -8138,8 +8690,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         ),
       ],
       if ((widget.type == _AdminFormType.customFee ||
-              widget.type == _AdminFormType.payment ||
-              widget.type == _AdminFormType.membershipAssign) &&
+              widget.type == _AdminFormType.payment) &&
           _membershipActivityTimeline.isNotEmpty) ...[
         const SizedBox(height: 20),
         _SectionHeader(
@@ -8184,8 +8735,12 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     final disabled =
         _busy ||
         (widget.type == _AdminFormType.customFee && !_canEditCustomFee);
-    if (widget.memberWorkflow) {
+    if (widget.memberWorkflow || widget.type == _AdminFormType.branch) {
       final (title, submitLabel, icon) = switch (widget.type) {
+        _AdminFormType.branch when attendanceRecordId(widget.prefill['id']) == null =>
+          ('Add branch', 'Create branch', Icons.add_business_outlined),
+        _AdminFormType.branch =>
+          ('Edit branch', 'Save changes', Icons.check_rounded),
         _AdminFormType.member
             when attendanceRecordId(widget.prefill['id']) == null =>
           ('Add member', 'Send invitation', Icons.person_add_alt_1_outlined),
@@ -8193,11 +8748,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           'Edit member',
           'Save changes',
           Icons.check_rounded,
-        ),
-        _AdminFormType.membershipAssign => (
-          'Assign membership',
-          'Assign membership',
-          Icons.card_membership_outlined,
         ),
         _AdminFormType.payment => (
           'Collect payment',
@@ -8226,8 +8776,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           icon: icon,
           loading: _busy,
           expanded: true,
-          onPressed: disabled || _optionsLoading ||
-              (rosterAssignment && _selectedMembershipPlanRecord() == null)
+          onPressed: disabled || _optionsLoading || _branchOptionsFailed
               ? null
               : _submit,
         ),
@@ -8684,7 +9233,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                 _dateField(
                   'Payment date (YYYY-MM-DD)',
                   'payment_date',
-                  initialValue: DateFormat('yyyy-MM-dd').format(DateTime.now()),
+                  initialValue: DateFormat('yyyy-MM-dd').format(indiaNow()),
                 ),
                 const SizedBox(height: 14),
                 _field('Notes', 'notes', required: false),
@@ -8702,208 +9251,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           ),
         ];
       case _AdminFormType.membershipAssign:
-        final fromRoster = _rosterMember.isNotEmpty;
-        final selectedPlan = _selectedMembershipPlanRecord();
-        final computedExpiryDate = _computedMembershipExpiryDate();
-        final selectedAssignBranchVal = controllerFor('branch_id').text.trim();
-        final assignBranchMatches = _gymBranches.any(
-          (b) => b['id']?.toString() == selectedAssignBranchVal,
-        );
-        final selectedAssignMemberVal = controllerFor('member_id').text.trim();
-        final assignMemberMatches = _gymMembers.any(
-          (m) => m['id']?.toString() == selectedAssignMemberVal,
-        );
-        final selectedAssignPlanVal = controllerFor(
-          'membership_plan_id',
-        ).text.trim();
-        final assignPlanMatches = _gymMembershipPlans.any(
-          (p) => p['id']?.toString() == selectedAssignPlanVal,
-        );
-        final selectedAssignStatus = controllerFor('status', 'active').text;
-        return [
-          _formSection(
-            context,
-            title: fromRoster ? 'Plan and schedule' : 'Membership Assignment',
-            subtitle: fromRoster
-                ? 'Choose the plan and when coverage starts.'
-                : 'Select the member, plan, and dates before applying pricing or billing adjustments.',
-            child: Column(
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: assignBranchMatches
-                      ? selectedAssignBranchVal
-                      : null,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Branch'),
-                  items: _gymBranches
-                      .map(
-                        (branch) => DropdownMenuItem<String>(
-                          value: branch['id']?.toString(),
-                          child: Text(
-                            branch['name']?.toString() ?? 'Branch',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) {
-                    controllerFor('branch_id').text = value ?? '';
-                    _loadCommissionRecipients(
-                      branchId: int.tryParse(value ?? ''),
-                    );
-                    setState(() {});
-                  },
-                ),
-                if (!fromRoster) ...[
-                const SizedBox(height: 14),
-                DropdownButtonFormField<String>(
-                  initialValue: assignMemberMatches
-                      ? selectedAssignMemberVal
-                      : null,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Member'),
-                  items: _gymMembers
-                      .map(
-                        (member) => DropdownMenuItem<String>(
-                          value: member['id']?.toString(),
-                          child: Text(
-                            member['name']?.toString() ?? 'Member',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) {
-                    controllerFor('member_id').text = value ?? '';
-                    Map<String, dynamic>? selectedMember;
-                    for (final member in _gymMembers) {
-                      if (member['id']?.toString() == value) {
-                        selectedMember = member;
-                        break;
-                      }
-                    }
-                    final memberProfile = _recordMap(
-                      selectedMember?['member_profile'],
-                    );
-                    if (memberProfile['branch_id'] != null) {
-                      controllerFor('branch_id').text =
-                          memberProfile['branch_id'].toString();
-                      _loadCommissionRecipients(
-                        branchId: (memberProfile['branch_id'] as num?)?.toInt(),
-                      );
-                    }
-                    setState(() {});
-                  },
-                ),
-                ],
-                const SizedBox(height: 14),
-                DropdownButtonFormField<String>(
-                  initialValue: assignPlanMatches
-                      ? selectedAssignPlanVal
-                      : null,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Membership Plan',
-                    prefixIcon: Icon(Icons.card_membership_outlined),
-                  ),
-                  items: _gymMembershipPlans
-                      .map(
-                        (plan) => DropdownMenuItem<String>(
-                          value: plan['id']?.toString(),
-                          child: Text(
-                            plan['name']?.toString() ?? 'Plan',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: _busy ? null : (value) {
-                    controllerFor('membership_plan_id').text = value ?? '';
-                    setState(() {});
-                  },
-                ),
-                if (selectedPlan != null) ...[
-                  const SizedBox(height: 12),
-                  MembershipPlanPricePreview(plan: selectedPlan),
-                ],
-                const SizedBox(height: 14),
-                _responsiveRow(
-                  _dateField(
-                    'Start date (YYYY-MM-DD)',
-                    'start_date',
-                    initialValue: DateFormat(
-                      'yyyy-MM-dd',
-                    ).format(DateTime.now()),
-                  ),
-                  InputDecorator(
-                    decoration: const InputDecoration(labelText: 'Expiry date'),
-                    child: Text(computedExpiryDate),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                _responsiveRow(
-                  _field(
-                    'Paid amount',
-                    'amount_paid',
-                    required: false,
-                    initialValue: '0',
-                  ),
-                  _dateField(
-                    'Due date (YYYY-MM-DD)',
-                    'due_date',
-                    required: false,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                DropdownButtonFormField<String>(
-                  initialValue: const [
-                    'active',
-                    'expired',
-                    'frozen',
-                    'cancelled',
-                  ].contains(selectedAssignStatus)
-                      ? selectedAssignStatus
-                      : 'active',
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Status'),
-                  items: const ['active', 'expired', 'frozen', 'cancelled']
-                      .map(
-                        (status) => DropdownMenuItem<String>(
-                          value: status,
-                          child: Text(_dashboardTitleCase(status)),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) {
-                    if (value != null) {
-                      controllerFor('status').text = value;
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          ..._fieldsFor(_AdminFormType.customFee),
-          if ((double.tryParse(
-                    controllerFor('pt_custom_fee', '0').text.trim(),
-                  ) ??
-                  0) >
-              0) ...[
-            const SizedBox(height: 16),
-            CommissionAllocationsEditor(
-              recipients: _commissionRecipients,
-              commissionableExtra:
-                  double.tryParse(
-                    controllerFor('pt_custom_fee', '0').text.trim(),
-                  ) ??
-                  0,
-              allocations: _commissionAllocations,
-              onChanged: (updated) =>
-                  setState(() => _commissionAllocations = updated),
-            ),
-          ],
-        ];
+        return const [];
       case _AdminFormType.plan:
         final selectedPlanBranchVal = controllerFor('branch_id').text.trim();
         final planBranchOptions = <DropdownMenuItem<String>>[
@@ -9115,7 +9463,8 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     'Timezone',
                     'timezone',
                     required: false,
-                    initialValue: 'Asia/Kolkata',
+                    initialValue: indiaTimeZone,
+                    readOnly: true,
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -9302,18 +9651,41 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               ).text
             : 'active';
         return [
-          _formSection(
-            context,
-            title: 'Branch Basics',
-            subtitle:
-                'Configure the branch identity, address, and timing setup for this location.',
+          MemberSheetPanel(
+            title: 'Branch details',
             child: Column(
               children: [
                 _responsiveRow(
                   _field('Branch name', 'name'),
                   _field('Slug', 'slug', required: false),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: currentBranchStatus,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Status'),
+                  items: const ['active', 'inactive']
+                      .map(
+                        (status) => DropdownMenuItem<String>(
+                          value: status,
+                          child: Text(_dashboardTitleCase(status)),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) {
+                    if (value != null) {
+                      controllerFor('status').text = value;
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          MemberSheetPanel(
+            title: 'Location',
+            child: Column(
+              children: [
                 _field('Address line', 'address_line', required: false),
                 const SizedBox(height: 14),
                 _responsiveRow(
@@ -9347,34 +9719,22 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     max: 180,
                   ),
                 ),
-                const SizedBox(height: 14),
-                _responsiveRow(
-                  _field(
-                    'Timezone',
-                    'timezone',
-                    required: false,
-                    initialValue: 'Asia/Kolkata',
-                  ),
-                  DropdownButtonFormField<String>(
-                    initialValue: currentBranchStatus,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Status'),
-                    items: const ['active', 'inactive']
-                        .map(
-                          (status) => DropdownMenuItem<String>(
-                            value: status,
-                            child: Text(_dashboardTitleCase(status)),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) {
-                      if (value != null) {
-                        controllerFor('status').text = value;
-                      }
-                    },
-                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          MemberSheetPanel(
+            title: 'Operating hours',
+            child: Column(
+              children: [
+                _field(
+                  'Timezone',
+                  'timezone',
+                  required: false,
+                  initialValue: indiaTimeZone,
+                  readOnly: true,
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 _responsiveRow(
                   _timeField('Opening time (HH:MM)', 'opening_time'),
                   _timeField('Closing time (HH:MM)', 'closing_time'),
@@ -9396,17 +9756,16 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
               ],
             ),
           ),
-          const SizedBox(height: 16),
-          _formSection(
-            context,
+          const SizedBox(height: 12),
+          MemberSheetPanel(
             title: 'Facilities',
-            subtitle:
-                'Attach the branch-level facilities that members should see for this location.',
             child: _optionsLoading && _platformFacilities.isEmpty
                 ? const LoadingState(label: 'Loading facilities...')
+                : _platformFacilities.isEmpty
+                ? const Text('No facilities available.')
                 : _multiChipSelector(
                     context,
-                    title: 'Branch facilities',
+                    title: 'Available facilities',
                     values: _selectedFacilityIds
                         .map((entry) => entry.toString())
                         .toSet(),
@@ -9814,7 +10173,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     'date_of_birth',
                     required: false,
                     firstDate: DateTime(1920),
-                    lastDate: DateTime.now(),
+                    lastDate: indiaNow(),
                   ),
                   DropdownButtonFormField<String?>(
                     initialValue: resolvedGender,
@@ -10774,9 +11133,11 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     bool required = true,
     String initialValue = '',
     bool obscureText = false,
+    bool readOnly = false,
   }) {
     return TextFormField(
       controller: controllerFor(key, initialValue),
+      readOnly: readOnly,
       obscureText: obscureText,
       validator: required
           ? (value) {
@@ -10835,13 +11196,14 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       controller: controller,
       readOnly: true,
       onTap: () async {
-        final now = DateTime.now();
+        final now = indiaNow();
         final minDate = firstDate ?? DateTime(1920);
         final maxDate = lastDate ?? DateTime(now.year + 10);
-        var initial = DateTime.tryParse(controller.text.trim()) ?? now;
+        var initial = tryParseIndiaDate(controller.text.trim()) ?? now;
         if (initial.isBefore(minDate)) initial = minDate;
         if (initial.isAfter(maxDate)) initial = maxDate;
         final picked = await showDatePicker(
+          currentDate: indiaToday(),
           context: context,
           initialDate: initial,
           firstDate: minDate,
@@ -11061,17 +11423,12 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   }
 
   Widget _buildAnimatedSummaryCard(BuildContext context) {
-    final selectedPlan = widget.type == _AdminFormType.membershipAssign
-        ? _selectedMembershipPlanRecord()
-        : null;
-    final planPrice = selectedPlan != null
-        ? _toDouble(selectedPlan['plan_price'])
-        : (double.tryParse(controllerFor('default_plan_price', '0').text) ??
-              _toDouble(_membershipDetail['default_plan_price']));
-    final joiningFee = selectedPlan != null
-        ? _toDouble(selectedPlan['joining_fee'])
-        : (double.tryParse(controllerFor('default_joining_fee', '0').text) ??
-              _toDouble(_membershipDetail['default_joining_fee']));
+    final planPrice =
+        double.tryParse(controllerFor('default_plan_price', '0').text) ??
+        _toDouble(_membershipDetail['default_plan_price']);
+    final joiningFee =
+        double.tryParse(controllerFor('default_joining_fee', '0').text) ??
+        _toDouble(_membershipDetail['default_joining_fee']);
     final customAmount =
         double.tryParse(controllerFor('custom_fee_amount', '0').text) ?? 0;
     final discountAmount =
@@ -11173,8 +11530,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                                   : AppColors.textPrimary,
                             ),
                       ),
-                      if (widget.type == _AdminFormType.customFee ||
-                          widget.type == _AdminFormType.membershipAssign) ...[
+                      if (widget.type == _AdminFormType.customFee) ...[
                         const SizedBox(height: 8),
                         Text('Audit entries: $auditCount'),
                       ],
@@ -11275,33 +11631,6 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     }
   }
 
-  Map<String, dynamic>? _selectedMembershipPlanRecord() {
-    final planId = int.tryParse(
-      controllerFor('membership_plan_id').text.trim(),
-    );
-    if (planId == null) {
-      return null;
-    }
-    for (final plan in _gymMembershipPlans) {
-      if ((plan['id'] as num?)?.toInt() == planId) {
-        return plan;
-      }
-    }
-    return null;
-  }
-
-  String _computedMembershipExpiryDate() {
-    final plan = _selectedMembershipPlanRecord();
-    final durationDays = (plan?['duration_days'] as num?)?.toInt();
-    final start = DateTime.tryParse(controllerFor('start_date').text.trim());
-    if (durationDays == null || start == null) {
-      return '--';
-    }
-    return DateFormat(
-      'yyyy-MM-dd',
-    ).format(start.add(Duration(days: durationDays)));
-  }
-
   List<Map<String, dynamic>> _availablePaymentMemberships() {
     final memberId = int.tryParse(controllerFor('member_id').text.trim());
     if (memberId == null) return const [];
@@ -11349,7 +11678,7 @@ class _DashboardWorkspace extends StatelessWidget {
     return entries.map((entry) {
       final rawDate =
           entry['date']?.toString() ?? entry['label']?.toString() ?? '';
-      final parsedDate = DateTime.tryParse(rawDate);
+      final parsedDate = tryParseIndiaDate(rawDate);
       final label = parsedDate != null
           ? DateFormat('dd MMM').format(parsedDate)
           : rawDate;
@@ -15235,14 +15564,15 @@ Future<void> _pickIsoDateInto(
   DateTime? lastDate,
   VoidCallback? onChanged,
 }) async {
-  final now = DateTime.now();
-  final parsed = DateTime.tryParse(controller.text.trim());
+  final now = indiaNow();
+  final parsed = tryParseIndiaDate(controller.text.trim());
   final minDate = firstDate ?? DateTime(2000);
   final maxDate = lastDate ?? DateTime(now.year + 10, 12, 31);
   var initial = parsed ?? now;
   if (initial.isBefore(minDate)) initial = minDate;
   if (initial.isAfter(maxDate)) initial = maxDate;
   final picked = await showDatePicker(
+    currentDate: indiaToday(),
     context: context,
     initialDate: initial,
     firstDate: minDate,
@@ -15259,10 +15589,11 @@ Future<void> _pickDateTimeInto(
   String pattern = 'yyyy-MM-dd HH:mm:ss',
   VoidCallback? onChanged,
 }) async {
-  final now = DateTime.now();
+  final now = indiaNow();
   final raw = controller.text.trim();
-  final parsed = DateTime.tryParse(raw.replaceFirst(' ', 'T')) ?? now;
+  final parsed = tryParseIndiaDate(raw.replaceFirst(' ', 'T')) ?? now;
   final date = await showDatePicker(
+    currentDate: indiaToday(),
     context: context,
     initialDate: parsed,
     firstDate: DateTime(2000),
@@ -15274,7 +15605,7 @@ Future<void> _pickDateTimeInto(
     initialTime: TimeOfDay.fromDateTime(parsed),
   );
   if (time == null) return;
-  final combined = DateTime(
+  final combined = indiaDateTime(
     date.year,
     date.month,
     date.day,
@@ -15407,7 +15738,7 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
       final bytes = await widget.repository.exportGymLedgerEntries(
         filters: _ledgerQueryParameters(),
       );
-      final stamp = DateFormat('yyyy-MM-dd').format(DateTime.now());
+      final stamp = DateFormat('yyyy-MM-dd').format(indiaNow());
       await shareAdminExport(
         bytes: bytes,
         fileName: 'gym-finance-ledger-$stamp.csv',
@@ -15664,7 +15995,7 @@ class _PaymentsAndDuesSectionState extends State<_PaymentsAndDuesSection> {
     final amount = TextEditingController();
     final reference = TextEditingController();
     final occurredAt = TextEditingController(
-      text: DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+      text: DateFormat('yyyy-MM-dd HH:mm:ss').format(indiaNow()),
     );
     final description = TextEditingController();
     var entryType = 'expense';
@@ -16388,7 +16719,7 @@ class _BillingCollectPaymentTab extends StatefulWidget {
 class _BillingCollectPaymentTabState extends State<_BillingCollectPaymentTab> {
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _dateController = TextEditingController(
-    text: DateFormat('yyyy-MM-dd').format(DateTime.now()),
+    text: DateFormat('yyyy-MM-dd').format(indiaNow()),
   );
   final TextEditingController _notesController = TextEditingController();
   List<Map<String, dynamic>> _members = const [];
@@ -19597,7 +19928,7 @@ class _GymReportsWorkspaceSectionState
         },
       );
       if (!mounted) return;
-      final stamp = DateFormat('yyyyMMdd-HHmm').format(DateTime.now());
+      final stamp = DateFormat('yyyyMMdd-HHmm').format(indiaNow());
       await shareAdminExport(
         bytes: bytes,
         fileName: 'gym-$_reportKey-$stamp.csv',
@@ -19618,7 +19949,7 @@ class _GymReportsWorkspaceSectionState
     final entries = (rawSeries as List<dynamic>? ?? const []).whereType<Map>();
     return entries.map((entry) {
       final rawDate = entry['date']?.toString() ?? '';
-      final parsedDate = DateTime.tryParse(rawDate);
+      final parsedDate = tryParseIndiaDate(rawDate);
       final label =
           entry['label']?.toString().trim().isNotEmpty == true
           ? entry['label'].toString()
@@ -20812,11 +21143,6 @@ class _PlatformSettingsWorkspaceSectionState
                   icon: Icons.view_day_rounded,
                   onPressed: () => widget.onOpenSection('Banners'),
                 ),
-                QuickActionButton(
-                  label: 'Audit Logs',
-                  icon: Icons.history_rounded,
-                  onPressed: () => widget.onOpenSection('Audit Logs'),
-                ),
               ],
             ),
           ),
@@ -20830,546 +21156,6 @@ class _PlatformSettingsWorkspaceSectionState
           ),
         ],
       ),
-    );
-  }
-}
-
-class _GymAuditLogsWorkspaceSection extends StatefulWidget {
-  const _GymAuditLogsWorkspaceSection({
-    super.key,
-    required this.appUser,
-    required this.repository,
-  });
-
-  final AppUser appUser;
-  final AdminRepository repository;
-
-  @override
-  State<_GymAuditLogsWorkspaceSection> createState() =>
-      _GymAuditLogsWorkspaceSectionState();
-}
-
-class _GymAuditLogsWorkspaceSectionState
-    extends State<_GymAuditLogsWorkspaceSection> {
-  final TextEditingController _actionController = TextEditingController();
-  final TextEditingController _actorController = TextEditingController();
-  final TextEditingController _startDateController = TextEditingController();
-  final TextEditingController _endDateController = TextEditingController();
-  final Set<int> _expandedLogIds = <int>{};
-  List<Map<String, dynamic>> _logs = const [];
-  List<Map<String, dynamic>> _branches = const [];
-  bool _loading = true;
-  bool _exporting = false;
-  String? _error;
-  int _page = 1;
-  int _lastPage = 1;
-  int? _branchId;
-
-  bool get _hasMore => _page < _lastPage;
-
-  @override
-  void initState() {
-    super.initState();
-    _branchId = widget.repository.activeBranchId;
-    _loadBranches();
-    _load(reset: true);
-  }
-
-  @override
-  void dispose() {
-    _actionController.dispose();
-    _actorController.dispose();
-    _startDateController.dispose();
-    _endDateController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _loadBranches() async {
-    try {
-      final response = await widget.repository.fetchCollection(
-        '/gym/branches',
-        perPage: 100,
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _branches = response.items;
-        if (_branchId != null &&
-            !_branches.any((b) => (b['id'] as num?)?.toInt() == _branchId)) {
-          _branchId = null;
-        }
-      });
-    } catch (_) {
-      // Keep audit list usable without branch options.
-    }
-  }
-
-  Future<void> _load({bool reset = false}) async {
-    setState(() {
-      _loading = true;
-      _error = null;
-      if (reset) {
-        _page = 1;
-        _lastPage = 1;
-      }
-    });
-    try {
-      final response = await widget.repository.fetchGymAuditLogs(
-        page: _page,
-        perPage: 20,
-        queryParameters: {
-          if (_actionController.text.trim().isNotEmpty)
-            'action': _actionController.text.trim(),
-          if (_actorController.text.trim().isNotEmpty)
-            'actor': _actorController.text.trim(),
-          if (_startDateController.text.trim().isNotEmpty)
-            'start_date': _startDateController.text.trim(),
-          if (_endDateController.text.trim().isNotEmpty)
-            'end_date': _endDateController.text.trim(),
-          'branch_id': _branchId,
-        },
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _logs = reset ? response.items : [..._logs, ...response.items];
-        _page = response.currentPage;
-        _lastPage = response.lastPage;
-      });
-    } catch (exception) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _error = userFacingError(exception));
-    } finally {
-      if (mounted) {
-        setState(() => _loading = false);
-      }
-    }
-  }
-
-  Future<void> _exportLogs() async {
-    setState(() => _exporting = true);
-    try {
-      final bytes = await widget.repository.exportGymAuditLogs(
-        filters: {
-          if (_actionController.text.trim().isNotEmpty)
-            'action': _actionController.text.trim(),
-          if (_actorController.text.trim().isNotEmpty)
-            'actor': _actorController.text.trim(),
-          if (_startDateController.text.trim().isNotEmpty)
-            'start_date': _startDateController.text.trim(),
-          if (_endDateController.text.trim().isNotEmpty)
-            'end_date': _endDateController.text.trim(),
-          'branch_id': _branchId,
-        },
-      );
-      if (!mounted) return;
-      final stamp = DateFormat('yyyyMMdd-HHmm').format(DateTime.now());
-      await shareAdminExport(
-        bytes: bytes,
-        fileName: 'gym-audit-logs-$stamp.csv',
-        mimeType: 'text/csv',
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
-      }
-    } finally {
-      if (mounted) setState(() => _exporting = false);
-    }
-  }
-
-  String _serializeAuditValue(Object? raw) {
-    if (raw == null) {
-      return '--';
-    }
-    if (raw is Map || raw is List) {
-      return const JsonEncoder.withIndent('  ').convert(raw);
-    }
-    return raw.toString();
-  }
-
-  bool _isTruncatable(Object? oldValues, Object? newValues) {
-    return _serializeAuditValue(oldValues).length > 320 ||
-        _serializeAuditValue(newValues).length > 320;
-  }
-
-  String _valuePreview(Object? raw, {required bool expanded}) {
-    final text = _serializeAuditValue(raw);
-    if (expanded || text.length <= 320) {
-      return text;
-    }
-    return '${text.substring(0, 320)}...';
-  }
-
-  Widget _buildValueBox(BuildContext context, String label, String content) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceStrong.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.stroke),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          SelectableText(content, style: Theme.of(context).textTheme.bodySmall),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final safeBranchId = _branches.any(
-      (b) => (b['id'] as num?)?.toInt() == _branchId,
-    )
-        ? _branchId
-        : null;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        PremiumCard(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final narrow = constraints.maxWidth < 520;
-              final actionField = TextFormField(
-                controller: _actionController,
-                decoration: const InputDecoration(labelText: 'Action'),
-              );
-              final actorField = TextFormField(
-                controller: _actorController,
-                decoration: const InputDecoration(labelText: 'Actor'),
-              );
-              final startField = TextFormField(
-                controller: _startDateController,
-                readOnly: true,
-                onTap: () => _pickIsoDateInto(
-                  context,
-                  _startDateController,
-                  onChanged: () => setState(() {}),
-                ),
-                decoration: InputDecoration(
-                  labelText: 'Start date',
-                  suffixIcon: _startDateController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear_rounded, size: 18),
-                          onPressed: () =>
-                              setState(() => _startDateController.clear()),
-                        )
-                      : const Icon(Icons.calendar_today_rounded, size: 18),
-                ),
-              );
-              final endField = TextFormField(
-                controller: _endDateController,
-                readOnly: true,
-                onTap: () => _pickIsoDateInto(
-                  context,
-                  _endDateController,
-                  onChanged: () => setState(() {}),
-                ),
-                decoration: InputDecoration(
-                  labelText: 'End date',
-                  suffixIcon: _endDateController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear_rounded, size: 18),
-                          onPressed: () =>
-                              setState(() => _endDateController.clear()),
-                        )
-                      : const Icon(Icons.calendar_today_rounded, size: 18),
-                ),
-              );
-
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Audit Logs',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Inspect scoped operational changes across members, attendance, payments, public listing, permissions, and other gym activity.',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 16),
-                  if (narrow) ...[
-                    actionField,
-                    const SizedBox(height: 12),
-                    actorField,
-                    const SizedBox(height: 12),
-                    startField,
-                    const SizedBox(height: 12),
-                    endField,
-                  ] else ...[
-                    Row(
-                      children: [
-                        Expanded(child: actionField),
-                        const SizedBox(width: 12),
-                        Expanded(child: actorField),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(child: startField),
-                        const SizedBox(width: 12),
-                        Expanded(child: endField),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<int?>(
-                    initialValue: safeBranchId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Branch'),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('All branches'),
-                      ),
-                      ..._branches
-                          .where((b) => (b['id'] as num?)?.toInt() != null)
-                          .map(
-                            (branch) => DropdownMenuItem<int?>(
-                              value: (branch['id'] as num).toInt(),
-                              child: Text(
-                                branch['name']?.toString() ?? 'Branch',
-                              ),
-                            ),
-                          ),
-                    ],
-                    onChanged: (value) => setState(() => _branchId = value),
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      GradientButton(
-                        label: 'Apply Filters',
-                        icon: Icons.filter_alt_rounded,
-                        onPressed: () => _load(reset: true),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          _actionController.clear();
-                          _actorController.clear();
-                          _startDateController.clear();
-                          _endDateController.clear();
-                          setState(() => _branchId = null);
-                          _load(reset: true);
-                        },
-                        icon: const Icon(Icons.restart_alt_rounded),
-                        label: const Text('Reset'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _loading || _exporting ? null : _exportLogs,
-                        icon: const Icon(Icons.download_rounded),
-                        label: Text(
-                          _exporting ? 'Preparing CSV' : 'Export CSV',
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 16),
-        Expanded(
-          child: _isPermissionError(_error)
-              ? const EmptyState(
-                  title: 'Permission denied',
-                  message:
-                      'The current role needs audit-log access to inspect this activity timeline.',
-                  icon: Icons.lock_outline_rounded,
-                )
-              : AsyncStateView(
-                  isLoading: _loading && _logs.isEmpty,
-                  error: _error,
-                  onRetry: () => _load(reset: true),
-                  loadingChild: const _CollectionLoadingSkeleton(
-                    destinationTitle: 'Announcements',
-                  ),
-                  isEmpty: _logs.isEmpty && !_loading,
-                  emptyTitle: 'No audit logs',
-                  emptyMessage:
-                      'No audit events match the selected filters right now.',
-                  emptyIcon: Icons.history_toggle_off_rounded,
-                  child: RefreshIndicator(
-                    onRefresh: () => _load(reset: true),
-                    child: ListView.separated(
-                      itemCount: _logs.length + (_hasMore ? 1 : 0),
-                      separatorBuilder: (_, __) => const SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        if (index >= _logs.length) {
-                          return Center(
-                            child: OutlinedButton.icon(
-                              onPressed: _loading
-                                  ? null
-                                  : () {
-                                      setState(() => _page += 1);
-                                      _load();
-                                    },
-                              icon: const Icon(Icons.expand_more_rounded),
-                              label: const Text('Load more'),
-                            ),
-                          );
-                        }
-                        final log = _logs[index];
-                        final logKey = (log['id'] as num?)?.toInt() ?? -index;
-                        final expanded = _expandedLogIds.contains(logKey);
-                        final actor = _recordMap(log['actor']);
-                        final branch = _recordMap(log['branch']);
-                        final oldValues = log['old_values'];
-                        final newValues = log['new_values'];
-                        final truncatable = _isTruncatable(
-                          oldValues,
-                          newValues,
-                        );
-                        return RevealOnBuild(
-                          delay: Duration(milliseconds: 40 * (index % 8)),
-                          child: PremiumCard(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            log['action']?.toString() ??
-                                                'Audit event',
-                                            style: Theme.of(
-                                              context,
-                                            ).textTheme.titleLarge,
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            '${actor['name'] ?? log['actor_role'] ?? 'System'} • ${_formatDateTime(log['occurred_at'] ?? log['created_at'])}',
-                                            style: Theme.of(
-                                              context,
-                                            ).textTheme.bodySmall,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    if (branch['name']?.toString().isNotEmpty ==
-                                        true)
-                                      StatusBadge(
-                                        label: branch['name'].toString(),
-                                        icon: Icons.location_city_rounded,
-                                        color: AppColors.info,
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 12),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    if (log['subject']?.toString().isNotEmpty ==
-                                        true)
-                                      _InlineBadge(
-                                        label: log['subject'].toString(),
-                                      ),
-                                    if (log['event']?.toString().isNotEmpty ==
-                                        true)
-                                      _InlineBadge(
-                                        label: log['event'].toString(),
-                                      ),
-                                  ],
-                                ),
-                                if (oldValues != null || newValues != null) ...[
-                                  const SizedBox(height: 14),
-                                  LayoutBuilder(
-                                    builder: (context, constraints) {
-                                      final oldBox = _buildValueBox(
-                                        context,
-                                        'Old values',
-                                        _valuePreview(
-                                          oldValues,
-                                          expanded: expanded,
-                                        ),
-                                      );
-                                      final newBox = _buildValueBox(
-                                        context,
-                                        'New values',
-                                        _valuePreview(
-                                          newValues,
-                                          expanded: expanded,
-                                        ),
-                                      );
-                                      if (constraints.maxWidth < 640) {
-                                        return Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          children: [
-                                            oldBox,
-                                            const SizedBox(height: 10),
-                                            newBox,
-                                          ],
-                                        );
-                                      }
-                                      return Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Expanded(child: oldBox),
-                                          const SizedBox(width: 12),
-                                          Expanded(child: newBox),
-                                        ],
-                                      );
-                                    },
-                                  ),
-                                  if (truncatable)
-                                    Align(
-                                      alignment: Alignment.centerRight,
-                                      child: TextButton.icon(
-                                        onPressed: () => setState(() {
-                                          expanded
-                                              ? _expandedLogIds.remove(logKey)
-                                              : _expandedLogIds.add(logKey);
-                                        }),
-                                        icon: Icon(
-                                          expanded
-                                              ? Icons.unfold_less_rounded
-                                              : Icons.unfold_more_rounded,
-                                          size: 18,
-                                        ),
-                                        label: Text(
-                                          expanded
-                                              ? 'Collapse'
-                                              : 'Show full JSON',
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-        ),
-      ],
     );
   }
 }
@@ -21671,7 +21457,6 @@ class _CollectionRecordCard extends StatelessWidget {
       return _GymBranchSmartCard(
         item: item,
         title: title,
-        subtitle: subtitle,
         onViewDetails: onBranchViewDetails,
         onToggleStatus: onBranchToggle,
         onDelete: onBranchDelete,
@@ -21948,7 +21733,7 @@ class _AdminMemberSmartCard extends StatelessWidget {
     final membershipStatus = _dashboardTitleCase(
       memberProfile['membership_status']?.toString() ?? 'Unknown',
     );
-    final expiry = DateTime.tryParse(
+    final expiry = tryParseIndiaDate(
       memberProfile['membership_expires_on']?.toString() ?? '',
     );
     final engagement = _recordMap(item['engagement_score']);
@@ -24593,11 +24378,124 @@ class _GymPublicListingWorkspaceState
   }
 }
 
+String? _branchNonEmpty(Object? value) {
+  final text = value?.toString().trim();
+  return text == null || text.isEmpty ? null : text;
+}
+
+bool _branchIsActive(Map<String, dynamic> branch) =>
+    branch['status'] == null
+        ? branch['is_active'] != false
+        : branch['status'] == 'active';
+
+String? _branchLocation(Map<String, dynamic> branch) {
+  final address = _branchNonEmpty(branch['address_line']) ??
+      _branchNonEmpty(branch['address']);
+  if (address != null) return address;
+  final area = [branch['city'], branch['state'], branch['pincode']]
+      .map(_branchNonEmpty)
+      .whereType<String>()
+      .join(', ');
+  return area.isEmpty ? null : area;
+}
+
+Widget _branchStatusBadge(Map<String, dynamic> branch) =>
+    StatusBadge(label: _branchIsActive(branch) ? 'Active' : 'Inactive');
+
+class _BranchMetrics extends StatelessWidget {
+  const _BranchMetrics(this.branch);
+
+  final Map<String, dynamic> branch;
+
+  @override
+  Widget build(BuildContext context) {
+    const fields = [
+      ('Members', 'member_profiles_count'),
+      ('Trainers', 'trainer_profiles_count'),
+      ('Check-ins today', 'today_check_ins_count'),
+    ];
+    final metrics = [
+      for (final (label, key) in fields)
+        if (branch[key] case final value?)
+          (label: label, value: value.toString()),
+    ];
+    return metrics.isEmpty
+        ? const SizedBox.shrink()
+        : AdminMetricStrip(metrics: metrics);
+  }
+}
+
+class _BranchActionMenu extends StatelessWidget {
+  const _BranchActionMenu({
+    required this.name,
+    required this.active,
+    this.onEdit,
+    this.onToggleStatus,
+    this.onDelete,
+  });
+
+  final String name;
+  final bool active;
+  final VoidCallback? onEdit;
+  final VoidCallback? onToggleStatus;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<VoidCallback>(
+    tooltip: 'Actions for $name',
+    icon: const Icon(Icons.more_vert_rounded),
+    onSelected: (action) => action(),
+    itemBuilder: (context) => [
+      if (onEdit != null)
+        PopupMenuItem(value: onEdit, child: const Text('Edit branch')),
+      if (onToggleStatus != null)
+        PopupMenuItem(
+          value: onToggleStatus,
+          child: Text(active ? 'Deactivate branch' : 'Activate branch'),
+        ),
+      if (onDelete != null)
+        PopupMenuItem(
+          value: onDelete,
+          child: Text(
+            'Delete branch',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+    ],
+  );
+}
+
+class _BranchAvatar extends StatelessWidget {
+  const _BranchAvatar({required this.branch});
+
+  final Map<String, dynamic> branch;
+
+  @override
+  Widget build(BuildContext context) {
+    const fallback = AttendanceEntryIcon(icon: Icons.location_city_outlined);
+    final photo = (branch['photo_urls'] as List?)
+        ?.map(_branchNonEmpty)
+        .whereType<String>()
+        .firstOrNull;
+    if (photo == null) return fallback;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Image.network(
+        photo,
+        width: 40,
+        height: 40,
+        fit: BoxFit.cover,
+        cacheWidth: (40 * MediaQuery.devicePixelRatioOf(context)).round(),
+        errorBuilder: (_, _, _) => fallback,
+      ),
+    );
+  }
+}
+
 class _GymBranchSmartCard extends StatelessWidget {
   const _GymBranchSmartCard({
     required this.item,
     required this.title,
-    required this.subtitle,
     required this.onViewDetails,
     this.onToggleStatus,
     this.onDelete,
@@ -24606,7 +24504,6 @@ class _GymBranchSmartCard extends StatelessWidget {
 
   final Map<String, dynamic> item;
   final String title;
-  final String subtitle;
   final VoidCallback onViewDetails;
   final VoidCallback? onToggleStatus;
   final VoidCallback? onDelete;
@@ -24615,109 +24512,52 @@ class _GymBranchSmartCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final facilities = (item['facilities'] as List<dynamic>? ?? const [])
-        .map((entry) => _recordMap(entry)['name']?.toString() ?? 'Facility')
-        .where((entry) => entry.isNotEmpty)
-        .take(4)
+        .map((entry) => _branchNonEmpty(_recordMap(entry)['name']))
+        .whereType<String>()
         .toList();
-
-    return PremiumCard(
+    return AttendanceEntryCard(
+      title: title,
+      subtitle: _branchLocation(item),
+      icon: Icons.location_city_outlined,
+      leading: _BranchAvatar(branch: item),
+      badge: _branchStatusBadge(item),
       onTap: onViewDetails,
-      child: Column(
+      details: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(height: 4),
-                    Text(
-                      item['address']?.toString().isNotEmpty == true
-                          ? item['address'].toString()
-                          : subtitle,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ],
-                ),
-              ),
-              StatusBadge(
-                label: item['status']?.toString() ?? 'active',
-                color: item['is_active'] == false
-                    ? AppColors.warning
-                    : AppColors.success,
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: _MiniMetric(
-                  label: 'Members',
-                  value: '${item['member_profiles_count'] ?? 0}',
-                  icon: Icons.groups_rounded,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _MiniMetric(
-                  label: 'Trainers',
-                  value: '${item['trainer_profiles_count'] ?? 0}',
-                  icon: Icons.fitness_center_rounded,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _MiniMetric(
-                  label: 'Check-ins',
-                  value: '${item['today_check_ins_count'] ?? 0}',
-                  icon: Icons.qr_code_scanner_rounded,
-                ),
-              ),
-            ],
-          ),
+          _BranchMetrics(item),
           if (facilities.isNotEmpty) ...[
-            const SizedBox(height: 14),
+            const Divider(height: 8, color: AppColors.stroke),
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: facilities
-                  .map((label) => _InlineBadge(label: label))
-                  .toList(),
+              children: [
+                for (final name in facilities.take(3)) _InlineBadge(label: name),
+                if (facilities.length > 3)
+                  _InlineBadge(label: '+${facilities.length - 3} facilities'),
+              ],
             ),
           ],
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              QuickActionButton(
-                label: 'Details',
-                icon: Icons.visibility_rounded,
-                onPressed: onViewDetails,
-              ),
-              if (onEdit != null)
-                QuickActionButton(
-                  label: 'Edit',
-                  icon: Icons.edit_rounded,
-                  onPressed: onEdit,
-                ),
-              if (onToggleStatus != null)
-                QuickActionButton(
-                  label: item['is_active'] == false ? 'Activate' : 'Deactivate',
-                  icon: Icons.power_settings_new_rounded,
-                  onPressed: onToggleStatus,
-                ),
-              if (onDelete != null)
-                QuickActionButton(
-                  label: 'Delete',
-                  icon: Icons.delete_outline_rounded,
-                  onPressed: onDelete,
-                ),
-            ],
+        ],
+      ),
+      actions: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 4,
+        children: [
+          TextButton(
+            onPressed: onViewDetails,
+            child: const Text('View branch'),
           ),
+          if (onEdit != null || onToggleStatus != null || onDelete != null)
+            _BranchActionMenu(
+              name: title,
+              active: _branchIsActive(item),
+              onEdit: onEdit,
+              onToggleStatus: onToggleStatus,
+              onDelete: onDelete,
+            ),
         ],
       ),
     );
@@ -24727,19 +24567,19 @@ class _GymBranchSmartCard extends StatelessWidget {
 class _GymBranchDetailSheet extends StatefulWidget {
   const _GymBranchDetailSheet({
     required this.branch,
-    this.repository,
-    this.canEdit = false,
-    this.onBranchUpdated,
+    required this.repository,
+    required this.canEdit,
+    required this.onBranchUpdated,
     this.onEdit,
     this.onToggleStatus,
     this.onDelete,
   });
 
   final Map<String, dynamic> branch;
-  final AdminRepository? repository;
+  final AdminRepository repository;
   final bool canEdit;
-  final ValueChanged<Map<String, dynamic>>? onBranchUpdated;
-  final VoidCallback? onEdit;
+  final ValueChanged<Map<String, dynamic>> onBranchUpdated;
+  final ValueChanged<Map<String, dynamic>>? onEdit;
   final VoidCallback? onToggleStatus;
   final VoidCallback? onDelete;
 
@@ -24749,188 +24589,185 @@ class _GymBranchDetailSheet extends StatefulWidget {
 
 class _GymBranchDetailSheetState extends State<_GymBranchDetailSheet> {
   late Map<String, dynamic> _branch = Map<String, dynamic>.from(widget.branch);
+  int _tab = 0;
+  bool _openedPhotos = false;
 
   @override
   Widget build(BuildContext context) {
-    final facilities = (_branch['facilities'] as List<dynamic>? ?? const [])
-        .map((entry) => _recordMap(entry))
-        .toList();
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
+    final name = _branchNonEmpty(_branch['name']) ?? 'Branch';
+    final address = _branchLocation(_branch);
+    final theme = Theme.of(context).textTheme;
+    return AttendanceSheetFrame(
+      title: 'Branch details',
+      dividerColor: AppColors.stroke,
+      child: DefaultTabController(
+        length: 3,
         child: ListView(
-          shrinkWrap: true,
+          padding: EdgeInsets.zero,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _branch['name']?.toString() ?? 'Branch',
-                        style: Theme.of(context).textTheme.headlineSmall,
+            ColoredBox(
+              color: AppColors.surfaceMuted,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 8, 16),
+                child: Row(
+                  children: [
+                    _BranchAvatar(branch: _branch),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: 4,
+                        children: [
+                          Text(name, style: theme.headlineSmall),
+                          if (address != null)
+                            Text(address, style: theme.bodySmall),
+                          _branchStatusBadge(_branch),
+                        ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        _branch['address_line']?.toString() ??
-                            _branch['address']?.toString() ??
-                            '--',
-                        style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                    if (widget.onEdit != null)
+                      IconButton(
+                        tooltip: 'Edit branch',
+                        icon: const Icon(Icons.edit_outlined),
+                        onPressed: () => widget.onEdit?.call(_branch),
                       ),
-                    ],
-                  ),
+                    if (widget.onToggleStatus != null || widget.onDelete != null)
+                      _BranchActionMenu(
+                        name: name,
+                        active: _branchIsActive(_branch),
+                        onToggleStatus: widget.onToggleStatus,
+                        onDelete: widget.onDelete,
+                      ),
+                  ],
                 ),
-                StatusBadge(
-                  label: _branch['status']?.toString() ?? 'active',
-                  color: _branch['is_active'] == false
-                      ? AppColors.warning
-                      : AppColors.success,
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                SizedBox(
-                  width: 170,
-                  child: StatCard(
-                    label: 'Members',
-                    value: '${_branch['member_profiles_count'] ?? 0}',
-                    icon: Icons.groups_rounded,
-                  ),
-                ),
-                SizedBox(
-                  width: 170,
-                  child: StatCard(
-                    label: 'Trainers',
-                    value: '${_branch['trainer_profiles_count'] ?? 0}',
-                    icon: Icons.fitness_center_rounded,
-                  ),
-                ),
-                SizedBox(
-                  width: 170,
-                  child: StatCard(
-                    label: 'Today Check-ins',
-                    value: '${_branch['today_check_ins_count'] ?? 0}',
-                    icon: Icons.qr_code_scanner_rounded,
-                  ),
-                ),
-              ],
-            ),
-            if (widget.repository != null) ...[
-              const SizedBox(height: 16),
-              BranchMediaManager(
-                repository: widget.repository!,
-                branch: _branch,
-                canEdit: widget.canEdit,
-                onUpdated: (updated) {
-                  setState(() => _branch = updated);
-                  widget.onBranchUpdated?.call(updated);
-                },
               ),
-            ],
-            const SizedBox(height: 16),
-            PremiumCard(
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: TabBar(
+                dividerColor: AppColors.stroke,
+                indicatorSize: TabBarIndicatorSize.label,
+                indicator: const UnderlineTabIndicator(
+                  borderSide: BorderSide(width: 2, color: AppColors.primary),
+                ),
+                indicatorColor: AppColors.primary,
+                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                labelColor: AppColors.primaryBright,
+                unselectedLabelColor: AppColors.textSecondary,
+                onTap: (index) => setState(() {
+                  _tab = index;
+                  _openedPhotos |= index == 2;
+                }),
+                tabs: const [
+                  Tab(child: Text('Overview', textAlign: TextAlign.center)),
+                  Tab(child: Text('Facilities', textAlign: TextAlign.center)),
+                  Tab(child: Text('Photos', textAlign: TextAlign.center)),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    'Branch Details',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  _InfoRow(
-                    label: 'City',
-                    value: _branch['city']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'State',
-                    value: _branch['state']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Pincode',
-                    value: _branch['pincode']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Timezone',
-                    value: _branch['timezone']?.toString() ?? '--',
-                  ),
-                  _InfoRow(
-                    label: 'Timings',
-                    value:
-                        '${_branch['opening_time'] ?? '--'} - ${_branch['closing_time'] ?? '--'}',
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Facilities',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  if (facilities.isEmpty)
-                    const EmptyState(
-                      title: 'No facilities mapped',
-                      message:
-                          'Attach facilities to this branch for stronger discovery and ops visibility.',
-                      icon: Icons.spa_outlined,
-                    )
-                  else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: facilities
-                          .map(
-                            (facility) => _InlineBadge(
-                              label: facility['name']?.toString() ?? 'Facility',
-                            ),
-                          )
-                          .toList(),
+                  if (_tab == 0) _buildOverview(),
+                  if (_tab == 1) _buildFacilities(context),
+                  if (_openedPhotos)
+                    Visibility(
+                      key: const ValueKey('branch-gallery'),
+                      visible: _tab == 2,
+                      maintainState: true,
+                      child: BranchMediaManager(
+                        repository: widget.repository,
+                        branch: _branch,
+                        canEdit: widget.canEdit,
+                        onUpdated: (updated) {
+                          setState(() => _branch = {..._branch, ...updated});
+                          widget.onBranchUpdated(_branch);
+                        },
+                      ),
                     ),
                 ],
               ),
             ),
-            if (widget.onEdit != null ||
-                widget.onToggleStatus != null ||
-                widget.onDelete != null) ...[
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  if (widget.onEdit != null)
-                    QuickActionButton(
-                      label: 'Edit',
-                      icon: Icons.edit_rounded,
-                      onPressed: widget.onEdit,
-                    ),
-                  if (widget.onToggleStatus != null)
-                    QuickActionButton(
-                      label: _branch['is_active'] == false
-                          ? 'Activate'
-                          : 'Deactivate',
-                      icon: Icons.power_settings_new_rounded,
-                      onPressed: widget.onToggleStatus,
-                    ),
-                  if (widget.onDelete != null)
-                    QuickActionButton(
-                      label: 'Delete',
-                      icon: Icons.delete_outline_rounded,
-                      onPressed: widget.onDelete,
-                    ),
-                ],
-              ),
-            ],
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildOverview() {
+    final metrics = {
+      'Members': _branch['member_profiles_count'],
+      'Trainers': _branch['trainer_profiles_count'],
+      'Check-ins today': _branch['today_check_ins_count'],
+    };
+    final hours = [_branch['opening_time'], _branch['closing_time']]
+        .map(_branchNonEmpty)
+        .whereType<String>()
+        .join(' – ');
+    final daysOff = (_branch['weekly_off'] as List?)
+        ?.map((day) => _dashboardTitleCase(day.toString()))
+        .join(', ');
+    final details = {
+      'City': _branch['city'],
+      'State': _branch['state'],
+      'Pincode': _branch['pincode'],
+      'Timezone': indiaTimeZone,
+      'Opening hours': hours,
+      'Weekly off': daysOff,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (metrics.values.any((value) => value != null)) ...[
+          TeamRosterSummary(metrics: metrics),
+          const Divider(height: 1, color: AppColors.stroke),
+          const SizedBox(height: 16),
+        ],
+        MemberSheetPanel(
+          title: 'Location and hours',
+          child: details.values.any((value) => _branchNonEmpty(value) != null)
+              ? Column(
+                  children: [
+                    for (final entry in details.entries)
+                      if (_branchNonEmpty(entry.value) case final value?)
+                        _MemberProfileFact(label: entry.key, value: value),
+                  ],
+                )
+              : const Text('No location or hours recorded.'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFacilities(BuildContext context) {
+    final facilities = (_branch['facilities'] as List? ?? const [])
+        .map((entry) => _branchNonEmpty(_recordMap(entry)['name']))
+        .whereType<String>()
+        .toList();
+    if (facilities.isEmpty) {
+      return const Center(child: Text('No facilities assigned.'));
+    }
+    return MemberSheetPanel(
+      child: Column(
+        children: [
+          for (var index = 0; index < facilities.length; index++) ...[
+            if (index > 0) const Divider(height: 16, color: AppColors.stroke),
+            Row(
+              children: [
+                const AttendanceEntryIcon(icon: Icons.check_rounded),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    facilities[index],
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -25325,9 +25162,10 @@ class _PlatformReportsWorkspaceState extends State<_PlatformReportsWorkspace> {
   }
 
   Future<void> _pickDate(TextEditingController controller) async {
-    final now = DateTime.now();
-    final initial = DateTime.tryParse(controller.text.trim()) ?? now;
+    final now = indiaNow();
+    final initial = tryParseIndiaDate(controller.text.trim()) ?? now;
     final picked = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: initial,
       firstDate: DateTime(2015),
@@ -26080,7 +25918,6 @@ class _MemberDetailSheet extends StatefulWidget {
     required this.onOpenForm,
     required this.onRefresh,
     this.onMutated,
-    this.onNavigateSection,
   });
 
   final AppUser appUser;
@@ -26093,7 +25930,6 @@ class _MemberDetailSheet extends StatefulWidget {
   onOpenForm;
   final VoidCallback onRefresh;
   final VoidCallback? onMutated;
-  final ValueChanged<String>? onNavigateSection;
 
   @override
   State<_MemberDetailSheet> createState() => _MemberDetailSheetState();
@@ -26104,7 +25940,6 @@ class _MemberDetailSheetState extends State<_MemberDetailSheet> {
   AppUser get appUser => widget.appUser;
   AdminRepository get repository => widget.repository;
   VoidCallback? get onMutated => widget.onMutated;
-  ValueChanged<String>? get onNavigateSection => widget.onNavigateSection;
 
   bool _canAny(List<String> permissions) {
     return _hasAnyAdminPermission(appUser, permissions);
@@ -26131,73 +25966,65 @@ class _MemberDetailSheetState extends State<_MemberDetailSheet> {
   Future<void> _setMemberActive(
     BuildContext context,
     int memberId,
+    String memberName,
     bool active,
   ) async {
     final action = active ? 'activate' : 'deactivate';
     final confirmed = await showDialog<bool>(
       context: context,
+      barrierDismissible: false,
       builder: (context) => ConfirmationDialog(
         title: '${_dashboardTitleCase(action)} member',
-        message: '${_dashboardTitleCase(action)} this member’s gym account?',
+        message: active
+            ? 'Restore gym access for $memberName?'
+            : 'Gym access for $memberName will be paused. You can reactivate the member later.',
         confirmLabel: _dashboardTitleCase(action),
+        isDestructive: !active,
+        icon: active
+            ? Icons.person_add_alt_1_outlined
+            : Icons.person_off_outlined,
+        confirmAction: () => active
+            ? repository.activateMember(memberId)
+            : repository.deactivateMember(memberId),
       ),
     );
-    if (confirmed != true) return;
-    try {
-      if (active) {
-        await repository.activateMember(memberId);
-      } else {
-        await repository.deactivateMember(memberId);
-      }
-      onMutated?.call();
-      if (context.mounted) {
-        Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Member ${active ? 'activated' : 'deactivated'}.'),
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
-      }
-    }
+    if (confirmed != true || !context.mounted) return;
+    _completeMemberAction(
+      context,
+      'Member ${active ? 'activated' : 'deactivated'}.',
+    );
   }
 
-  Future<void> _removeMember(BuildContext context, int memberId) async {
+  Future<void> _removeMember(
+    BuildContext context,
+    int memberId,
+    String memberName,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => const ConfirmationDialog(
+      barrierDismissible: false,
+      builder: (context) => ConfirmationDialog(
         title: 'Remove member from gym?',
         message:
-            'Gym access will end. Payment, attendance, and membership history will remain available for audit.',
+            '$memberName will lose access to this gym. Payment, attendance, and membership history will be kept.',
         confirmLabel: 'Remove member',
+        isDestructive: true,
+        icon: Icons.person_remove_outlined,
+        confirmAction: () => repository.removeMemberFromGym(memberId),
       ),
     );
-    if (confirmed != true) return;
-    try {
-      await repository.removeMemberFromGym(memberId);
-      onMutated?.call();
-      if (context.mounted) {
-        Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Member removed from this gym. History was retained.',
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(userFacingError(e))));
-      }
-    }
+    if (confirmed != true || !context.mounted) return;
+    _completeMemberAction(
+      context,
+      'Member removed from this gym. History was retained.',
+    );
+  }
+
+  void _completeMemberAction(BuildContext context, String message) {
+    final messenger = ScaffoldMessenger.of(context);
+    onMutated?.call();
+    Navigator.of(context).pop();
+    messenger.showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _manageBiometrics(BuildContext context, int memberId) async {
@@ -26978,6 +26805,7 @@ class _MemberDetailSheetState extends State<_MemberDetailSheet> {
                               onPressed: () => _setMemberActive(
                                 context,
                                 memberId,
+                                memberName,
                                 member['is_active'] != true,
                               ),
                             ),
@@ -26985,7 +26813,8 @@ class _MemberDetailSheetState extends State<_MemberDetailSheet> {
                             _MemberManageAction(
                               label: 'Remove from Gym',
                               icon: Icons.person_remove_rounded,
-                              onPressed: () => _removeMember(context, memberId),
+                              onPressed: () =>
+                                  _removeMember(context, memberId, memberName),
                             ),
                           if (_canAny([
                             'attendance.manage',
@@ -27015,7 +26844,16 @@ class _MemberDetailSheetState extends State<_MemberDetailSheet> {
                               onPressed: () async {
                                 await widget.onOpenForm(
                                   _AdminFormType.membershipAssign,
-                                  prefill: {'member_id': memberId},
+                                  prefill: {
+                                    'member_id': memberId,
+                                    'roster_member': {
+                                      ...member,
+                                      'member_profile': profile,
+                                    },
+                                    'branch_id': attendanceRecordId(
+                                      profile['branch_id'] ?? member['branch_id'],
+                                    ),
+                                  },
                                 );
                               },
                             ),
@@ -27109,14 +26947,6 @@ class _MemberDetailSheetState extends State<_MemberDetailSheet> {
                                 },
                               ),
                             ),
-                          _MemberManageAction(
-                            label: 'Audit Log',
-                            icon: Icons.history_rounded,
-                            onPressed: () {
-                              Navigator.of(context).pop();
-                              onNavigateSection?.call('Audit Logs');
-                            },
-                          ),
                         ],
                       ),
                     ),
@@ -27664,7 +27494,7 @@ String _formatDateTime(dynamic raw) {
   if (value == null || value.isEmpty) {
     return '--';
   }
-  final parsed = DateTime.tryParse(value);
+  final parsed = tryParseIndiaDate(value);
   if (parsed == null) {
     return value;
   }
@@ -27676,7 +27506,7 @@ String _formatDate(dynamic raw) {
   if (value == null || value.isEmpty) {
     return 'Not added';
   }
-  final parsed = DateTime.tryParse(value);
+  final parsed = tryParseIndiaDate(value);
   return parsed == null ? value : DateFormat('dd MMM yyyy').format(parsed);
 }
 

@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -408,7 +409,7 @@ class _MemberProgressScreenState extends State<MemberProgressScreen>
   }
 
   Future<void> _overrideWorkout(Map<String, dynamic> item) async {
-    final original = DateTime.tryParse(item['original_date']?.toString() ?? '');
+    final original = tryParseIndiaDate(item['original_date']?.toString() ?? '');
     if (original == null) return;
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -433,6 +434,7 @@ class _MemberProgressScreenState extends State<MemberProgressScreen>
     DateTime? replacement;
     if (choice == 'reschedule') {
       replacement = await showDatePicker(
+        currentDate: indiaToday(),
         context: context,
         initialDate: original.add(const Duration(days: 1)),
         firstDate: original.subtract(const Duration(days: 30)),
@@ -658,7 +660,7 @@ class _MemberProgressScreenState extends State<MemberProgressScreen>
     setState(() => _savingWeight = true);
     try {
       await widget.repository.addWeightLog({
-        'log_date': DateTime.now().toIso8601String().split('T').first,
+        'log_date': indiaNow().toIso8601String().split('T').first,
         'weight_kg': weight,
         'notes': _nullable(_weightNotesController.text),
       });
@@ -706,7 +708,7 @@ class _MemberProgressScreenState extends State<MemberProgressScreen>
       }
     }
     final payload = {
-      'measured_on': DateTime.now().toIso8601String().split('T').first,
+      'measured_on': indiaNow().toIso8601String().split('T').first,
       'chest_cm': _nullableDouble(_chestController.text),
       'waist_cm': _nullableDouble(_waistController.text),
       'hips_cm': _nullableDouble(_hipsController.text),
@@ -770,7 +772,7 @@ class _MemberProgressScreenState extends State<MemberProgressScreen>
             ? 'progress-photo.jpg'
             : photoFile.name,
         photoType: _photoType,
-        capturedOn: DateTime.now().toIso8601String().split('T').first,
+        capturedOn: indiaNow().toIso8601String().split('T').first,
         notes: _nullable(_photoNotesController.text),
       );
       _clearSelectedPhoto();
@@ -3127,11 +3129,11 @@ String? _nullable(String value) {
 
 String _formatDate(Object? value) {
   final text = value?.toString() ?? '';
-  final date = DateTime.tryParse(text);
+  final date = tryParseIndiaDate(text);
   if (date == null) {
     return text.isEmpty ? 'Unknown date' : text;
   }
-  return DateFormat('dd MMM yyyy').format(date.toLocal());
+  return DateFormat('dd MMM yyyy').format(inIndia(date));
 }
 
 String _formatCompactNumber(num value) {
@@ -3164,7 +3166,7 @@ List<MetricChartPoint> _metricPoints(
       rows
           .where((row) => row[valueKey] != null)
           .map((row) {
-            final date = DateTime.tryParse(row[dateKey]?.toString() ?? '');
+            final date = tryParseIndiaDate(row[dateKey]?.toString() ?? '');
             final value = double.tryParse(row[valueKey].toString());
             if (date == null || value == null) return null;
             return (date: date, value: value);
@@ -3176,7 +3178,7 @@ List<MetricChartPoint> _metricPoints(
   return points
       .map(
         (point) => MetricChartPoint(
-          label: DateFormat('d MMM').format(point.date.toLocal()),
+          label: DateFormat('d MMM').format(inIndia(point.date)),
           value: point.value,
           timestamp: point.date,
         ),

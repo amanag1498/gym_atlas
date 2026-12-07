@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:intl/intl.dart';
@@ -1590,11 +1591,11 @@ String _formatKg(double value) {
 
 String _formatDate(Object? value) {
   final text = value?.toString() ?? '';
-  final date = DateTime.tryParse(text);
+  final date = tryParseIndiaDate(text);
   if (date == null) {
     return text.isEmpty ? 'Unknown date' : text;
   }
-  return DateFormat('dd MMM yyyy').format(date.toLocal());
+  return DateFormat('dd MMM yyyy').format(inIndia(date));
 }
 
 String _titleCase(String value) {

@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:timelines_plus/timelines_plus.dart';
@@ -93,7 +94,7 @@ class _MemberOnboardingFlowState extends State<MemberOnboardingFlow> {
       text: widget.profile['phone']?.toString() ?? '',
     );
     _gender = widget.profile['gender']?.toString();
-    _dateOfBirth = DateTime.tryParse(
+    _dateOfBirth = tryParseIndiaDate(
       widget.profile['date_of_birth']?.toString() ?? '',
     );
     _injuryController = TextEditingController(
@@ -828,8 +829,9 @@ class _MemberOnboardingFlowState extends State<MemberOnboardingFlow> {
   }
 
   Future<void> _pickDateOfBirth() async {
-    final now = DateTime.now();
+    final now = indiaNow();
     final selected = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: _dateOfBirth ?? DateTime(now.year - 18, now.month, now.day),
       firstDate: DateTime(1900),

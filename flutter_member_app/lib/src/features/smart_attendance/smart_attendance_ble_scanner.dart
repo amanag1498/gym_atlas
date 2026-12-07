@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:async';
 import 'package:flutter/services.dart';
 
@@ -171,7 +172,7 @@ class MethodChannelSmartAttendanceBleScanner
 
   DateTime? _dateTime(dynamic value) {
     if (value is String) {
-      return DateTime.tryParse(value);
+      return tryParseIndiaDate(value);
     }
     if (value is int) {
       return DateTime.fromMillisecondsSinceEpoch(value);

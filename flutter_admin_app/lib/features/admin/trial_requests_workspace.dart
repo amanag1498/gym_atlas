@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/atlas_pill_tabs.dart';
 import 'package:intl/intl.dart';
@@ -47,9 +48,9 @@ String _trialTitleCase(String value) {
 String _formatTrialDate(Object? value) {
   final raw = _trialText(value);
   if (raw == null) return 'Flexible';
-  final parsed = DateTime.tryParse(raw);
+  final parsed = tryParseIndiaDate(raw);
   if (parsed == null) return raw;
-  return DateFormat('dd MMM yyyy').format(parsed.toLocal());
+  return DateFormat('dd MMM yyyy').format(inIndia(parsed));
 }
 
 enum _TrialStageTab { pending, scheduled, all }

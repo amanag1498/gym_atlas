@@ -115,7 +115,7 @@ class AttendanceService
             $gym = Gym::query()->findOrFail($gym->id);
             $branch = Branch::query()->findOrFail($branch->id);
             $member = User::query()->findOrFail($member->id);
-            $timezone = $this->attendanceTimezone($gym, $branch);
+            $timezone = config('app.timezone');
             $localDate = $checkedAt->copy()->timezone($timezone)->toDateString();
 
             if ((int) $branch->gym_id !== (int) $gym->id) {
@@ -225,8 +225,8 @@ class AttendanceService
                     return $existingSmartVisit->fresh();
                 }
             } elseif ($gym->prevent_duplicate_same_day_checkins) {
-                $localStart = Carbon::parse($localDate, $timezone)->startOfDay()->setTimezone(config('app.timezone'));
-                $localEnd = Carbon::parse($localDate, $timezone)->endOfDay()->setTimezone(config('app.timezone'));
+                $localStart = Carbon::parse($localDate, $timezone)->startOfDay();
+                $localEnd = Carbon::parse($localDate, $timezone)->endOfDay();
                 $alreadyCheckedIn = AttendanceLog::query()
                     ->where('gym_id', $gym->id)
                     ->where('branch_id', $branch->id)
@@ -365,30 +365,18 @@ class AttendanceService
         return str_contains((string) ($detection['source'] ?? ''), 'beacon');
     }
 
-    private function attendanceTimezone(Gym $gym, Branch $branch): string
-    {
-        $timezone = $branch->timezone ?: $gym->timezone ?: config('app.timezone', 'UTC');
-
-        return in_array($timezone, timezone_identifiers_list(), true) ? $timezone : 'UTC';
-    }
-
     /** @return array{0: Carbon, 1: Carbon} */
     public function localDayBounds(Gym $gym, ?Branch $branch = null, mixed $date = null): array
     {
-        $timezone = $branch !== null
-            ? $this->attendanceTimezone($gym, $branch)
-            : ($gym->timezone ?: config('app.timezone', 'UTC'));
-        if (! in_array($timezone, timezone_identifiers_list(), true)) {
-            $timezone = 'UTC';
-        }
+        $timezone = config('app.timezone');
 
         $localDate = $date instanceof Carbon
-            ? $date->format('Y-m-d')
+            ? $date->copy()->setTimezone($timezone)->toDateString()
             : ($date ?: now()->timezone($timezone)->toDateString());
 
         return [
-            Carbon::parse($localDate, $timezone)->startOfDay()->setTimezone(config('app.timezone')),
-            Carbon::parse($localDate, $timezone)->endOfDay()->setTimezone(config('app.timezone')),
+            Carbon::parse($localDate, $timezone)->startOfDay(),
+            Carbon::parse($localDate, $timezone)->endOfDay(),
         ];
     }
 }

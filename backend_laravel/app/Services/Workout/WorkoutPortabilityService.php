@@ -109,7 +109,7 @@ class WorkoutPortabilityService
 
     public function previewHistoryImport(User $member, User $actor, array $payload): WorkoutHistoryImportBatch
     {
-        $timezone = $payload['timezone'] ?? $member->workoutPreference?->timezone ?? 'Asia/Kolkata';
+        $timezone = $payload['timezone'] ?? config('app.timezone');
         $sourceFormat = $payload['source_format'] ?? 'generic_csv';
         $rows = $this->parseRows($payload);
         $sourceHash = hash('sha256', json_encode([$sourceFormat, $rows], JSON_THROW_ON_ERROR));
@@ -216,8 +216,8 @@ class WorkoutPortabilityService
                         'started_by_user_id' => $member->id,
                         'session_date' => $payload['session_date'],
                         'status' => WorkoutSessionStatus::Completed->value,
-                        'started_at' => CarbonImmutable::parse($payload['started_at'] ?? $payload['session_date'].' 12:00:00', $batch->timezone),
-                        'completed_at' => CarbonImmutable::parse($payload['completed_at'] ?? $payload['session_date'].' 12:30:00', $batch->timezone),
+                        'started_at' => CarbonImmutable::parse($payload['started_at'] ?? $payload['session_date'].' 12:00:00', $batch->timezone)->setTimezone(config('app.timezone')),
+                        'completed_at' => CarbonImmutable::parse($payload['completed_at'] ?? $payload['session_date'].' 12:30:00', $batch->timezone)->setTimezone(config('app.timezone')),
                         'notes' => 'Imported from '.$batch->source_format,
                         'total_volume' => ((float) ($payload['weight'] ?? 0)) * ((int) ($payload['reps'] ?? 0)),
                     ],
@@ -256,7 +256,7 @@ class WorkoutPortabilityService
         return [
             'schema_version' => 'gym-atlas.workout-export.v1',
             'generated_at' => now()->toIso8601String(),
-            'member' => ['id' => $member->id, 'timezone' => $member->workoutPreference?->timezone ?? 'Asia/Kolkata'],
+            'member' => ['id' => $member->id, 'timezone' => config('app.timezone')],
             'plans' => $member->workoutPlansAsMember()->with('days.exercises.exercise.sources')->get()->map(fn ($plan) => $this->planSnapshot($plan))->values(),
             'sessions' => WorkoutSession::query()->with('exercises.exercise.sources', 'exercises.sets')
                 ->where('member_id', $member->id)->orderBy('session_date')->get()->map(fn (WorkoutSession $session) => [

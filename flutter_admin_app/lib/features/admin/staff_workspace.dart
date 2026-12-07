@@ -111,8 +111,8 @@ const List<_StaffPermissionSpec> _kStaffPermissionSpecs = <_StaffPermissionSpec>
   _StaffPermissionSpec(
     key: 'view_reports',
     shortLabel: 'Reports',
-    title: 'View Reports & Audit Logs',
-    subtitle: 'Revenue, attendance trends, and activity logs',
+    title: 'View Reports',
+    subtitle: 'Revenue and attendance trends',
     icon: Icons.analytics_rounded,
     equivalents: ['view_reports', 'report.view', 'audit.view'],
   ),

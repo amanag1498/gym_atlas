@@ -35,7 +35,7 @@ class GymResource extends JsonResource
                     'sort_order' => $photo->sort_order,
                 ])),
             'slug' => $this->slug,
-            'timezone' => $this->timezone,
+            'timezone' => config('app.timezone'),
             'address' => $this->address ?: $this->address_line,
             'address_line' => $this->address_line,
             'contact_number' => $this->contact_number,

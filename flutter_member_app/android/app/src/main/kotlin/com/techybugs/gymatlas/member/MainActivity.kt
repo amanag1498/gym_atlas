@@ -179,10 +179,10 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun resolveTodaySteps(cumulativeSteps: Int, prefs: android.content.SharedPreferences): Int {
-        val today = LocalDate.now(ZoneId.systemDefault()).toString()
+        val today = LocalDate.now(ZoneId.of("Asia/Kolkata")).toString()
         val currentBootEpochMs = System.currentTimeMillis() - SystemClock.elapsedRealtime()
         val bootDate = Instant.ofEpochMilli(currentBootEpochMs)
-            .atZone(ZoneId.systemDefault())
+            .atZone(ZoneId.of("Asia/Kolkata"))
             .toLocalDate()
             .toString()
 

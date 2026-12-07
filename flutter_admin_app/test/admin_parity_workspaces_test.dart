@@ -9,8 +9,10 @@ import 'package:flutter_admin_app/core/theme/app_theme.dart';
 import 'package:flutter_admin_app/features/admin/admin_repository.dart';
 import 'package:flutter_admin_app/features/admin/admin_shell_screen.dart';
 import 'package:flutter_admin_app/features/admin/attendance_corrections_sheet.dart';
+import 'package:flutter_admin_app/features/admin/attendance_member_picker.dart';
 import 'package:flutter_admin_app/features/admin/compensation_workspace.dart';
 import 'package:flutter_admin_app/features/admin/gym_media_manager.dart';
+import 'package:flutter_admin_app/features/admin/gym_operations_workspace.dart';
 import 'package:flutter_admin_app/features/admin/gym_rewards_workspace.dart';
 import 'package:flutter_admin_app/features/admin/member_form_sheet.dart';
 import 'package:flutter_admin_app/features/admin/member_import_sheet.dart';
@@ -1244,6 +1246,200 @@ void main() {
     },
   );
 
+  testWidgets('Branches search, filter, and open detail and edit sheets', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    final repo = _BranchWorkspaceTestRepository();
+    final session = SessionController()..user = _ownerUser();
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: session,
+        child: MaterialApp(
+          theme: AppTheme.build(),
+          home: AdminShellScreen(
+            repository: repo,
+            initialDestinationTitle: 'Branches',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Locations'), findsOneWidget);
+    expect(find.text('Total branches'), findsOneWidget);
+    expect(find.text('2 branches'), findsOneWidget);
+    expect(find.text('Check-ins today'), findsWidgets);
+
+    await tester.enterText(find.byType(TextField).first, 'Downtown');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(repo.lastBranchQuery, containsPair('search', 'Downtown'));
+    expect(find.text('Total branches'), findsOneWidget);
+    expect(find.text('1 branch'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Clear branch search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Inactive tab'));
+    await tester.pumpAndSettle();
+    expect(repo.lastBranchQuery, containsPair('status', 'inactive'));
+    expect(find.text('North Branch'), findsOneWidget);
+
+    await tester.tap(find.text('View branch').hitTestable());
+    await tester.pumpAndSettle();
+    final detailSheet = find.byType(BottomSheet);
+    Finder inDetail(Finder item) => find.descendant(of: detailSheet, matching: item);
+    expect(inDetail(find.text('North Branch')), findsOneWidget);
+    expect(inDetail(find.text('Location and hours')), findsOneWidget);
+    expect(inDetail(find.text('07:00 – 21:00')), findsOneWidget);
+
+    await tester.tap(inDetail(find.text('Facilities')));
+    await tester.pumpAndSettle();
+    expect(inDetail(find.text('Recovery room')), findsOneWidget);
+    expect(inDetail(find.text('Location and hours')), findsNothing);
+
+    await tester.tap(inDetail(find.text('Photos')));
+    await tester.pumpAndSettle();
+    expect(inDetail(find.text('No branch photos yet')), findsOneWidget);
+    expect(inDetail(find.text('Add photos')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(inDetail(find.byTooltip('Actions for North Branch')));
+    await tester.pumpAndSettle();
+    expect(find.text('Activate branch'), findsOneWidget);
+    expect(find.text('Delete branch'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(800, 360);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    await tester.pumpAndSettle();
+    expect(inDetail(find.text('Photos')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(360, 800);
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+    await tester.pumpAndSettle();
+
+    await tester.tap(inDetail(find.byTooltip('Edit branch')));
+    await tester.pumpAndSettle();
+    expect(find.text('Branch details'), findsOneWidget);
+    final nameField = find.widgetWithText(TextFormField, 'Branch name');
+    await tester.enterText(nameField, 'North Training Center');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save changes').hitTestable());
+    await tester.pumpAndSettle();
+    expect(repo.branchUpdate, containsPair('name', 'North Training Center'));
+    expect(repo.branchUpdate, containsPair('is_active', false));
+    expect(tester.takeException(), isNull);
+
+    tester.view.physicalSize = const Size(800, 360);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(find.text('Locations'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Payroll sheets preserve details and submit a valid partial payout', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    final repo = _PayrollWorkspaceTestRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: CompensationWorkspace(appUser: _ownerUser(), repository: repo),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final monthBefore = repo.requestedMonth;
+    await tester.tap(find.byTooltip('Payroll filters'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Previous month'));
+    await tester.pumpAndSettle();
+    expect(repo.requestedMonth, monthBefore);
+    await tester.tap(find.text('Apply filters'));
+    await tester.pumpAndSettle();
+    expect(repo.requestedMonth, isNot(monthBefore));
+
+    final search = find.byType(TextField).first;
+    await tester.enterText(search, 'No employee matches');
+    await tester.pumpAndSettle();
+    expect(find.text('No matching records'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear payroll search'));
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+
+    final statement = find.widgetWithText(TextButton, 'View statement');
+    await tester.scrollUntilVisible(
+      statement,
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(statement);
+    await tester.pumpAndSettle();
+    await tester.tap(statement);
+    await tester.pumpAndSettle();
+    expect(find.text('No payouts recorded yet.'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    final payoutAction = find.widgetWithText(TextButton, 'Record payout');
+    await tester.ensureVisible(payoutAction);
+    await tester.pumpAndSettle();
+    await tester.tap(payoutAction);
+    await tester.pumpAndSettle();
+    final amount = find.widgetWithText(TextFormField, 'Payout amount (Rs) *');
+    await tester.enterText(amount, '32000');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.text('Record payout'),
+    ).last);
+    await tester.pumpAndSettle();
+    expect(find.text('Exceeds remaining balance'), findsOneWidget);
+    expect(repo.payout, isNull);
+
+    await tester.enterText(amount, '5000');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.text('Record payout'),
+    ).last);
+    await tester.pumpAndSettle();
+    expect(repo.payout, containsPair('amount', 5000.0));
+    expect(find.text('Payout recorded.'), findsOneWidget);
+
+    final profiles = find.text('Salary Profiles');
+    await tester.scrollUntilVisible(
+      profiles,
+      -180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(profiles.hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add salary profile').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Team member *'), findsOneWidget);
+    expect(find.text('Save salary profile').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    tester.view.physicalSize = const Size(800, 360);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(find.text('Add salary profile'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'SelfEnrollmentWorkspace uses 2-tab layout without filters/search, puts link actions in three-dots menu, and renders submissions',
     (tester) async {
@@ -1446,14 +1642,111 @@ void main() {
     },
   );
 
+  testWidgets('Events uses the roster filters, bookings sheet and event form', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    final repo = _OperationsRosterTestRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: GymOperationsWorkspace(
+            title: 'Events',
+            appUser: _ownerUser(),
+            repository: repo,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Total events'), findsOneWidget);
+    expect(find.text('Morning Mobility'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Upcoming tab'));
+    await tester.pumpAndSettle();
+    expect(find.text('Upcoming events'), findsOneWidget);
+
+    await tester.tap(find.text('View bookings').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Event bookings'), findsOneWidget);
+    expect(find.text('Meera Booking'), findsOneWidget);
+    await tester.tap(find.byTooltip('Attendance for Meera Booking'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark attended'));
+    await tester.pumpAndSettle();
+    expect(repo.attendance, (44, 501, 'attended'));
+
+    await tester.tap(find.bySemanticsLabel('Drafts tab'));
+    await tester.pumpAndSettle();
+    expect(find.text('Morning Mobility'), findsNothing);
+    await tester.tap(find.text('Load more events').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Coach Workshop'), findsOneWidget);
+    expect(repo.pages, contains(2));
+
+    await tester.tap(find.text('Create event').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Event details'), findsOneWidget);
+    expect(find.text('Event name *'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Biometric Devices separates scans and maps an explicitly chosen member', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    final repo = _OperationsRosterTestRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: GymOperationsWorkspace(
+            title: 'Biometric Devices',
+            appUser: _ownerUser(),
+            repository: repo,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Device roster'), findsOneWidget);
+    expect(find.text('Front Desk Terminal'), findsOneWidget);
+    await tester.tap(find.text('Edit device'));
+    await tester.pumpAndSettle();
+    expect(find.text('Device details'), findsOneWidget);
+    expect(find.text('Scan types'), findsWidgets);
+    await tester.tap(find.byTooltip('Close edit biometric device'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.bySemanticsLabel('Unmatched tab'));
+    await tester.pumpAndSettle();
+    expect(find.text('From the latest 30 scans'), findsOneWidget);
+    expect(find.text('Matched Member'), findsNothing);
+    await tester.tap(find.text('Map to member').hitTestable());
+    await tester.pumpAndSettle();
+    final sheet = find.byType(BottomSheet);
+    final mapAction = find.descendant(of: sheet, matching: find.text('Map to member'));
+    await tester.tap(mapAction);
+    await tester.pumpAndSettle();
+    expect(repo.mapped, isNull);
+    await tester.tap(find.text('Meera Booking').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(mapAction);
+    await tester.pumpAndSettle();
+    expect(repo.mapped, (302, 91));
+    expect(find.text('No unmatched scans'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'GymRewardsWorkspace renders summary gym_points, leaderboard, referrals invitee_name, and ledger',
     (tester) async {
       _setPhoneViewport(tester);
 
-      final repo = _FakeAdminRepository();
+      final repo = _RewardsRosterTestRepository();
       await tester.pumpWidget(
         MaterialApp(
+          theme: AppTheme.build(),
           home: Scaffold(
             body: GymRewardsWorkspace(appUser: _ownerUser(), repository: repo),
           ),
@@ -1462,6 +1755,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('1290'), findsWidgets);
+      await tester.tap(find.byTooltip('Rewards settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Enable rewards for this gym'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close rewards settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Award points').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Find an active member'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close award points'));
+      await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
         find.text('Leaderboard'),
@@ -1490,6 +1793,8 @@ void main() {
       );
       expect(find.textContaining('Rohan Das'), findsOneWidget);
 
+      await tester.tap(find.bySemanticsLabel('Points tab').hitTestable());
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Points Ledger'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Points Ledger'));
@@ -1500,6 +1805,17 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       expect(find.textContaining('Neha Kapoor'), findsOneWidget);
+
+      await tester.ensureVisible(find.bySemanticsLabel('Closures tab'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Closures tab').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Edit closed days'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit closed days').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Monday'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -1954,6 +2270,196 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Gym overview'), findsOneWidget);
+    },
+  );
+
+  for (final remove in [false, true]) {
+    testWidgets(
+      'Member ${remove ? 'removal' : 'deactivation'} confirmation shows a failed request and can retry',
+      (tester) async {
+        _setPhoneViewport(tester);
+        final pending = Completer<void>();
+        final repo = _MemberManageTestRepository()
+          ..memberAction = pending.future;
+        final session = SessionController()..user = _ownerUser();
+        await tester.pumpWidget(
+          ChangeNotifierProvider.value(
+            value: session,
+            child: MaterialApp(
+              theme: AppTheme.build(),
+              home: AdminShellScreen(
+                repository: repo,
+                initialDestinationTitle: 'Members',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('View profile').hitTestable());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Manage').hitTestable());
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find
+              .text(remove ? 'Remove from Gym' : 'Deactivate Member')
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+
+        final calls = remove ? repo.removed : repo.deactivated;
+        final dialog = find.byType(AlertDialog);
+        final confirm = find.descendant(
+          of: dialog,
+          matching: find.widgetWithText(
+            FilledButton,
+            remove ? 'Remove member' : 'Deactivate',
+          ),
+        );
+        expect(calls, isEmpty);
+        await tester.tap(confirm);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(calls, [71]);
+        expect(find.bySemanticsLabel('Completing action'), findsOneWidget);
+        expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(dialog, findsOneWidget);
+
+        pending.completeError(StateError('Test request failed'));
+        await tester.pumpAndSettle();
+        expect(
+          find
+              .descendant(
+                of: dialog,
+                matching: find.text('Something went wrong. Please try again.'),
+              )
+              .hitTestable(),
+          findsOneWidget,
+        );
+        repo.memberAction = null;
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+
+        expect(calls, [71, 71]);
+        expect(dialog, findsNothing);
+        expect(find.text('Member profile'), findsNothing);
+        expect(
+          find.text(
+            remove
+                ? 'Member removed from this gym. History was retained.'
+                : 'Member deactivated.',
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'Member Manage opens shared confirmations and assigns a scoped plan',
+    (tester) async {
+      _setPhoneViewport(tester);
+      final repo = _MemberManageTestRepository();
+      final session = SessionController()..user = _ownerUser();
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(
+              repository: repo,
+              initialDestinationTitle: 'Members',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('View profile').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Manage').hitTestable());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Deactivate Member').hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Gym access for Member Priya'),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.person_off_outlined), findsOneWidget);
+      await tester.tap(find.text('Cancel').hitTestable());
+      await tester.pumpAndSettle();
+      expect(repo.deactivated, isEmpty);
+
+      await tester.tap(find.text('Remove from Gym').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.textContaining('history will be kept'), findsOneWidget);
+      expect(find.byIcon(Icons.person_remove_outlined), findsOneWidget);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expect(find.text('Remove member').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel').hitTestable());
+      await tester.pumpAndSettle();
+      expect(repo.removed, isEmpty);
+
+      final previousMemberRequests = repo.memberCollectionRequests;
+      await tester.tap(find.text('Assign Membership').hitTestable());
+      await tester.pumpAndSettle();
+      final assignSheet = find.byType(BottomSheet).last;
+      Finder within(Finder child) =>
+          find.descendant(of: assignSheet, matching: child);
+      expect(within(find.text('Member Priya')), findsOneWidget);
+      expect(within(find.text('Downtown Branch')), findsOneWidget);
+      expect(within(find.text('Pricing adjustments')), findsNothing);
+      expect(repo.memberCollectionRequests, previousMemberRequests);
+
+      final choosePlan = within(
+        find.widgetWithText(OutlinedButton, 'Choose membership plan'),
+      );
+      expect(choosePlan, findsOneWidget);
+      await tester.ensureVisible(choosePlan);
+      await tester.pumpAndSettle();
+      await tester.tap(choosePlan);
+      await tester.pumpAndSettle();
+      expect(find.text('Westside Exclusive'), findsNothing);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Search plans'),
+        'strength',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Flex Gym-wide'), findsNothing);
+      await tester.tap(find.text('Strength Monthly').hitTestable());
+      await tester.pumpAndSettle();
+      expect(within(find.text('Ends on')), findsOneWidget);
+      expect(within(find.text('Balance due')), findsOneWidget);
+      final cash = within(
+        find.widgetWithText(TextFormField, 'Amount paid now'),
+      );
+      await tester.ensureVisible(cash);
+      await tester.enterText(cash, '1000');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      final adjustments = within(find.text('Pricing adjustments'));
+      await tester.ensureVisible(adjustments);
+      await tester.tap(adjustments.hitTestable());
+      await tester.pumpAndSettle();
+      expect(within(find.text('Waive joining fee')), findsOneWidget);
+      await tester.tap(
+        within(find.text('Assign membership')).last.hitTestable(),
+      );
+      await tester.pumpAndSettle();
+
+      expect(repo.assignedMemberId, 71);
+      expect(repo.assignment, containsPair('membership_plan_id', 4));
+      expect(repo.assignment, containsPair('branch_id', 20));
+      expect(repo.assignment, containsPair('amount_paid', 1000.0));
+      expect(repo.assignment!.containsKey('custom_joining_fee'), isFalse);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -2800,6 +3306,7 @@ void main() {
       expect(find.text('Due members'), findsOneWidget);
       expect(find.text('Recorded payments'), findsOneWidget);
       expect(find.text('Aarav Payment'), findsOneWidget);
+      expect(find.byType(AttendanceMemberAvatar), findsAtLeastNWidgets(1));
 
       // Filter sheet opens with Payment filters.
       await tester.tap(find.byTooltip('Billing filters'));
@@ -2818,6 +3325,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Outstanding dues'), findsOneWidget);
       expect(find.text('Neha Due'), findsOneWidget);
+      expect(find.byType(AttendanceMemberAvatar), findsAtLeastNWidgets(1));
 
       await tester.tap(find.text('Collect payment').first);
       await tester.pumpAndSettle();
@@ -2856,7 +3364,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: sheet,
-          matching: find.text('Collect Payment'),
+          matching: find.text('Record payment'),
         ),
       );
       await tester.pumpAndSettle();
@@ -2922,9 +3430,12 @@ void main() {
 
       expect(find.text('Overrides'), findsWidgets);
       expect(find.text('With dues'), findsWidgets);
+      expect(find.text('Audit log'), findsNothing);
       expect(find.text('PT add-ons'), findsOneWidget);
       expect(find.text('Custom fee overrides'), findsOneWidget);
+      expect(find.textContaining('overridden memberships'), findsNothing);
       expect(find.text('Vikram Override'), findsOneWidget);
+      expect(find.byType(AttendanceMemberAvatar), findsAtLeastNWidgets(1));
       final mainScroll = find
           .byWidgetPredicate(
             (widget) =>
@@ -2948,19 +3459,40 @@ void main() {
       expect(find.text('Vikram Override'), findsOneWidget);
       expect(find.text('Priya Settled'), findsNothing);
 
-      // Audit log tab renders audit history.
-      await tester.tap(find.text('Audit log'));
-      await tester.pumpAndSettle();
-      expect(find.text('Fee override audit log'), findsOneWidget);
-      expect(find.textContaining('Updated by Gym Owner'), findsOneWidget);
-
-      // Back to Overrides, inspect Fee breakdown sheet -> open Adjust fee sheet.
+      // Back to Overrides, test Apply custom fee opens AttendanceMemberList picker.
       await tester.tap(find.text('Overrides').last);
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply custom fee'));
+      await tester.pumpAndSettle();
+      expect(find.text('Search members'), findsOneWidget);
+      expect(find.byType(AttendanceMemberList), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AttendanceMemberList),
+          matching: find.text('Vikram Override'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AttendanceMemberField), findsOneWidget);
+      // Tapping AttendanceMemberField switches back to AttendanceMemberList.
+      await tester.tap(find.byType(AttendanceMemberField));
+      await tester.pumpAndSettle();
+      expect(find.byType(AttendanceMemberList), findsOneWidget);
+      await tester.tap(find.byTooltip('Close custom fee override'));
+      await tester.pumpAndSettle();
+
+      // Inspect Fee breakdown sheet (with avatar) -> open Adjust fee sheet.
       await tester.tap(find.text('Vikram Override'));
       await tester.pumpAndSettle();
       expect(find.text('Fee breakdown'), findsOneWidget);
       expect(find.text('Pricing ledger'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.byType(AttendanceMemberAvatar),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.text('Adjust fee'));
       await tester.pumpAndSettle();
 
@@ -3018,6 +3550,251 @@ void main() {
         repo.savedPayload,
         containsPair('custom_fee_reason', 'Updated PT fee package'),
       );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Side navigation drawer renders summary chips across overview, section items, and account rows',
+    (tester) async {
+      _setPhoneViewport(tester);
+      final repo = _NavDrawerSummaryTestRepository();
+      final owner = AppUser.fromJson({
+        'id': 1,
+        'name': 'Gym Owner',
+        'email': 'owner@gymatlas.in',
+        'is_active': true,
+        'active_role': 'gym_owner',
+        'roles': ['gym_owner', 'trainer'],
+        'permissions': [
+          'gym.view',
+          'member.view',
+          'trainer.view',
+          'staff.view',
+          'trial.view',
+          'membership.view',
+          'membership_plan.manage',
+          'payment.view',
+          'edit_custom_fee',
+          'attendance.view',
+          'event.view',
+          'diet.view',
+          'rewards.view',
+          'biometric.view',
+          'announcement.view',
+          'communication.view',
+          'report.view',
+          'setting.manage',
+          'audit.view',
+        ],
+        'gyms': [
+          {'id': 10, 'name': 'Iron Temple'},
+        ],
+        'branches': [
+          {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+          {'id': 21, 'name': 'North Branch', 'gym_id': 10},
+        ],
+      });
+      final session = SessionController()..user = owner;
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(repository: repo),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byTooltip('Open navigation menu'));
+      await tester.pumpAndSettle();
+
+      final drawer = find.byKey(const ValueKey('admin-side-nav'));
+      final drawerScroll = find
+          .descendant(
+            of: find.byKey(const ValueKey('admin-side-nav-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      expect(drawer, findsOneWidget);
+
+      // Overview & People section chips.
+      expect(find.descendant(of: drawer, matching: find.text('32 active')), findsWidgets);
+      expect(find.descendant(of: drawer, matching: find.text('6 active')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('5 active')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('3 pending')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('2 live')), findsOneWidget);
+
+      // Scroll through Membership & billing and Gym operations.
+      await tester.scrollUntilVisible(
+        find.descendant(of: drawer, matching: find.text('Rs 2k overdue')),
+        220,
+        scrollable: drawerScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: drawer, matching: find.text('Rs 45k')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('Rs 2k overdue')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('4 in gym')), findsOneWidget);
+
+      // Scroll to Account & Privacy and check chips there too.
+      await tester.scrollUntilVisible(
+        find.descendant(of: drawer, matching: find.text('Alerts')),
+        240,
+        scrollable: drawerScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: drawer, matching: find.text('Alerts')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('Consent')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('Data')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('KPIs')), findsOneWidget);
+      expect(find.descendant(of: drawer, matching: find.text('Audit Logs')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Memberships workspace renders summary strip, pill tabs, avatars, detail sheet, lifecycle actions, and assign sheet on 360px screen',
+    (tester) async {
+      _setPhoneViewport(tester);
+      final repo = _MembershipsWorkspaceTestRepository();
+      final owner = AppUser.fromJson({
+        'id': 1,
+        'name': 'Gym Owner',
+        'email': 'owner@gymatlas.in',
+        'is_active': true,
+        'active_role': 'gym_owner',
+        'roles': ['gym_owner'],
+        'permissions': [
+          'gym.view',
+          'member.view',
+          'membership.view',
+          'membership.manage',
+          'payment.manage',
+          'edit_custom_fee',
+        ],
+        'gyms': [
+          {'id': 10, 'name': 'Iron Temple'},
+        ],
+      });
+      final session = SessionController()..user = owner;
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(
+              repository: repo,
+              initialDestinationTitle: 'Memberships',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('All'), findsWidgets);
+      expect(find.text('Active'), findsWidgets);
+      expect(find.text('Expiring'), findsWidgets);
+      expect(find.text('Expired'), findsWidgets);
+      expect(find.text('All memberships'), findsOneWidget);
+      expect(find.text('Rohan Active'), findsOneWidget);
+      expect(find.byType(AttendanceMemberAvatar), findsAtLeastNWidgets(1));
+
+      final pillTabs = find.byWidgetPredicate(
+        (w) => w.runtimeType.toString() == 'AtlasPillTabBar',
+      );
+
+      // Filter by Expiring tab shows only Meera Expiring.
+      await tester.tap(
+        find.descendant(of: pillTabs, matching: find.text('Expiring')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Meera Expiring'), findsOneWidget);
+      expect(find.text('Rohan Active'), findsNothing);
+
+      // Filter by Expired tab shows only Kabir Expired.
+      await tester.tap(
+        find.descendant(of: pillTabs, matching: find.text('Expired')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Kabir Expired'), findsOneWidget);
+      expect(find.text('Meera Expiring'), findsNothing);
+
+      // Back to All -> tap Rohan Active to open detail sheet with commission allocations, then Extend.
+      await tester.tap(
+        find.descendant(of: pillTabs, matching: find.text('All')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rohan Active'));
+      await tester.pumpAndSettle();
+      expect(find.text('Membership overview'), findsOneWidget);
+      expect(find.text('Commission allocations'), findsOneWidget);
+      expect(find.text('Coach Vikram'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Extend'),
+        180,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Extend'));
+      await tester.pumpAndSettle();
+      expect(find.text('Extend validity'), findsOneWidget);
+      await tester.tap(find.text('+15 days'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Extend membership'));
+      await tester.pumpAndSettle();
+      expect(repo.extendedMembershipId, 501);
+      expect(repo.extendedPayload, containsPair('extra_days', 15));
+
+      // Open Assign membership sheet with AttendanceMemberList picker and submit.
+      await tester.tap(find.text('Assign membership'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AttendanceMemberList), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AttendanceMemberList),
+          matching: find.text('Meera Expiring'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AttendanceMemberField), findsOneWidget);
+      expect(find.text('Current active membership'), findsOneWidget);
+      expect(find.text('Queue next cycle'), findsOneWidget);
+      expect(find.text('Replace current'), findsOneWidget);
+
+      await tester.tap(find.text('Schedule next cycle'));
+      await tester.pumpAndSettle();
+      expect(repo.assignedMemberId, 31);
+      expect(repo.assignedPayload, containsPair('membership_plan_id', 901));
+      expect(repo.assignedPayload, containsPair('start_date', repo.dateStr(4)));
+      expect(repo.assignedPayload!.containsKey('replace_existing'), isFalse);
+
+      // Re-open Assign membership, switch to Replace current, and verify replace_existing: true.
+      await tester.tap(find.text('Assign membership'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AttendanceMemberList),
+          matching: find.text('Meera Expiring'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final replacePill = find.text('Replace current');
+      await tester.ensureVisible(replacePill);
+      await tester.pumpAndSettle();
+      await tester.tap(replacePill);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Cancels current plan'), findsOneWidget);
+      await tester.tap(find.text('Replace & assign'));
+      await tester.pumpAndSettle();
+      expect(repo.assignedMemberId, 31);
+      expect(repo.assignedPayload, containsPair('replace_existing', true));
+      expect(repo.assignedPayload, containsPair('start_date', repo.dateStr(0)));
       expect(tester.takeException(), isNull);
     },
   );
@@ -3700,6 +4477,28 @@ class _CustomFeesWorkspaceTestRepository extends _FakeAdminRepository {
         total: 1,
       );
     }
+    if (path == '/gym/members') {
+      return const PaginatedResponse(
+        items: [
+          {
+            'id': 30,
+            'name': 'Vikram Override',
+            'email': 'vikram@example.test',
+            'phone': '+91 98111 11111',
+            'member_profile': {'membership_status': 'active'},
+          },
+          {
+            'id': 31,
+            'name': 'Priya Settled',
+            'email': 'priya@example.test',
+            'member_profile': {'membership_status': 'active'},
+          },
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 2,
+      );
+    }
     if (path == '/gym/custom-fees') {
       return const PaginatedResponse(
         items: [
@@ -3762,10 +4561,12 @@ class _CustomFeesWorkspaceTestRepository extends _FakeAdminRepository {
       'id': 901,
       'member_id': 30,
       'member_membership_id': 310,
+      'member': {'id': 30, 'name': 'Vikram Override'},
+      'membership_plan_name': 'Strength Monthly',
       'changed_by_name': 'Gym Owner',
       'reason': 'Corporate bundle discount',
       'changed_at': '2026-12-06T09:00:00Z',
-      'old_values': {'final_payable_amount': 3500},
+      'old_values': <dynamic>[],
       'new_values': {'final_payable_amount': 3300, 'pt_custom_fee': 1500},
     },
   ];
@@ -3815,4 +4616,557 @@ class _CustomFeesWorkspaceTestRepository extends _FakeAdminRepository {
     savedMemberId = memberId;
     savedPayload = Map<String, dynamic>.from(payload);
   }
+}
+
+class _BranchWorkspaceTestRepository extends _FakeAdminRepository {
+  static const _north = {
+    'id': 21,
+    'name': 'North Branch',
+    'city': 'Pune',
+    'status': 'inactive',
+    'address_line': '21 Hill Road',
+    'opening_time': '07:00',
+    'closing_time': '21:00',
+    'member_profiles_count': 14,
+    'trainer_profiles_count': 2,
+    'today_check_ins_count': 4,
+    'facilities': [{'id': 3, 'name': 'Recovery room'}],
+  };
+
+  Map<String, dynamic>? lastBranchQuery;
+  Map<String, dynamic>? branchUpdate;
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path != '/gym/branches') {
+      return super.fetchCollection(path, page: page, perPage: perPage);
+    }
+    lastBranchQuery = queryParameters;
+    final items = <Map<String, dynamic>>[
+      if (queryParameters?['status'] != 'inactive')
+        {
+          'id': 20,
+          'name': 'Downtown Branch',
+          'status': 'active',
+          'address_line': '8 Station Road',
+          'member_profiles_count': 92,
+          'trainer_profiles_count': 6,
+          'today_check_ins_count': 20,
+        },
+      if (queryParameters?['search'] == null &&
+          queryParameters?['status'] != 'active')
+        Map<String, dynamic>.from(_north),
+    ];
+    return PaginatedResponse(
+      items: items,
+      currentPage: 1,
+      lastPage: 1,
+      total: items.length,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchBranchDetail(int branchId) async =>
+      Map<String, dynamic>.from(_north);
+
+  @override
+  Future<Map<String, dynamic>> fetchGymProfile() async => {'id': 10};
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchGymFacilities() async => [
+    {'id': 3, 'name': 'Recovery room'},
+  ];
+
+  @override
+  Future<void> updateBranch(int branchId, Map<String, dynamic> payload) async {
+    expect(branchId, 21);
+    branchUpdate = payload;
+  }
+}
+
+class _PayrollWorkspaceTestRepository extends _FakeAdminRepository {
+  Map<String, dynamic>? payout;
+  String? requestedMonth;
+
+  @override
+  Future<Map<String, dynamic>> fetchCompensation({
+    String? month,
+    int? branchId,
+  }) {
+    requestedMonth = month ?? requestedMonth;
+    return super.fetchCompensation(month: month, branchId: branchId);
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchPayrollStatementDetail(
+    int statementId,
+  ) async {
+    expect(statementId, 101);
+    final data = await fetchCompensation();
+    return {'statement': (data['statements'] as List).single};
+  }
+
+  @override
+  Future<Map<String, dynamic>> payPayrollStatement(
+    int statementId,
+    Map<String, dynamic> payload,
+  ) async {
+    expect(statementId, 101);
+    payout = payload;
+    return {};
+  }
+}
+
+class _NavDrawerSummaryTestRepository extends _FakeAdminRepository {
+  @override
+  Future<Map<String, dynamic>> fetchDashboard(
+    String role, {
+    int? branchId,
+  }) async => {
+    'total_members': 40,
+    'active_members': 32,
+    'total_trainers': 6,
+    'pending_trial_requests': 3,
+    'custom_fee_members_count': 4,
+    'expiring_memberships': 5,
+    'today_check_ins': 18,
+    'members_in_gym_count': 4,
+    'monthly_collection': 45000,
+    'pending_dues': 6500,
+    'overdue_dues': 2000,
+    'onboarding': {'completion_percent': 85},
+    'nav_summary': {
+      'active_staff': 5,
+      'active_enrollment_links': 2,
+      'active_plans': 7,
+      'active_memberships': 29,
+      'open_payroll_statements': 2,
+      'upcoming_events': 3,
+      'active_diet_plans': 9,
+      'reward_events_30d': 140,
+      'biometric_devices': 1,
+      'smart_hubs': 1,
+      'announcements': 4,
+      'campaigns': 2,
+      'pending_reminders': 6,
+      'public_listing_live': true,
+      'public_listing_status': 'approved',
+    },
+  };
+}
+
+class _MembershipsWorkspaceTestRepository extends _FakeAdminRepository {
+  int? extendedMembershipId;
+  Map<String, dynamic>? extendedPayload;
+  int? assignedMemberId;
+  Map<String, dynamic>? assignedPayload;
+  final List<int> cancelledMembershipIds = [];
+
+  String dateStr(int deltaDays) {
+    final dt = DateTime.now().add(Duration(days: deltaDays));
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path == '/gym/memberships') {
+      final allItems = [
+        {
+          'id': 501,
+          'gym_id': 10,
+          'branch_id': 20,
+          'member_id': 30,
+          'membership_plan_id': 901,
+          'status': 'active',
+          'payment_status': 'partial',
+          'start_date': dateStr(-15),
+          'expiry_date': dateStr(45),
+          'final_payable_amount': 5000,
+          'amount_paid': 3000,
+          'due_amount': 2000,
+          'pt_custom_fee': 1000,
+          'custom_fee_enabled': true,
+          'member': {
+            'id': 30,
+            'name': 'Rohan Active',
+            'email': 'rohan@example.com',
+            'profile_photo_url': '',
+          },
+          'membership_plan': {'id': 901, 'name': 'Quarterly Gold'},
+          'branch': {'id': 20, 'name': 'Downtown Branch'},
+        },
+        {
+          'id': 502,
+          'gym_id': 10,
+          'branch_id': 20,
+          'member_id': 31,
+          'membership_plan_id': 901,
+          'status': 'active',
+          'payment_status': 'paid',
+          'start_date': dateStr(-27),
+          'expiry_date': dateStr(3),
+          'final_payable_amount': 3500,
+          'amount_paid': 3500,
+          'due_amount': 0,
+          'member': {
+            'id': 31,
+            'name': 'Meera Expiring',
+            'email': 'meera@example.com',
+          },
+          'membership_plan': {'id': 901, 'name': 'Monthly Pro'},
+          'branch': {'id': 20, 'name': 'Downtown Branch'},
+        },
+        {
+          'id': 503,
+          'gym_id': 10,
+          'branch_id': 21,
+          'member_id': 32,
+          'membership_plan_id': 902,
+          'status': 'expired',
+          'payment_status': 'paid',
+          'start_date': dateStr(-60),
+          'expiry_date': dateStr(-5),
+          'final_payable_amount': 2500,
+          'amount_paid': 2500,
+          'due_amount': 0,
+          'member': {
+            'id': 32,
+            'name': 'Kabir Expired',
+            'email': 'kabir@example.com',
+          },
+          'membership_plan': {'id': 902, 'name': 'Basic Starter'},
+          'branch': {'id': 21, 'name': 'North Branch'},
+        },
+      ];
+      final memberFilter = queryParameters?['member_id'] as int?;
+      final filtered = memberFilter == null
+          ? allItems
+          : allItems.where((m) => m['member_id'] == memberFilter).toList();
+      return PaginatedResponse(
+        items: filtered,
+        currentPage: 1,
+        lastPage: 1,
+        total: filtered.length,
+      );
+    }
+    if (path == '/gym/branches') {
+      return const PaginatedResponse(
+        items: [
+          {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+          {'id': 21, 'name': 'North Branch', 'gym_id': 10},
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 2,
+      );
+    }
+    if (path == '/gym/membership-plans') {
+      return const PaginatedResponse(
+        items: [
+          {
+            'id': 901,
+            'gym_id': 10,
+            'name': 'Quarterly Gold',
+            'plan_price': 4000,
+            'joining_fee': 500,
+            'duration_days': 90,
+          },
+          {
+            'id': 902,
+            'gym_id': 10,
+            'name': 'Basic Starter',
+            'plan_price': 2500,
+            'joining_fee': 0,
+            'duration_days': 30,
+          },
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 2,
+      );
+    }
+    if (path == '/gym/members') {
+      return const PaginatedResponse(
+        items: [
+          {
+            'id': 30,
+            'name': 'Rohan Active',
+            'email': 'rohan@example.com',
+            'member_profile': {'branch_id': 20, 'membership_status': 'active'},
+          },
+          {
+            'id': 31,
+            'name': 'Meera Expiring',
+            'email': 'meera@example.com',
+            'member_profile': {'branch_id': 20, 'membership_status': 'active'},
+          },
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 2,
+      );
+    }
+    return super.fetchCollection(
+      path,
+      page: page,
+      perPage: perPage,
+      queryParameters: queryParameters,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchMembershipDetail(int membershipId) async => {
+    'member_membership': {
+      'id': membershipId,
+      'commission_allocations': [
+        {
+          'recipient': {'id': 77, 'name': 'Coach Vikram'},
+          'calculation_type': 'percentage',
+          'value': 20,
+          'expected_commission_amount': 200,
+        },
+      ],
+    },
+  };
+
+  @override
+  Future<void> extendMembership(
+    int membershipId,
+    Map<String, dynamic> payload,
+  ) async {
+    extendedMembershipId = membershipId;
+    extendedPayload = payload;
+  }
+
+  @override
+  Future<void> cancelMembership(int membershipId, {String? notes}) async {
+    cancelledMembershipIds.add(membershipId);
+  }
+
+  @override
+  Future<void> assignMembershipForMember(
+    int memberId,
+    Map<String, dynamic> payload,
+  ) async {
+    assignedMemberId = memberId;
+    assignedPayload = payload;
+  }
+}
+
+class _MemberManageTestRepository extends _MemberWorkspaceTestRepository {
+  final deactivated = <int>[];
+  final removed = <int>[];
+  Future<void>? memberAction;
+  int memberCollectionRequests = 0;
+  int? assignedMemberId;
+  Map<String, dynamic>? assignment;
+
+  @override
+  Future<Map<String, dynamic>> fetchGymProfile() async => {'id': 10};
+
+  @override
+  Future<Map<String, dynamic>> fetchMemberDetail(int memberId) async => {
+    'member': {
+      'id': memberId,
+      'name': 'Member Priya',
+      'email': 'priya@example.test',
+      'is_active': true,
+    },
+    'member_profile': {'branch_id': 20, 'membership_status': 'active'},
+  };
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path == '/gym/members') memberCollectionRequests++;
+    if (path != '/gym/membership-plans') {
+      return super.fetchCollection(
+        path,
+        page: page,
+        perPage: perPage,
+        search: search,
+        queryParameters: queryParameters,
+      );
+    }
+    return const PaginatedResponse(
+      items: [
+        {
+          'id': 4,
+          'name': 'Strength Monthly',
+          'branch_id': 20,
+          'plan_price': 2500,
+          'joining_fee': 500,
+          'duration_days': 30,
+        },
+        {'id': 5, 'name': 'Westside Exclusive', 'branch_id': 21},
+        {
+          'id': 6,
+          'name': 'Flex Gym-wide',
+          'plan_price': 3400,
+          'duration_days': 30,
+        },
+      ],
+      currentPage: 1,
+      lastPage: 1,
+      total: 3,
+    );
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchCommissionRecipients({
+    int? branchId,
+  }) async => [];
+
+  @override
+  Future<void> deactivateMember(int memberId) async {
+    deactivated.add(memberId);
+    await memberAction;
+  }
+
+  @override
+  Future<void> removeMemberFromGym(int memberId) async {
+    removed.add(memberId);
+    await memberAction;
+  }
+
+  @override
+  Future<void> assignMembershipForMember(
+    int memberId,
+    Map<String, dynamic> payload,
+  ) async {
+    assignedMemberId = memberId;
+    assignment = Map.of(payload);
+  }
+}
+
+class _OperationsRosterTestRepository extends _FakeAdminRepository {
+  final pages = <int>[];
+  (int, int, String)? attendance;
+  (int, int)? mapped;
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final items = <Map<String, dynamic>>[
+      if (path == '/gym/branches')
+        {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+      if (path == '/gym/members')
+        {'id': 91, 'name': 'Meera Booking', 'email': 'member@example.test'},
+    ];
+    return PaginatedResponse(
+      items: items, currentPage: 1, lastPage: 1, total: items.length,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchGymEventsWithMeta({
+    int page = 1,
+    Map<String, dynamic>? filters,
+  }) async {
+    pages.add(page);
+    return {
+      'page': PaginatedResponse<Map<String, dynamic>>(
+        items: [
+          if (page == 1)
+            {
+              'id': 44, 'title': 'Morning Mobility', 'status': 'published',
+              'starts_at': DateTime.now().add(const Duration(days: 3)).toIso8601String(),
+              'reserved_count': 6, 'location_name': 'Studio A',
+              'host_name': 'Coach Sameer', 'pricing_type': 'free',
+            }
+          else
+            {'id': 45, 'title': 'Coach Workshop', 'status': 'draft'},
+        ],
+        currentPage: page, lastPage: 2, total: 2,
+      ),
+      'summary': {'total': 2, 'upcoming': 1, 'bookings': 6},
+    };
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchGymEventRoster(int eventId) async => [
+    {'id': 501, 'attendee_name': 'Meera Booking', 'status': 'reserved'},
+  ];
+
+  @override
+  Future<void> updateGymEventAttendance(
+    int eventId,
+    int bookingId, {
+    required String status,
+  }) async {
+    attendance = (eventId, bookingId, status);
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchBiometricDevices() async => {
+    'adapters': {
+      'generic_manual': {'label': 'Manual connector', 'modalities': ['fingerprint']},
+    },
+    'devices': [
+      {
+        'id': 201, 'name': 'Front Desk Terminal', 'branch_id': 20,
+        'branch_name': 'Downtown Branch', 'is_active': true,
+        'adapter_key': 'generic_manual', 'status': 'online',
+        'modalities': ['fingerprint'], 'member_links_count': 14,
+      },
+    ],
+    'recent_events': [
+      {
+        'id': 301, 'member_name': 'Matched Member', 'member_id': 71,
+        'external_user_id': '0021', 'status': 'accepted',
+        'device_name': 'Front Desk Terminal', 'branch_id': 20,
+      },
+      if (mapped == null)
+        {
+          'id': 302, 'external_user_id': '0091', 'status': 'unmatched',
+          'modality': 'fingerprint', 'device_name': 'Front Desk Terminal',
+          'branch_id': 20,
+        },
+    ],
+  };
+
+  @override
+  Future<Map<String, dynamic>> resolveBiometricDeviceEvent(
+    int eventId, {
+    required int memberId,
+  }) async {
+    mapped = (eventId, memberId);
+    return {};
+  }
+}
+
+class _RewardsRosterTestRepository extends _FakeAdminRepository {
+  @override
+  Future<Map<String, dynamic>> fetchRewardOverview(int gymId) async => {
+    ...await super.fetchRewardOverview(gymId),
+    'enabled': true,
+    'branches': [
+      {'id': 20, 'name': 'Downtown Branch', 'weekly_off': ['sunday']},
+    ],
+  };
 }

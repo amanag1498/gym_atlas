@@ -403,10 +403,11 @@ class EventService
                 if ($wasPublished && isset($data['status']) && $data['status'] !== 'published') {
                     $this->invalid('status', 'A published event cannot be moved back to draft. Cancel it instead.');
                 }
-                $timezone = (string) ($data['timezone'] ?? $event?->timezone ?? config('app.timezone'));
+                $timezone = config('app.timezone');
+                $data['timezone'] = $timezone;
                 foreach (['starts_at', 'ends_at', 'booking_opens_at', 'booking_closes_at', 'cancellation_closes_at'] as $field) {
                     if (! empty($data[$field])) {
-                        $data[$field] = Carbon::parse($data[$field], $timezone)->setTimezone(config('app.timezone'));
+                        $data[$field] = Carbon::parse($data[$field], $timezone)->setTimezone($timezone);
                     }
                 }
                 if ($event && array_key_exists('capacity', $data)) {

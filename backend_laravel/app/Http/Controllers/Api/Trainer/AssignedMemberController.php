@@ -211,7 +211,7 @@ class AssignedMemberController extends Controller
     private function analyticsRange(Request $request): array
     {
         $values = validator($request->query(), ['from' => ['nullable', 'date'], 'to' => ['nullable', 'date'], 'timezone' => ['nullable', 'timezone']])->validate();
-        $timezone = $values['timezone'] ?? 'Asia/Kolkata';
+        $timezone = config('app.timezone');
         $to = isset($values['to']) ? CarbonImmutable::parse($values['to'], $timezone)->startOfDay() : CarbonImmutable::now($timezone)->startOfDay();
         $from = isset($values['from']) ? CarbonImmutable::parse($values['from'], $timezone)->startOfDay() : $to->subDays(89);
         if ($from->gt($to) || $from->diffInDays($to) > 366) {

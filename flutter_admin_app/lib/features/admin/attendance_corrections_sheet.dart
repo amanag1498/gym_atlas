@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -123,7 +124,7 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
     AttendanceMember? selectedMember;
     final manualMemberIdController = TextEditingController();
     final checkInController = TextEditingController(
-      text: DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now()),
+      text: DateFormat('yyyy-MM-dd HH:mm').format(indiaNow()),
     );
     final reasonController = TextEditingController();
     var saving = false;
@@ -222,8 +223,8 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                             controller: checkInController,
                             readOnly: true,
                             onTap: () async {
-                              final now = DateTime.now();
-                              final parsed = DateTime.tryParse(
+                              final now = indiaNow();
+                              final parsed = tryParseIndiaDate(
                                 checkInController.text.trim().replaceFirst(
                                   ' ',
                                   'T',
@@ -234,6 +235,7 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                                   ? parsed
                                   : now;
                               final date = await showDatePicker(
+                                currentDate: indiaToday(),
                                 context: context,
                                 initialDate: initial,
                                 firstDate: now.subtract(
@@ -249,7 +251,7 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                                 ),
                               );
                               if (time == null || !context.mounted) return;
-                              final combined = DateTime(
+                              final combined = indiaDateTime(
                                 date.year,
                                 date.month,
                                 date.day,
@@ -268,8 +270,8 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                                 tooltip: 'Pick date & time',
                                 icon: const Icon(Icons.schedule_rounded),
                                 onPressed: () async {
-                                  final now = DateTime.now();
-                                  final parsed = DateTime.tryParse(
+                                  final now = indiaNow();
+                                  final parsed = tryParseIndiaDate(
                                     checkInController.text.trim().replaceFirst(
                                       ' ',
                                       'T',
@@ -280,6 +282,7 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                                       ? parsed
                                       : now;
                                   final date = await showDatePicker(
+                                    currentDate: indiaToday(),
                                     context: context,
                                     initialDate: initial,
                                     firstDate: now.subtract(
@@ -295,7 +298,7 @@ class _AttendanceCorrectionsViewState extends State<AttendanceCorrectionsView> {
                                     ),
                                   );
                                   if (time == null || !context.mounted) return;
-                                  final combined = DateTime(
+                                  final combined = indiaDateTime(
                                     date.year,
                                     date.month,
                                     date.day,

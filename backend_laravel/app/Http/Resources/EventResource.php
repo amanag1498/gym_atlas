@@ -38,7 +38,7 @@ class EventResource extends JsonResource
             'cover_image_url' => $this->cover_image_url,
             'starts_at' => $this->starts_at?->toIso8601String(),
             'ends_at' => $this->ends_at?->toIso8601String(),
-            'timezone' => $this->timezone,
+            'timezone' => config('app.timezone'),
             'booking_opens_at' => $this->booking_opens_at?->toIso8601String(),
             'booking_closes_at' => $this->booking_closes_at?->toIso8601String(),
             'cancellation_closes_at' => $this->cancellation_closes_at?->toIso8601String(),

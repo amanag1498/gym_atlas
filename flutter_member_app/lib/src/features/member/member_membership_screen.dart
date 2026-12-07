@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:intl/intl.dart';
@@ -1412,12 +1413,12 @@ String _formatDate(Object? value) {
     return 'Not available';
   }
 
-  final date = DateTime.tryParse(text);
+  final date = tryParseIndiaDate(text);
   if (date == null) {
     return text;
   }
 
-  return DateFormat('dd MMM yyyy').format(date.toLocal());
+  return DateFormat('dd MMM yyyy').format(inIndia(date));
 }
 
 String _formatDateTime(Object? value) {
@@ -1426,12 +1427,12 @@ String _formatDateTime(Object? value) {
     return 'Not recorded yet';
   }
 
-  final date = DateTime.tryParse(text);
+  final date = tryParseIndiaDate(text);
   if (date == null) {
     return text;
   }
 
-  return DateFormat('dd MMM yyyy • hh:mm a').format(date.toLocal());
+  return DateFormat('dd MMM yyyy • hh:mm a').format(inIndia(date));
 }
 
 String _checkInMethodLabel(Object? value) {

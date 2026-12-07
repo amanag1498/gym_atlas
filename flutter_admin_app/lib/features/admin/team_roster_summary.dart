@@ -3,9 +3,10 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 
 class TeamRosterSummary extends StatelessWidget {
-  const TeamRosterSummary({super.key, required this.metrics});
+  const TeamRosterSummary({super.key, required this.metrics, this.valueStyle});
 
-  final Map<String, int?> metrics;
+  final Map<String, Object?> metrics;
+  final TextStyle? valueStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -27,7 +28,8 @@ class TeamRosterSummary extends StatelessWidget {
                     children: [
                       Text(
                         metric.value?.toString() ?? '—',
-                        style: theme.headlineMedium,
+                        style: valueStyle ?? theme.headlineMedium,
+                        textAlign: TextAlign.center,
                       ),
                       Text(
                         metric.key,

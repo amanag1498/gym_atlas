@@ -7,12 +7,24 @@ use App\Enums\PaymentStatus;
 use App\Enums\PermissionName;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Gym\GymResource;
+use App\Models\Announcement;
 use App\Models\AttendanceCorrectionRequest;
 use App\Models\AttendanceLog;
+use App\Models\BiometricDevice;
 use App\Models\Branch;
+use App\Models\CommunicationCampaign;
+use App\Models\DietPlan;
+use App\Models\Event;
+use App\Models\GymSelfEnrollmentLink;
+use App\Models\GymStaff;
 use App\Models\MemberMembership;
 use App\Models\MemberProfile;
+use App\Models\MemberRewardEvent;
+use App\Models\MembershipPlan;
 use App\Models\Payment;
+use App\Models\PayrollStatement;
+use App\Models\ScheduledReminder;
+use App\Models\SmartAttendanceHub;
 use App\Models\TrainerProfile;
 use App\Models\TrialRequest;
 use App\Models\WorkoutSession;
@@ -200,6 +212,7 @@ class DashboardController extends Controller
                 ->where('custom_fee_enabled', true)
                 ->whereNull('approved_by_admin_id')
                 ->count(),
+            'nav_summary' => $this->buildNavSummary($gym, $branchIds, $membershipQuery),
             'expiring_memberships_list' => $expiringMemberships->map(fn (MemberMembership $membership): array => [
                 'id' => $membership->id,
                 'member_name' => $membership->member?->name,
@@ -285,6 +298,44 @@ class DashboardController extends Controller
         return [
             'collections' => $collectionSeries,
             'attendance' => $attendanceSeries,
+        ];
+    }
+
+    /**
+     * Lightweight scoped counts & statuses rendered as summary chips in the Admin navigation drawer.
+     *
+     * @param  \Illuminate\Support\Collection<int, int>  $branchIds
+     * @return array<string, int|bool|string>
+     */
+    private function buildNavSummary(\App\Models\Gym $gym, \Illuminate\Support\Collection $branchIds, Builder $membershipQuery): array
+    {
+        $scopeBranch = fn (Builder $query): Builder => $query
+            ->where('gym_id', $gym->id)
+            ->where(function (Builder $nested) use ($branchIds): void {
+                $nested->whereNull('branch_id')
+                    ->orWhereIn('branch_id', $branchIds);
+            });
+
+        $publicListingLive = (bool) ($gym->public_listing_enabled && $gym->public_listing_approval_status === 'approved');
+        $publicListingStatus = (string) ($gym->public_listing_approval_status ?: ($gym->public_listing_enabled ? 'pending' : 'off'));
+
+        return [
+            'active_staff' => $scopeBranch(GymStaff::query())->where('status', 'active')->count(),
+            'active_enrollment_links' => $scopeBranch(GymSelfEnrollmentLink::query())->where('is_active', true)->count(),
+            'active_plans' => $scopeBranch(MembershipPlan::query())->where('status', 'active')->count(),
+            'active_memberships' => (clone $membershipQuery)->where('status', 'active')->count(),
+            'due_members_count' => (clone $membershipQuery)->where('due_amount', '>', 0)->count(),
+            'open_payroll_statements' => $scopeBranch(PayrollStatement::query())->whereNotIn('status', ['paid', 'cancelled'])->count(),
+            'upcoming_events' => $scopeBranch(Event::query())->where('starts_at', '>=', now())->whereNotIn('status', ['cancelled'])->count(),
+            'active_diet_plans' => $scopeBranch(DietPlan::query())->where('status', 'active')->count(),
+            'reward_events_30d' => $scopeBranch(MemberRewardEvent::query())->where('earned_at', '>=', now()->subDays(30))->count(),
+            'biometric_devices' => BiometricDevice::query()->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds)->where('is_active', true)->count(),
+            'smart_hubs' => SmartAttendanceHub::query()->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds)->where('is_active', true)->count(),
+            'announcements' => $scopeBranch(Announcement::query())->count(),
+            'campaigns' => $scopeBranch(CommunicationCampaign::query())->count(),
+            'pending_reminders' => $scopeBranch(ScheduledReminder::query())->where('status', 'pending')->count(),
+            'public_listing_live' => $publicListingLive,
+            'public_listing_status' => $publicListingStatus,
         ];
     }
 

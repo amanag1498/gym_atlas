@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -786,7 +787,7 @@ class _PointEvent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final earnedAt = DateTime.tryParse(event['earned_at']?.toString() ?? '');
+    final earnedAt = tryParseIndiaDate(event['earned_at']?.toString() ?? '');
     final global = (event['global_points'] as num?)?.toInt() ?? 0;
     final gym = (event['gym_points'] as num?)?.toInt() ?? 0;
     return Padding(
@@ -801,7 +802,7 @@ class _PointEvent extends StatelessWidget {
                 Text(event['description']?.toString() ?? 'Reward'),
                 if (earnedAt != null)
                   Text(
-                    DateFormat.MMMd().add_jm().format(earnedAt.toLocal()),
+                    DateFormat.MMMd().add_jm().format(inIndia(earnedAt)),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: AppColors.textSecondary,
                     ),

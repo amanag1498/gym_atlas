@@ -18,7 +18,7 @@ class BranchResource extends JsonResource
             'city_id' => $this->city_id,
             'name' => $this->name,
             'slug' => $this->slug,
-            'timezone' => $this->timezone,
+            'timezone' => config('app.timezone'),
             'address' => $this->address ?: $this->address_line,
             'address_line' => $this->address_line,
             'city' => $this->city,

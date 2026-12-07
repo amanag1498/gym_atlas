@@ -128,7 +128,7 @@
                     <div class="grid gap-5 sm:grid-cols-3">
                         <x-form-input name="contact_number" label="Contact number" :value="$gym->contact_number" />
                         <x-form-input name="instagram_profile" label="Instagram profile" :value="$gym->instagram_profile" />
-                        <x-form-input name="timezone" label="Timezone" :value="$gym->timezone" />
+                        <x-form-input name="timezone" label="Timezone" :value="config('app.timezone')" readonly />
                     </div>
                 </div>
             </section>

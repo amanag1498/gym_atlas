@@ -137,15 +137,11 @@ class AttendanceController extends Controller
             $this->sendSmartAttendanceWelcomeNotification($user, $log, $hub);
         }
         [, $attendanceDayEnd] = $this->attendanceService->localDayBounds($hub->gym, $branch, $log->checked_in_at);
-        $attendanceTimezone = $branch->timezone ?: $hub->gym->timezone ?: config('app.timezone');
-        if (! in_array($attendanceTimezone, timezone_identifiers_list(), true)) {
-            $attendanceTimezone = 'UTC';
-        }
 
         return $this->success([
             'attendance' => AttendanceLogResource::make($log),
             'check_in_status' => $this->memberAppService->attendanceStatusFor($user, $profile->fresh(['gym', 'branch'])),
-            'attendance_date' => $log->checked_in_at->copy()->timezone($attendanceTimezone)->toDateString(),
+            'attendance_date' => $log->checked_in_at->copy()->timezone(config('app.timezone'))->toDateString(),
             'duplicate_suppression_until' => $attendanceDayEnd->toIso8601String(),
         ], $log->wasRecentlyCreated
             ? 'Smart Attendance check-in recorded successfully.'

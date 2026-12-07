@@ -1,6 +1,6 @@
 @php
     $isEdit = isset($event) && $event->exists;
-    $timezone = old('timezone', $event->timezone ?? (($gym ?? null)?->timezone ?? config('app.timezone')));
+    $timezone = config('app.timezone');
     $dateValue = static fn ($value) => $value?->timezone($timezone)->format('Y-m-d\\TH:i');
     $selectedStatus = old('status', $event->status ?? 'published');
     $selectedPricing = old('pricing_type', $event->pricing_type ?? 'free');
@@ -87,14 +87,14 @@
                     </div>
                     <div>
                         <h3 class="text-base font-semibold text-slate-950 dark:text-white">Schedule and booking window</h3>
-                        <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">Times are interpreted in the selected timezone and stored consistently for app reminders.</p>
+                        <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">Times are interpreted in Indian Standard Time and stored consistently for app reminders.</p>
                     </div>
                 </div>
 
                 <div class="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                     <x-form-input name="starts_at" label="Starts" type="datetime-local" :value="$isEdit ? $dateValue($event->starts_at) : null" required />
                     <x-form-input name="ends_at" label="Ends" type="datetime-local" :value="$isEdit ? $dateValue($event->ends_at) : null" required />
-                    <x-form-input name="timezone" label="Timezone" :value="$timezone" placeholder="Asia/Kolkata" required />
+                    <x-form-input name="timezone" label="Timezone" :value="$timezone" readonly />
                     <x-form-input name="booking_opens_at" label="Booking opens" type="datetime-local" :value="$isEdit ? $dateValue($event->booking_opens_at) : null" />
                     <x-form-input name="booking_closes_at" label="Booking closes" type="datetime-local" :value="$isEdit ? $dateValue($event->booking_closes_at) : null" />
                     <x-form-input name="cancellation_closes_at" label="Cancellation closes" type="datetime-local" :value="$isEdit ? $dateValue($event->cancellation_closes_at) : null" />

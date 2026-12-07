@@ -46,7 +46,7 @@ class AttendanceCorrectionService
             'requested_by' => $requestedBy->id,
             'status' => 'pending',
             'reason' => $reason,
-            'requested_check_in_at' => $requestedAt,
+            'requested_check_in_at' => $requestedAt->copy()->setTimezone(config('app.timezone')),
         ]);
     }
 

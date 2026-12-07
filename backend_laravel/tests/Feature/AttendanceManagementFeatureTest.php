@@ -346,12 +346,13 @@ class AttendanceManagementFeatureTest extends TestCase
         $this->assertDatabaseCount('attendance_logs', 1);
     }
 
-    public function test_duplicate_day_is_calculated_in_the_branch_timezone(): void
+    public function test_duplicate_day_uses_indian_time_even_for_a_branch_with_a_legacy_timezone(): void
     {
         [$owner, $member, $gym, $branch] = $this->makeGymScope(RoleName::GymOwner->value);
-        $branch->forceFill(['timezone' => 'Pacific/Kiritimati'])->save();
-        $localDay = Carbon::now('Pacific/Kiritimati')->startOfDay();
+        $branch->forceFill(['timezone' => 'America/Los_Angeles'])->save();
+        $localDay = Carbon::now('Asia/Kolkata')->startOfDay();
         $firstCheckIn = $localDay->copy()->addHour()->utc();
+        $this->assertSame($localDay->toDateString(), $firstCheckIn->copy()->setTimezone('Asia/Kolkata')->toDateString());
         $secondCheckIn = $localDay->copy()->addHours(20)->utc();
         $this->assertNotSame($firstCheckIn->toDateString(), $secondCheckIn->toDateString());
 
@@ -368,7 +369,7 @@ class AttendanceManagementFeatureTest extends TestCase
 
         try {
             $service->recordManualCheckIn($gym, $branch, $member, $owner, checkedInAt: $secondCheckIn);
-            $this->fail('A second check-in on the same branch-local day should be rejected.');
+            $this->fail('A second check-in on the same Indian calendar day should be rejected.');
         } catch (ValidationException $exception) {
             $this->assertSame('This member has already checked in today.', $exception->errors()['member_id'][0]);
         }

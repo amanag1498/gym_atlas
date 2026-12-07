@@ -6,11 +6,12 @@
 - Every Laravel MySQL/MariaDB connection sets its session timezone to `+05:30`.
 - Existing MySQL/MariaDB `DATETIME` values are shifted once from UTC to IST by migration `2026_08_24_200000_convert_database_datetimes_to_asia_kolkata`.
 - MySQL `TIMESTAMP` values are not rewritten because MySQL converts them automatically using the connection timezone.
-- New events default to `Asia/Kolkata`.
+- The admin, member and trainer apps use Indian calendar dates and clock times, regardless of device timezone.
+- Laravel also uses Indian time for event displays and scheduling, attendance, steps, and operating hours. Timestamp inputs with an explicit offset retain their original instant.
 
 ## Production deployment
 
-This migration updates existing date-time columns. Take a database backup and use a maintenance window.
+If the legacy conversion migration is pending on an existing UTC database, take a database backup and use a maintenance window. Environments where it already ran only need a normal application deployment.
 
 ```bash
 cd /var/www/gym-atlas
@@ -22,14 +23,7 @@ php artisan down
 mysqldump --single-transaction --routines --triggers gymatlas > /root/gymatlas-before-ist.sql
 ```
 
-Add or update these values in `backend_laravel/.env`:
-
-```dotenv
-APP_TIMEZONE=Asia/Kolkata
-DB_TIMEZONE=+05:30
-```
-
-Then apply the coordinated configuration and data migration:
+The timezone is set by `config/app.php` and `config/database.php`. For an existing UTC database, apply the coordinated configuration and data migration:
 
 ```bash
 php artisan optimize:clear

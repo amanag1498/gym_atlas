@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/gym_flutter_core.dart';
 import 'package:intl/intl.dart';
@@ -691,7 +692,7 @@ class _AuthHighlight extends StatelessWidget {
 }
 
 String prettyDate(dynamic raw) {
-  final date = DateTime.tryParse(raw?.toString() ?? '');
+  final date = tryParseIndiaDate(raw?.toString() ?? '');
   if (date == null) {
     return '--';
   }
@@ -699,7 +700,7 @@ String prettyDate(dynamic raw) {
 }
 
 String prettyDateTime(dynamic raw) {
-  final date = DateTime.tryParse(raw?.toString() ?? '');
+  final date = tryParseIndiaDate(raw?.toString() ?? '');
   if (date == null) {
     return '--';
   }

@@ -421,36 +421,40 @@ class _BranchMediaManagerState extends State<BranchMediaManager> {
   bool _busy = false;
   late Map<String, dynamic> _branch = Map<String, dynamic>.from(widget.branch);
 
-  List<String> get _photoUrls =>
-      (_branch['photo_urls'] as List? ?? const [])
-          .map((e) => e?.toString().trim() ?? '')
-          .where((e) => e.isNotEmpty)
-          .toList();
+  int? get _branchId {
+    final id = _branch['id'];
+    return id is num ? id.toInt() : int.tryParse(id?.toString() ?? '');
+  }
+
+  List<String> get _photoUrls => (_branch['photo_urls'] as List? ?? const [])
+      .map((e) => e?.toString().trim() ?? '')
+      .where((e) => e.isNotEmpty)
+      .toList();
 
   void _snack(String msg) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _addPhotos() async {
-    final branchId = (_branch['id'] as num?)?.toInt();
-    if (branchId == null) return;
+    final branchId = _branchId;
+    if (branchId == null || _busy) return;
     final remaining = 10 - _photoUrls.length;
     if (remaining <= 0) {
       _snack('Up to 10 branch photos are supported. Remove one first.');
       return;
     }
-    final picked = await _picker.pickMany(limit: remaining);
-    if (picked.isEmpty) return;
     setState(() => _busy = true);
     try {
+      final picked = await _picker.pickMany(limit: remaining);
+      if (!mounted || picked.isEmpty) return;
       final updated = await widget.repository.uploadBranchPhotos(
         branchId: branchId,
         branch: _branch,
         galleryBytes: picked,
       );
       if (!mounted) return;
-      setState(() => _branch = updated);
-      widget.onUpdated(updated);
+      setState(() => _branch = {..._branch, ...updated});
+      widget.onUpdated(_branch);
       _snack('Branch photos uploaded.');
     } catch (error) {
       if (mounted) _snack(userFacingError(error));
@@ -460,8 +464,8 @@ class _BranchMediaManagerState extends State<BranchMediaManager> {
   }
 
   Future<void> _removePhoto(int index) async {
-    final branchId = (_branch['id'] as num?)?.toInt();
-    if (branchId == null) return;
+    final branchId = _branchId;
+    if (branchId == null || _busy) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -479,7 +483,7 @@ class _BranchMediaManagerState extends State<BranchMediaManager> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true || _busy) return;
     setState(() => _busy = true);
     try {
       final updated = await widget.repository.uploadBranchPhotos(
@@ -488,8 +492,8 @@ class _BranchMediaManagerState extends State<BranchMediaManager> {
         removePhotoIndexes: [index],
       );
       if (!mounted) return;
-      setState(() => _branch = updated);
-      widget.onUpdated(updated);
+      setState(() => _branch = {..._branch, ...updated});
+      widget.onUpdated(_branch);
       _snack('Branch photo removed.');
     } catch (error) {
       if (mounted) _snack(userFacingError(error));
@@ -501,80 +505,99 @@ class _BranchMediaManagerState extends State<BranchMediaManager> {
   @override
   Widget build(BuildContext context) {
     final urls = _photoUrls;
-    return PremiumCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Branch Photos (${urls.length}/10)',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-              ),
-              if (_busy)
-                const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              else if (widget.canEdit)
-                TextButton.icon(
-                  onPressed: urls.length >= 10 ? null : _addPhotos,
-                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
-                  label: const Text('Add photos'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (urls.isEmpty)
-            Text(
-              'No branch photos uploaded yet.',
-              style: Theme.of(context).textTheme.bodySmall,
-            )
-          else
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 120,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
-              ),
-              itemCount: urls.length,
-              itemBuilder: (context, index) => Stack(
-                fit: StackFit.expand,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: CachedNetworkImage(
-                      imageUrl: urls[index],
-                      fit: BoxFit.cover,
-                      errorWidget: (_, __, ___) =>
-                          const Icon(Icons.broken_image_outlined),
-                    ),
-                  ),
-                  if (widget.canEdit)
-                    Positioned(
-                      top: 4,
-                      right: 4,
-                      child: Material(
-                        color: Colors.black54,
-                        shape: const CircleBorder(),
-                        child: IconButton(
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 16,
-                          color: Colors.white,
-                          onPressed: _busy ? null : () => _removePhoto(index),
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                      ),
-                    ),
-                ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                widget.canEdit
+                    ? '${urls.length} of 10 photos'
+                    : '${urls.length} photo${urls.length == 1 ? '' : 's'}',
+                style: Theme.of(context).textTheme.titleSmall,
               ),
             ),
-        ],
-      ),
+            if (_busy)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    semanticsLabel: 'Updating branch photos',
+                  ),
+                ),
+              )
+            else if (widget.canEdit)
+              TextButton.icon(
+                onPressed: urls.length >= 10 ? null : _addPhotos,
+                icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                label: const Text('Add photos'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (urls.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Column(
+              spacing: 8,
+              children: [
+                const Icon(
+                  Icons.photo_library_outlined,
+                  color: AppColors.primary,
+                ),
+                Text(
+                  'No branch photos yet',
+                  style: Theme.of(context).textTheme.titleSmall,
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          )
+        else
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 120,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
+            ),
+            itemCount: urls.length,
+            itemBuilder: (context, index) => Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: CachedNetworkImage(
+                    imageUrl: urls[index],
+                    fit: BoxFit.cover,
+                    errorWidget: (_, __, ___) =>
+                        const Icon(Icons.broken_image_outlined),
+                  ),
+                ),
+                if (widget.canEdit)
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: IconButton(
+                        tooltip: 'Remove branch photo ${index + 1}',
+                        iconSize: 16,
+                        color: Colors.white,
+                        onPressed: _busy ? null : () => _removePhoto(index),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

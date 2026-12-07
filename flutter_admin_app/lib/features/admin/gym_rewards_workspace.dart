@@ -1,6 +1,8 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:gym_flutter_core/atlas_pill_tabs.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/models/session_models.dart';
@@ -8,7 +10,12 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/user_facing_error.dart';
 import '../../core/widgets/common_widgets.dart';
+import 'admin_metric_strip.dart';
 import 'admin_repository.dart';
+import 'attendance_entry_card.dart';
+import 'attendance_member_picker.dart';
+import 'member_task_sheet.dart';
+import 'team_roster_summary.dart';
 
 class GymRewardsWorkspace extends StatefulWidget {
   const GymRewardsWorkspace({
@@ -35,21 +42,14 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     'sunday',
   ];
 
-  static const _tabLabels = <String>[
-    'Closures',
-    'Award',
-    'Award History',
-    'Perks',
-    'Leaderboard',
-    'Referrals',
-    'Points Ledger',
-  ];
-
   bool _loading = true;
   bool _saving = false;
   bool _ledgerLoading = false;
   String? _error;
-  int _tab = 0;
+  int _section = 0;
+  int _pointsTab = 0;
+  int _overviewRequest = 0;
+  int _ledgerRequest = 0;
   int _awardPage = 1;
   int _lastAwardPage = 1;
   int _ledgerPage = 1;
@@ -97,6 +97,8 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
           .toList();
 
   Future<void> _load() async {
+    final request = ++_overviewRequest;
+    final ledgerRequest = ++_ledgerRequest;
     final gymId =
         _gymId ??
         widget.repository.activeGymId ??
@@ -111,6 +113,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     }
     setState(() {
       _loading = true;
+      _ledgerLoading = false;
       _error = null;
     });
     try {
@@ -125,7 +128,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
           search: _ledgerSearch,
         ),
       ]);
-      if (!mounted || _gymId != gymId) return;
+      if (!mounted || _gymId != gymId || request != _overviewRequest) return;
       final awards = results[3] as PaginatedResponse<Map<String, dynamic>>;
       final ledger = results[4] as PaginatedResponse<Map<String, dynamic>>;
       setState(() {
@@ -134,20 +137,25 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
         _closures = results[2] as List<Map<String, dynamic>>;
         _awards = awards.items;
         _lastAwardPage = awards.lastPage;
-        _ledger = ledger.items;
-        _ledgerPage = ledger.currentPage;
-        _lastLedgerPage = ledger.lastPage;
+        if (ledgerRequest == _ledgerRequest) {
+          _ledger = ledger.items;
+          _ledgerPage = ledger.currentPage;
+          _lastLedgerPage = ledger.lastPage;
+        }
       });
     } catch (error) {
-      if (mounted && _gymId == gymId) {
+      if (mounted && _gymId == gymId && request == _overviewRequest) {
         setState(() => _error = userFacingError(error));
       }
     } finally {
-      if (mounted && _gymId == gymId) setState(() => _loading = false);
+      if (mounted && _gymId == gymId && request == _overviewRequest) {
+        setState(() => _loading = false);
+      }
     }
   }
 
   Future<void> _loadLedger() async {
+    final request = ++_ledgerRequest;
     final gymId = _gymId;
     if (gymId == null) return;
     setState(() => _ledgerLoading = true);
@@ -157,20 +165,22 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
         page: _ledgerPage,
         search: _ledgerSearch,
       );
-      if (!mounted || _gymId != gymId) return;
+      if (!mounted || _gymId != gymId || request != _ledgerRequest) return;
       setState(() {
         _ledger = ledger.items;
         _ledgerPage = ledger.currentPage;
         _lastLedgerPage = ledger.lastPage;
       });
     } catch (error) {
-      if (mounted) {
+      if (mounted && _gymId == gymId && request == _ledgerRequest) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(userFacingError(error))));
       }
     } finally {
-      if (mounted) setState(() => _ledgerLoading = false);
+      if (mounted && _gymId == gymId && request == _ledgerRequest) {
+        setState(() => _ledgerLoading = false);
+      }
     }
   }
 
@@ -205,18 +215,23 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => DisposableControllerScope(
         controllers: [title, description, points, claimLimit],
-        child: FitModalSurface(
-          title: 'Add Gym Perk',
-          subtitle: 'Members unlock perks with rolling 30-day gym points.',
-          icon: Icons.card_giftcard_rounded,
-          child: SingleChildScrollView(
-            child: Form(
-              key: formKey,
+
+        child: MemberTaskSheet(
+          title: 'Add perk',
+          formKey: formKey,
+          sections: [
+            Text(
+              'Members unlock perks with 30-day gym points.',
+              style: Theme.of(sheetContext).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            MemberSheetPanel(
+              title: "Perk details",
               child: Column(
-                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TextFormField(
                     controller: title,
@@ -270,25 +285,24 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                       return null;
                     },
                   ),
-                  const SizedBox(height: AppSpacing.md),
-                  GradientButton(
-                    label: 'Create Perk',
-                    icon: Icons.add_rounded,
-                    expanded: true,
-                    onPressed: () {
-                      if (!formKey.currentState!.validate()) return;
-                      final parsedLimit = int.tryParse(claimLimit.text.trim());
-                      Navigator.pop(sheetContext, {
-                        'title': title.text.trim(),
-                        'description': description.text.trim(),
-                        'required_points': int.parse(points.text.trim()),
-                        if (parsedLimit != null) 'claim_limit': parsedLimit,
-                      });
-                    },
-                  ),
                 ],
               ),
             ),
+          ],
+          footer: GradientButton(
+            label: 'Create Perk',
+            icon: Icons.add_rounded,
+            expanded: true,
+            onPressed: () {
+              if (!formKey.currentState!.validate()) return;
+              final parsedLimit = int.tryParse(claimLimit.text.trim());
+              Navigator.pop(sheetContext, {
+                'title': title.text.trim(),
+                'description': description.text.trim(),
+                'required_points': int.parse(points.text.trim()),
+                if (parsedLimit != null) 'claim_limit': parsedLimit,
+              });
+            },
           ),
         ),
       ),
@@ -309,47 +323,49 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => StatefulBuilder(
-        builder: (context, update) => FitModalSurface(
-          title: '${branch['name']} · Weekly Closed Days',
-          subtitle: 'Closed days do not break member attendance streaks.',
-          icon: Icons.edit_calendar_rounded,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+        builder: (context, update) => MemberTaskSheet(
+          title: 'Weekly closed days',
+          sections: [
+            Text(
+              'Closed days do not break attendance streaks.',
+              style: Theme.of(sheetContext).textTheme.bodySmall,
             ),
-            child: SingleChildScrollView(
+            const SizedBox(height: 12),
+            MemberSheetPanel(
+              title: "${branch['name'] ?? 'Branch'}",
               child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   ..._days.map(
-                    (day) => CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(_title(day)),
-                      value: selected.contains(day),
-                      onChanged: (value) => update(() {
-                        value == true
-                            ? selected.add(day)
-                            : selected.remove(day);
-                      }),
+                    (day) => Material(
+                      type: MaterialType.transparency,
+                      child: CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(_title(day)),
+                        value: selected.contains(day),
+                        onChanged: (value) => update(() {
+                          value == true
+                              ? selected.add(day)
+                              : selected.remove(day);
+                        }),
+                      ),
                     ),
                   ),
                   Text(
                     'To reopen a day, also check the branch opening hours.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
-                  const SizedBox(height: AppSpacing.md),
-                  GradientButton(
-                    label: 'Save Days',
-                    icon: Icons.check_rounded,
-                    expanded: true,
-                    onPressed: () => Navigator.pop(sheetContext, selected),
-                  ),
                 ],
               ),
             ),
+          ],
+          footer: GradientButton(
+            label: 'Save Days',
+            icon: Icons.check_rounded,
+            expanded: true,
+            onPressed: () => Navigator.pop(sheetContext, selected),
           ),
         ),
       ),
@@ -375,31 +391,34 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => DisposableControllerScope(
         controllers: [reason],
         child: StatefulBuilder(
-          builder: (context, update) => FitModalSurface(
-            title: 'Mark a Gym Closure',
-            subtitle:
-                'A closed date is skipped when calculating attendance streaks.',
-            icon: Icons.event_busy_rounded,
-            child: Form(
-              key: form,
-              child: SingleChildScrollView(
+          builder: (context, update) => MemberTaskSheet(
+            title: 'Mark a date closed',
+            formKey: form,
+            sections: [
+              Text(
+                'Closed dates are skipped when calculating attendance streaks.',
+                style: Theme.of(sheetContext).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              MemberSheetPanel(
+                title: "Closure details",
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     OutlinedButton.icon(
                       onPressed: () async {
                         final date = await showDatePicker(
+                          currentDate: indiaToday(),
                           context: context,
-                          firstDate: DateTime.now(),
-                          lastDate: DateTime.now().add(
+                          firstDate: indiaNow(),
+                          lastDate: indiaNow().add(
                             const Duration(days: 730),
                           ),
-                          initialDate: selectedDate ?? DateTime.now(),
+                          initialDate: selectedDate ?? indiaNow(),
                         );
                         if (date != null) {
                           update(() {
@@ -453,37 +472,29 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                           ? 'Enter a reason'
                           : null,
                     ),
-                    const SizedBox(height: AppSpacing.md),
-                    GradientButton(
-                      label: 'Mark Closed',
-                      icon: Icons.check_rounded,
-                      expanded: true,
-                      onPressed: () {
-                        final validForm = form.currentState!.validate();
-                        if (selectedDate == null) {
-                          update(() => dateError = 'Select a closure date.');
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Please choose a closure date.'),
-                            ),
-                          );
-                          return;
-                        }
-                        if (!validForm) {
-                          return;
-                        }
-                        Navigator.pop(sheetContext, {
-                          'closed_on': DateFormat(
-                            'yyyy-MM-dd',
-                          ).format(selectedDate!),
-                          'branch_id': branchId,
-                          'reason': reason.text.trim(),
-                        });
-                      },
-                    ),
                   ],
                 ),
               ),
+            ],
+            footer: GradientButton(
+              label: 'Mark Closed',
+              icon: Icons.check_rounded,
+              expanded: true,
+              onPressed: () {
+                final validForm = form.currentState!.validate();
+                if (selectedDate == null) {
+                  update(() => dateError = 'Select a closure date.');
+                  return;
+                }
+                if (!validForm) {
+                  return;
+                }
+                Navigator.pop(sheetContext, {
+                  'closed_on': DateFormat('yyyy-MM-dd').format(selectedDate!),
+                  'branch_id': branchId,
+                  'reason': reason.text.trim(),
+                });
+              },
             ),
           ),
         ),
@@ -519,132 +530,147 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
   }
 
   Future<void> _awardMember() async {
+    final gymId = _gymId;
+    if (gymId == null) return;
     final form = GlobalKey<FormState>();
     final search = TextEditingController();
     final reason = TextEditingController();
     final points = TextEditingController();
+    final reference = _newUuid();
     List<Map<String, dynamic>> matches = const [];
     Map<String, dynamic>? member;
     String achievementType = 'milestone';
     bool searching = false;
-    final reference = _newUuid();
+    bool searched = false;
+    String? searchError;
+
     final result = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => DisposableControllerScope(
         controllers: [search, reason, points],
         child: StatefulBuilder(
-          builder: (context, update) => FitModalSurface(
-            title: 'Reward an Achievement',
-            subtitle:
-                'Award 1-50 points. Up to 100 owner-awarded points per member each IST month.',
-            icon: Icons.stars_rounded,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.80,
-              ),
-              child: Form(
-                key: form,
-                child: SingleChildScrollView(
+          builder: (context, update) {
+            Future<void> findMembers() async {
+              final query = search.text.trim();
+              if (searching || query.isEmpty) return;
+              update(() {
+                searching = true;
+                searchError = null;
+                matches = const [];
+              });
+              try {
+                final found = await widget.repository.searchRewardMembers(
+                  gymId,
+                  query,
+                );
+                if (context.mounted) update(() => matches = found);
+              } catch (error) {
+                if (context.mounted) {
+                  update(() => searchError = userFacingError(error));
+                }
+              } finally {
+                if (context.mounted) {
+                  update(() {
+                    searching = false;
+                    searched = true;
+                  });
+                }
+              }
+            }
+
+            final selected = member;
+            return MemberTaskSheet(
+              title: 'Award points',
+              formKey: form,
+              sections: [
+                if (selected != null) ...[
+                  MemberSheetRecipient(
+                    member: selected,
+                    detail: selected['monthly_remaining_points'] == null
+                        ? null
+                        : '${selected['monthly_remaining_points']} points available this month',
+                  ),
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton(
+                      onPressed: () => update(() {
+                        member = null;
+                        searched = false;
+                        search.clear();
+                      }),
+                      child: const Text('Change member'),
+                    ),
+                  ),
+                ] else
+                  MemberSheetPanel(
+                    title: 'Find an active member',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 8,
+                      children: [
+                        TextField(
+                          controller: search,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: (_) => findMembers(),
+                          decoration: InputDecoration(
+                            labelText: 'Search members',
+                            suffixIcon: IconButton(
+                              tooltip: 'Search members',
+                              onPressed: searching ? null : findMembers,
+                              icon: const Icon(Icons.search_rounded),
+                            ),
+                          ),
+                        ),
+                        if (searching) const LinearProgressIndicator(),
+                        if (searchError case final error?)
+                          Text(
+                            error,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          )
+                        else if (searched && !searching && matches.isEmpty)
+                          const Text('No matching active members.'),
+                        for (final option in matches)
+                          Material(
+                            type: MaterialType.transparency,
+                            child: ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: AttendanceMemberAvatar(
+                                member: option,
+                                name: option['name']?.toString() ?? 'Member',
+                              ),
+                              title: Text(
+                                option['name']?.toString() ?? 'Member',
+                              ),
+                              subtitle:
+                                  option['monthly_remaining_points'] == null
+                                  ? null
+                                  : Text(
+                                      '${option['monthly_remaining_points']} points available this month',
+                                    ),
+                              onTap: () => update(() {
+                                member = option;
+                                matches = const [];
+                              }),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                MemberSheetPanel(
+                  title: 'Achievement',
                   child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 12,
                     children: [
-                      TextFormField(
-                        controller: search,
-                        decoration: InputDecoration(
-                          labelText: 'Find an active member',
-                          suffixIcon: IconButton(
-                            tooltip: 'Search members',
-                            onPressed: searching
-                                ? null
-                                : () async {
-                                    update(() => searching = true);
-                                    try {
-                                      final found = await widget.repository
-                                          .searchRewardMembers(
-                                            _gymId!,
-                                            search.text.trim(),
-                                          );
-                                      update(() => matches = found);
-                                    } catch (error) {
-                                      if (context.mounted) {
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              userFacingError(error),
-                                            ),
-                                          ),
-                                        );
-                                      }
-                                    } finally {
-                                      update(() => searching = false);
-                                    }
-                                  },
-                            icon: const Icon(Icons.search_rounded),
-                          ),
-                        ),
-                        onFieldSubmitted: (_) async {
-                          update(() => searching = true);
-                          try {
-                            final found = await widget.repository
-                                .searchRewardMembers(
-                                  _gymId!,
-                                  search.text.trim(),
-                                );
-                            update(() => matches = found);
-                          } catch (error) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(userFacingError(error))),
-                              );
-                            }
-                          } finally {
-                            update(() => searching = false);
-                          }
-                        },
-                      ),
-                      if (searching) const LinearProgressIndicator(),
-                      if (matches.isNotEmpty)
-                        SizedBox(
-                          height: min(190, matches.length * 58).toDouble(),
-                          child: ListView.builder(
-                            itemCount: matches.length,
-                            itemBuilder: (context, index) {
-                              final option = matches[index];
-                              return ListTile(
-                                dense: true,
-                                title: Text(
-                                  option['name']?.toString() ?? 'Member',
-                                ),
-                                subtitle: Text(
-                                  '${option['monthly_remaining_points']} points available this month',
-                                ),
-                                selected: option['id'] == member?['id'],
-                                onTap: () => update(() {
-                                  member = option;
-                                  matches = const [];
-                                }),
-                              );
-                            },
-                          ),
-                        ),
-                      if (member != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: StatusBadge(
-                            label:
-                                '${member!['name']} · ${member!['monthly_remaining_points']} pts left',
-                            color: AppColors.success,
-                          ),
-                        ),
-                      const SizedBox(height: AppSpacing.sm),
                       DropdownButtonFormField<String>(
                         initialValue: achievementType,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Achievement type',
                         ),
@@ -670,75 +696,66 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                           () => achievementType = value ?? 'milestone',
                         ),
                       ),
-                      const SizedBox(height: AppSpacing.sm),
                       TextFormField(
                         controller: points,
                         keyboardType: TextInputType.number,
                         decoration: const InputDecoration(
-                          labelText: 'Points *',
+                          labelText: 'Points',
+                          helperText: '1 to 50 points per award',
                         ),
                         validator: (value) {
                           final count = int.tryParse(value?.trim() ?? '');
                           if (count == null || count < 1 || count > 50) {
                             return 'Enter 1 to 50 points';
                           }
-                          if (member != null &&
-                              count >
-                                  ((member!['monthly_remaining_points'] as num?)
-                                          ?.toInt() ??
-                                      0)) {
+                          final remaining =
+                              selected?['monthly_remaining_points'];
+                          if (selected != null &&
+                              count > ((remaining as num?)?.toInt() ?? 0)) {
                             return 'Exceeds member monthly limit';
                           }
                           return null;
                         },
                       ),
-                      const SizedBox(height: AppSpacing.sm),
                       TextFormField(
                         controller: reason,
                         maxLength: 200,
                         decoration: const InputDecoration(
-                          labelText: 'What did they achieve? *',
+                          labelText: 'What did they achieve?',
                         ),
                         validator: (value) => (value?.trim().length ?? 0) < 5
                             ? 'Use at least 5 characters'
                             : null,
                       ),
-                      const SizedBox(height: AppSpacing.md),
-                      GradientButton(
-                        label: 'Award Points',
-                        icon: Icons.stars_rounded,
-                        expanded: true,
-                        onPressed: () {
-                          if (member == null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Select a member first.'),
-                              ),
-                            );
-                            return;
-                          }
-                          if (!form.currentState!.validate()) return;
-                          Navigator.pop(sheetContext, {
-                            'member_id': member!['id'],
-                            'points': int.parse(points.text.trim()),
-                            'achievement_type': achievementType,
-                            'reason': reason.text.trim(),
-                            'reference': reference,
-                          });
-                        },
-                      ),
                     ],
                   ),
                 ),
+              ],
+              footer: GradientButton(
+                label: 'Award points',
+                icon: Icons.stars_outlined,
+                expanded: true,
+                onPressed: selected == null
+                    ? null
+                    : () {
+                        if (!form.currentState!.validate()) return;
+                        Navigator.pop(sheetContext, {
+                          'member_id': selected['id'],
+                          'points': int.parse(points.text.trim()),
+                          'achievement_type': achievementType,
+                          'reason': reason.text.trim(),
+                          'reference': reference,
+                        });
+                      },
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
-    if (result != null) {
+    if (result != null && mounted) {
       await _run(
-        () => widget.repository.awardRewardAchievement(_gymId!, result),
+        () => widget.repository.awardRewardAchievement(gymId, result),
         'Achievement points awarded.',
       );
     }
@@ -751,41 +768,47 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => DisposableControllerScope(
         controllers: [reason],
-        child: FitModalSurface(
-          title: 'Reverse Award?',
-          subtitle: 'Record an audited reason for reversing these points.',
-          icon: Icons.undo_rounded,
-          child: Form(
-            key: form,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  controller: reason,
-                  maxLength: 200,
-                  decoration: const InputDecoration(
-                    labelText: 'Reason for reversal *',
-                  ),
-                  validator: (value) => (value?.trim().length ?? 0) < 5
-                      ? 'Use at least 5 characters'
-                      : null,
-                ),
-                const SizedBox(height: AppSpacing.md),
-                GradientButton(
-                  label: 'Reverse Points',
-                  icon: Icons.undo_rounded,
-                  expanded: true,
-                  onPressed: () {
-                    if (form.currentState!.validate()) {
-                      Navigator.pop(sheetContext, reason.text.trim());
-                    }
-                  },
-                ),
-              ],
+
+        child: MemberTaskSheet(
+          title: 'Reverse award',
+          formKey: form,
+          sections: [
+            Text(
+              'Enter a reason for the award history.',
+              style: Theme.of(sheetContext).textTheme.bodySmall,
             ),
+            const SizedBox(height: 12),
+            MemberSheetPanel(
+              title: "Reversal reason",
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextFormField(
+                    controller: reason,
+                    maxLength: 200,
+                    decoration: const InputDecoration(
+                      labelText: 'Reason for reversal *',
+                    ),
+                    validator: (value) => (value?.trim().length ?? 0) < 5
+                        ? 'Use at least 5 characters'
+                        : null,
+                  ),
+                ],
+              ),
+            ),
+          ],
+          footer: GradientButton(
+            label: 'Reverse Points',
+            icon: Icons.undo_rounded,
+            expanded: true,
+            onPressed: () {
+              if (form.currentState!.validate()) {
+                Navigator.pop(sheetContext, reason.text.trim());
+              }
+            },
           ),
         ),
       ),
@@ -806,188 +829,240 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     final summary = Map<String, dynamic>.from(
       _overview['summary'] as Map? ?? _overview,
     );
-    final conversions = (_overview['conversions'] as List? ?? const []);
-    final activeMembers =
-        summary['active_members'] ??
-        summary['active_members_count'] ??
-        _overview['active_members'] ??
-        0;
-    final rollingPoints =
-        summary['gym_points'] ??
-        summary['rolling_30d_points'] ??
-        summary['gym_points_30d'] ??
-        summary['points_30d'] ??
-        summary['total_30d_points'] ??
-        0;
-    final ownerAwards =
-        summary['owner_awards'] ??
-        summary['owner_awards_30d'] ??
-        _overview['awards_this_month'] ??
-        0;
-    final referralConversions =
-        summary['referrals'] ??
-        summary['referral_conversions'] ??
-        summary['conversions_count'] ??
-        conversions.length;
-
-    final cards = <Widget>[
-      StatCard(
-        label: 'Active Members',
-        value: '$activeMembers',
-        icon: Icons.groups_rounded,
-        color: AppColors.primary,
-      ),
-      StatCard(
-        label: '30d Gym Points',
-        value: '$rollingPoints',
-        icon: Icons.bolt_rounded,
-        color: AppColors.accentPurple,
-      ),
-      StatCard(
-        label: 'Owner Awards',
-        value: '$ownerAwards',
-        icon: Icons.stars_rounded,
-        color: AppColors.accentAmber,
-      ),
-      StatCard(
-        label: 'Referral Conversions',
-        value: '$referralConversions',
-        icon: Icons.share_rounded,
-        color: AppColors.success,
-      ),
-    ];
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth >= 900
-            ? 4
-            : constraints.maxWidth >= 540
-            ? 2
-            : 1;
-        final width =
-            (constraints.maxWidth - (columns - 1) * AppSpacing.sm) / columns;
-        return Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.sm,
-          children: cards
-              .map((card) => SizedBox(width: width, child: card))
-              .toList(),
-        );
+    return TeamRosterSummary(
+      metrics: {
+        'Active members':
+            summary['active_members'] ??
+            summary['active_members_count'] ??
+            _overview['active_members'],
+        '30-day gym points':
+            summary['gym_points'] ??
+            summary['rolling_30d_points'] ??
+            summary['gym_points_30d'] ??
+            summary['points_30d'] ??
+            summary['total_30d_points'],
+        'Owner awards':
+            summary['owner_awards'] ??
+            summary['owner_awards_30d'] ??
+            _overview['awards_this_month'],
       },
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AsyncStateView(
-      isLoading: _loading,
-      error: _error,
-      onRetry: _load,
-      loadingChild: const LoadingState(label: 'Loading rewards...'),
-      child: RefreshIndicator(
-        onRefresh: _load,
-        child: ListView(
-          padding: const EdgeInsets.only(bottom: 24),
-          children: [
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Member Rewards',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  if (widget.appUser.gyms.length > 1) ...[
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<int>(
-                      initialValue:
-                          widget.appUser.gyms.any(
-                            (g) => (g['id'] as num?)?.toInt() == _gymId,
-                          )
-                          ? _gymId
-                          : null,
-                      decoration: const InputDecoration(labelText: 'Gym'),
-                      items: widget.appUser.gyms
-                          .map(
-                            (gym) => DropdownMenuItem<int>(
-                              value: (gym['id'] as num).toInt(),
-                              child: Text(gym['name']?.toString() ?? 'Gym'),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: _saving
-                          ? null
-                          : (value) {
-                              if (value == null) return;
-                              setState(() {
-                                _gymId = value;
-                                _awardPage = 1;
-                                _ledgerPage = 1;
-                              });
-                              _load();
-                            },
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  Text(
-                    _overview['enabled'] == true &&
-                            _overview['gym_enabled'] == true
-                        ? 'Manage closed days, recognize achievements, and track points & referrals.'
-                        : 'Rewards are off for members. You can prepare closure days now; points will start only after the release launch gate is enabled.',
-                  ),
-                  SwitchListTile.adaptive(
+  bool get _rewardsActive =>
+      _overview['enabled'] == true && _overview['gym_enabled'] == true;
+
+  Future<void> _openRewardSettings() async {
+    final currentGym = _gymId;
+    if (currentGym == null) return;
+    var selectedGym = currentGym;
+    var enabled = _overview['gym_enabled'] == true;
+    final result = await showModalBottomSheet<({int gymId, bool enabled})>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, update) => MemberTaskSheet(
+          title: 'Rewards settings',
+          sections: [
+            if (widget.appUser.gyms.length > 1) ...[
+              DropdownButtonFormField<int>(
+                initialValue:
+                    widget.appUser.gyms.any((gym) => gym['id'] == selectedGym)
+                    ? selectedGym
+                    : null,
+                decoration: const InputDecoration(labelText: 'Gym'),
+                isExpanded: true,
+                items: [
+                  for (final gym in widget.appUser.gyms)
+                    if (gym['id'] is num)
+                      DropdownMenuItem(
+                        value: (gym['id'] as num).toInt(),
+                        child: Text(
+                          gym['name']?.toString() ?? 'Gym',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                ],
+                onChanged: (value) {
+                  if (value != null) update(() => selectedGym = value);
+                },
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (selectedGym == currentGym)
+              MemberSheetPanel(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Enable rewards for this gym'),
                     subtitle: const Text(
-                      'Points begin only after the platform launch gate is enabled. Earlier activity is not backfilled.',
+                      'Members start earning points once rewards launch on the platform.',
                     ),
-                    value: _overview['gym_enabled'] == true,
-                    onChanged: _saving
-                        ? null
-                        : (value) => _run(
-                            () => widget.repository.updateGymRewardsEnabled(
-                              _gymId!,
-                              value,
-                            ),
-                            'Gym rewards setting saved.',
-                          ),
+                    value: enabled,
+                    onChanged: (value) => update(() => enabled = value),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Times and reward dates use ${_overview['timezone'] ?? 'Asia/Kolkata'}.',
-                    style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            if (_overview['timezone'] case final zone?) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Rewards use $zone.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ],
+          footer: GradientButton(
+            label: selectedGym == currentGym ? 'Save settings' : 'Switch gym',
+            icon: Icons.check_rounded,
+            expanded: true,
+            onPressed: () => Navigator.pop(sheetContext, (
+              gymId: selectedGym,
+              enabled: enabled,
+            )),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    if (result.gymId != currentGym) {
+      setState(() {
+        _gymId = result.gymId;
+        _awardPage = 1;
+        _ledgerPage = 1;
+      });
+      await _load();
+    } else if (result.enabled != (_overview['gym_enabled'] == true)) {
+      await _run(
+        () => widget.repository.updateGymRewardsEnabled(
+          currentGym,
+          result.enabled,
+        ),
+        'Gym rewards setting saved.',
+      );
+    }
+  }
+
+  Widget _tabs(
+    List<String> labels,
+    int selected,
+    ValueChanged<int> onChanged,
+  ) => AtlasPillTabBar(
+    surface: AppColors.surfaceOverlay,
+    borderColor: AppColors.stroke,
+    expand: true,
+    children: [
+      for (var index = 0; index < labels.length; index++)
+        AtlasPillTab(
+          label: labels[index],
+          active: selected == index,
+          compact: true,
+          activeColor: AppColors.primary,
+          activeBorderColor: AppColors.primaryBright,
+          inactiveColor: AppColors.textSecondary,
+          onTap: () => onChanged(index),
+        ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final (actionLabel, actionIcon, action) = switch (_section) {
+      0 => ('Award points', Icons.stars_outlined, _awardMember),
+      2 => ('Add perk', Icons.card_giftcard_outlined, _addPerk),
+      3 => ('Mark a date closed', Icons.event_busy_outlined, _addClosure),
+      _ => (null, null, null),
+    };
+    return SafeArea(
+      top: false,
+      child: AsyncStateView(
+        isLoading: _loading,
+        error: _error,
+        onRetry: _load,
+        loadingChild: const LoadingState(label: 'Loading rewards…'),
+        child: RefreshIndicator(
+          onRefresh: _load,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.only(bottom: 24),
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        Text('Rewards overview', style: text.titleMedium),
+                        StatusBadge(
+                          label: _rewardsActive ? 'Enabled' : 'Paused',
+                        ),
+                      ],
+                    ),
                   ),
-                  Text(
-                    '${_overview['awards_this_month'] ?? 0} achievement awards this month · up to ${_overview['award_limit'] ?? 50} points per award',
-                    style: Theme.of(context).textTheme.bodySmall,
+                  AdminHeaderActionButton(
+                    tooltip: 'Rewards settings',
+                    icon: Icons.settings_outlined,
+                    onTap: () {
+                      if (!_saving) _openRewardSettings();
+                    },
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            _buildOverviewKpis(),
-            const SizedBox(height: AppSpacing.md),
-            Wrap(
-              spacing: AppSpacing.xs,
-              runSpacing: AppSpacing.xs,
-              children: List<Widget>.generate(
-                _tabLabels.length,
-                (index) => ChoiceChip(
-                  label: Text(_tabLabels[index]),
-                  selected: _tab == index,
-                  onSelected: (_) => setState(() => _tab = index),
+              const SizedBox(height: 4),
+              _buildOverviewKpis(),
+              const Divider(height: 1, color: AppColors.stroke),
+              const SizedBox(height: 12),
+              if (actionLabel != null) ...[
+                GradientButton(
+                  label: actionLabel,
+                  icon: actionIcon,
+                  expanded: true,
+                  onPressed: _saving || (_section == 0 && !_rewardsActive)
+                      ? null
+                      : action,
                 ),
+                if (_section == 0 && !_rewardsActive)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Awards are available when gym and platform rewards are enabled.',
+                      style: text.bodySmall,
+                    ),
+                  ),
+                const SizedBox(height: 12),
+              ],
+              _tabs(
+                const ['Points', 'Referrals', 'Perks', 'Closures'],
+                _section,
+                (index) => setState(() => _section = index),
               ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            if (_tab == 0) ..._closureContent(context),
-            if (_tab == 1) ..._awardContent(context),
-            if (_tab == 2) ..._historyContent(context),
-            if (_tab == 3) ..._perkContent(context),
-            if (_tab == 4) ..._leaderboardContent(context),
-            if (_tab == 5) ..._referralsContent(context),
-            if (_tab == 6) ..._ledgerContent(context),
-          ],
+              if (_section == 0) ...[
+                const SizedBox(height: 12),
+                _tabs(
+                  const ['Leaderboard', 'Award History', 'Points Ledger'],
+                  _pointsTab,
+                  (index) => setState(() => _pointsTab = index),
+                ),
+              ],
+              const SizedBox(height: 16),
+              ...switch (_section) {
+                1 => _referralsContent(context),
+                2 => _perkContent(context),
+                3 => _closureContent(context),
+                _ => switch (_pointsTab) {
+                  1 => _historyContent(context),
+                  2 => _ledgerContent(context),
+                  _ => _leaderboardContent(context),
+                },
+              },
+            ],
+          ),
         ),
       ),
     );
@@ -1033,639 +1108,430 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     );
   }
 
-  List<Widget> _perkContent(BuildContext context) {
-    final perks = (_perks['perks'] as List? ?? const [])
-        .whereType<Map>()
-        .toList();
-    final claims = (_perks['claims'] as List? ?? const [])
-        .whereType<Map>()
-        .toList();
-    return [
-      PremiumCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  'Gym funded perks',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                GradientButton(
-                  label: 'Add perk',
-                  icon: Icons.add_rounded,
-                  onPressed: _saving ? null : _addPerk,
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Members unlock a perk with rolling 30 day gym points. Claiming does not spend points or change rankings.',
-            ),
-            const SizedBox(height: 12),
-            if (perks.isEmpty)
-              const Text('No perks yet.')
-            else
-              ...perks.map((perk) {
-                final active =
-                    perk['is_active'] == true || perk['is_active'] == 1;
-                final limit = perk['claim_limit'];
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(perk['title']?.toString() ?? 'Perk'),
-                  subtitle: Text(
-                    [
-                      '${perk['required_points']} points',
-                      if (limit != null) 'limit $limit',
-                      if ((perk['description']?.toString() ?? '')
-                          .trim()
-                          .isNotEmpty)
-                        perk['description'].toString(),
-                    ].join(' · '),
-                  ),
-                  trailing: active
-                      ? OutlinedButton(
-                          onPressed: _saving
-                              ? null
-                              : () => _confirmDisablePerk(perk),
-                          child: const Text('Disable'),
-                        )
-                      : const StatusBadge(label: 'Inactive'),
-                );
-              }),
-          ],
-        ),
-      ),
-      const SizedBox(height: 12),
-      PremiumCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Member claims',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
-            if (claims.isEmpty)
-              const Text('No claims yet.')
-            else
-              ...claims.map(
-                (claim) => ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '${claim['member_name']} · ${claim['perk_title']}',
-                  ),
-                  subtitle: Text(claim['status']?.toString() ?? ''),
-                  trailing: claim['status'] == 'pending'
-                      ? FilledButton(
-                          onPressed: _saving
-                              ? null
-                              : () => _confirmFulfillClaim(claim),
-                          child: const Text('Fulfill'),
-                        )
-                      : StatusBadge(
-                          label: claim['status']?.toString() ?? 'fulfilled',
-                        ),
-                ),
+  Widget _heading(BuildContext context, String label) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Semantics(
+      header: true,
+      child: Text(label, style: Theme.of(context).textTheme.titleLarge),
+    ),
+  );
+
+  Widget _record({
+    required String title,
+    required IconData icon,
+    required String badge,
+    required Widget details,
+    String? subtitle,
+    Widget? leading,
+    Color? badgeColor,
+    String? actionLabel,
+    VoidCallback? action,
+    VoidCallback? onTap,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: AttendanceEntryCard(
+      title: title,
+      subtitle: subtitle,
+      icon: icon,
+      leading: leading,
+      onTap: onTap,
+      badge: StatusBadge(label: badge, color: badgeColor),
+      details: details,
+      actions: actionLabel == null
+          ? null
+          : Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton(
+                onPressed: _saving ? null : action,
+                child: Text(actionLabel),
               ),
-          ],
-        ),
+            ),
+    ),
+  );
+
+  Widget _pager(
+    int page,
+    int last,
+    ValueChanged<int> jump, {
+    bool busy = false,
+  }) => Wrap(
+    alignment: WrapAlignment.end,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    spacing: 8,
+    children: [
+      TextButton(
+        onPressed: !busy && page > 1 ? () => jump(page - 1) : null,
+        child: const Text('Previous'),
       ),
+      Text('$page / $last'),
+      TextButton(
+        onPressed: !busy && page < last ? () => jump(page + 1) : null,
+        child: const Text('Next'),
+      ),
+    ],
+  );
+
+  List<Widget> _perkContent(BuildContext context) {
+    final perks = (_perks['perks'] as List? ?? const []).whereType<Map>();
+    final claims = (_perks['claims'] as List? ?? const []).whereType<Map>();
+    return [
+      _heading(context, 'Gym-funded perks'),
+      if (perks.isEmpty)
+        const EmptyState(
+          title: 'No perks yet',
+          message: 'Add a perk for members to unlock with their gym points.',
+          icon: Icons.card_giftcard_outlined,
+        ),
+      for (final perk in perks)
+        _record(
+          title: perk['title']?.toString() ?? 'Perk',
+          icon: Icons.card_giftcard_outlined,
+          badge: (perk['is_active'] == true || perk['is_active'] == 1)
+              ? 'Active'
+              : 'Inactive',
+          details: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 8,
+            children: [
+              AdminMetricStrip(
+                metrics: [
+                  if (perk['required_points'] case final points?)
+                    (label: 'Points to unlock', value: '$points'),
+                  if (perk['claim_limit'] case final limit?)
+                    (label: 'Claim limit', value: '$limit'),
+                ],
+              ),
+              if (perk['description']?.toString().trim().isNotEmpty ?? false)
+                Text(perk['description'].toString()),
+            ],
+          ),
+          actionLabel: (perk['is_active'] == true || perk['is_active'] == 1)
+              ? 'Disable perk'
+              : null,
+          action: () => _confirmDisablePerk(perk),
+        ),
+      const SizedBox(height: 12),
+      _heading(context, 'Member claims'),
+      if (claims.isEmpty)
+        const EmptyState(
+          title: 'No claims yet',
+          message: 'Perks claimed by members appear here.',
+          icon: Icons.redeem_outlined,
+        ),
+      for (final claim in claims)
+        _record(
+          title: claim['member_name']?.toString() ?? 'Member',
+          icon: Icons.redeem_outlined,
+          badge: _title(claim['status']?.toString() ?? 'Unknown'),
+          details: Text(claim['perk_title']?.toString() ?? 'Gym perk'),
+          actionLabel: claim['status'] == 'pending' ? 'Fulfill claim' : null,
+          action: () => _confirmFulfillClaim(claim),
+        ),
     ];
   }
 
   List<Widget> _closureContent(BuildContext context) => [
-    PremiumCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Weekly closed days',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 8),
-          if (_branches.isEmpty)
-            const Text('Add a branch to manage weekly hours.'),
-          ..._branches.map(
-            (branch) => ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(branch['name']?.toString() ?? 'Branch'),
-              subtitle: Text(
-                (branch['weekly_off'] as List? ?? const []).isEmpty
-                    ? 'No weekly closed days'
-                    : (branch['weekly_off'] as List)
-                          .map((day) => _title(day.toString()))
-                          .join(', '),
-              ),
-              trailing: const Icon(Icons.edit_calendar_rounded),
-              onTap: _saving ? null : () => _editWeeklyOff(branch),
-            ),
-          ),
-        ],
+    _heading(context, 'Weekly closed days'),
+    if (_branches.isEmpty)
+      const EmptyState(
+        title: 'No branches available',
+        message: 'Weekly schedules appear once a gym branch is available.',
+        icon: Icons.storefront_outlined,
       ),
-    ),
+    for (final branch in _branches)
+      _record(
+        title: branch['name']?.toString() ?? 'Branch',
+        icon: Icons.storefront_outlined,
+        badge: 'Weekly',
+        details: Text(
+          (branch['weekly_off'] as List? ?? const []).isEmpty
+              ? 'No weekly closed days'
+              : (branch['weekly_off'] as List)
+                    .map((day) => _title(day.toString()))
+                    .join(', '),
+        ),
+        actionLabel: 'Edit closed days',
+        action: () => _editWeeklyOff(branch),
+        onTap: _saving ? null : () => _editWeeklyOff(branch),
+      ),
     const SizedBox(height: 12),
-    PremiumCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                'Holiday and special closures',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              GradientButton(
-                label: 'Mark a date closed',
-                icon: Icons.add_rounded,
-                onPressed: _saving ? null : _addClosure,
-              ),
-            ],
-          ),
-          if (_closures.isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(top: 12),
-              child: Text('No upcoming closures.'),
-            ),
-          ..._closures.map((closure) {
-            final branch = _branches
+    _heading(context, 'Special closures'),
+    if (_closures.isEmpty)
+      const EmptyState(
+        title: 'No upcoming closures',
+        message: 'Mark a holiday or other closed date when needed.',
+        icon: Icons.event_busy_outlined,
+      ),
+    for (final closure in _closures)
+      _record(
+        title: prettyDate(closure['closed_on']),
+        subtitle:
+            _branches
                 .where((b) => b['id'] == closure['branch_id'])
-                .firstOrNull;
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                '${closure['closed_on']?.toString().split('T').first ?? ''} · ${branch?['name'] ?? 'All branches'}',
-              ),
-              subtitle: Text(closure['reason']?.toString() ?? ''),
-              trailing: IconButton(
-                tooltip: 'Remove closure',
-                onPressed: _saving ? null : () => _removeClosure(closure),
-                icon: const Icon(
-                  Icons.delete_outline_rounded,
-                  color: AppColors.error,
-                ),
-              ),
-            );
-          }),
-        ],
+                .firstOrNull?['name']
+                ?.toString() ??
+            'All branches',
+        icon: Icons.event_busy_outlined,
+        badge: 'Closed',
+        details: Text(closure['reason']?.toString() ?? 'Special closure'),
+        actionLabel: 'Remove closure',
+        action: () => _removeClosure(closure),
       ),
-    ),
-  ];
-
-  List<Widget> _awardContent(BuildContext context) => [
-    PremiumCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Recognize a member',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Choose an active gym member, achievement type, points, and a clear reason. Awards are recorded with your account and can be reversed in Award History.',
-          ),
-          const SizedBox(height: 12),
-          GradientButton(
-            label: 'Award points',
-            icon: Icons.stars_rounded,
-            onPressed:
-                _saving ||
-                    _overview['enabled'] != true ||
-                    _overview['gym_enabled'] != true
-                ? null
-                : _awardMember,
-          ),
-          if (_overview['enabled'] != true || _overview['gym_enabled'] != true)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('Awards become available when rewards are launched.'),
-            ),
-        ],
-      ),
-    ),
   ];
 
   List<Widget> _historyContent(BuildContext context) => [
-    PremiumCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Achievement award history',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 8),
-          if (_awards.isEmpty)
-            const EmptyState(
-              title: 'No achievement awards yet',
-              message:
-                  'Owner-recognized achievements and milestones will appear here.',
-              icon: Icons.history_rounded,
-            )
-          else
-            ..._awards.map(
-              (award) => ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  '${award['member_name'] ?? 'Member'} · ${award['gym_points'] ?? 0} points',
-                ),
-                subtitle: Text(
-                  '${award['description'] ?? ''}\nBy ${award['awarded_by_name'] ?? 'Owner'} · ${award['local_date']?.toString().split('T').first ?? ''}${award['reversed'] == true ? '\n${award['reversal_reason'] ?? 'Reversed'} · ${award['reversed_by_name'] ?? 'Owner'}' : ''}',
-                ),
-                isThreeLine: true,
-                trailing: award['reversed'] == true
-                    ? const StatusBadge(
-                        label: 'Reversed',
-                        color: AppColors.error,
-                      )
-                    : TextButton(
-                        onPressed: _saving ? null : () => _reverseAward(award),
-                        child: const Text('Reverse'),
-                      ),
-              ),
-            ),
-          if (_lastAwardPage > 1)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: _awardPage > 1
-                      ? () {
-                          _awardPage--;
-                          _load();
-                        }
-                      : null,
-                  child: const Text('Previous'),
-                ),
-                Text('$_awardPage / $_lastAwardPage'),
-                TextButton(
-                  onPressed: _awardPage < _lastAwardPage
-                      ? () {
-                          _awardPage++;
-                          _load();
-                        }
-                      : null,
-                  child: const Text('Next'),
-                ),
-              ],
-            ),
-        ],
+    _heading(context, 'Achievement awards'),
+    if (_awards.isEmpty)
+      const EmptyState(
+        title: 'No achievement awards yet',
+        message: 'Member achievements and milestones appear here.',
+        icon: Icons.history_rounded,
       ),
-    ),
+    for (final award in _awards)
+      _record(
+        title: award['member_name']?.toString() ?? 'Member',
+        subtitle: [
+          if (award['awarded_by_name'] case final name?) 'By $name',
+          if (award['local_date'] != null) prettyDate(award['local_date']),
+        ].join(' · '),
+        icon: Icons.stars_outlined,
+        badge: award['reversed'] == true
+            ? 'Reversed'
+            : '${award['gym_points'] ?? '—'} pts',
+        details: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 4,
+          children: [
+            Text(award['description']?.toString() ?? 'Achievement award'),
+            if (award['reversed'] == true)
+              Text(
+                [
+                  award['reversal_reason'] ?? 'Reversed',
+                  if (award['reversed_by_name'] case final name?) 'By $name',
+                ].join(' · '),
+              ),
+          ],
+        ),
+        actionLabel: award['reversed'] == true ? null : 'Reverse award',
+        action: () => _reverseAward(award),
+      ),
+    if (_lastAwardPage > 1)
+      _pager(_awardPage, _lastAwardPage, (page) {
+        setState(() => _awardPage = page);
+        _load();
+      }),
   ];
 
   List<Widget> _leaderboardContent(BuildContext context) {
-    final leaderboard =
-        (_overview['leaderboard'] as List<dynamic>? ?? const [])
-            .whereType<Map>()
-            .map(Map<String, dynamic>.from)
-            .toList();
-
-    if (leaderboard.isEmpty) {
-      return const [
-        EmptyState(
-          title: 'Leaderboard is empty',
-          message:
-              'Rolling 30-day gym point rankings and member visit streaks will show up here.',
-          icon: Icons.leaderboard_rounded,
-        ),
-      ];
-    }
-
+    final ranking = (_overview['leaderboard'] as List? ?? const [])
+        .whereType<Map>()
+        .toList();
     return [
-      PremiumCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Rolling 30-Day Leaderboard',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            ...leaderboard.asMap().entries.map((entry) {
-              final index = entry.key;
-              final item = entry.value;
-              final rank = item['rank'] ?? (index + 1);
-              final name =
-                  item['display_name']?.toString() ??
-                  item['member_name']?.toString() ??
-                  item['name']?.toString() ??
-                  'Member';
-              final points =
-                  item['rolling_30d_points'] ??
-                  item['gym_points_30d'] ??
-                  item['gym_points'] ??
-                  item['points'] ??
-                  0;
-              final visitDays = item['visit_days'];
-
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: CircleAvatar(
-                  backgroundColor: AppColors.primary.withValues(alpha: 0.14),
-                  foregroundColor: AppColors.primaryBright,
-                  child: Text(
-                    '#$rank',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-                title: Text(name),
-                subtitle: visitDays != null
-                    ? Text(
-                        '$visitDays visit day${visitDays == 1 ? '' : 's'} in 30d',
-                      )
-                    : null,
-                trailing: StatusBadge(
-                  label: '$points pts',
-                  color: AppColors.primaryBright,
-                ),
-              );
-            }),
-          ],
+      _heading(context, '30-day leaderboard'),
+      if (ranking.isEmpty)
+        const EmptyState(
+          title: 'Leaderboard is empty',
+          message: 'Member point rankings and visit streaks will appear here.',
+          icon: Icons.leaderboard_outlined,
         ),
-      ),
+      for (final (index, member) in ranking.indexed)
+        _record(
+          title:
+              (member['display_name'] ??
+                      member['member_name'] ??
+                      member['name'] ??
+                      'Member')
+                  .toString(),
+          icon: Icons.leaderboard_outlined,
+          leading: AttendanceMemberAvatar(
+            member: Map<String, dynamic>.from(member),
+            name:
+                (member['display_name'] ??
+                        member['member_name'] ??
+                        member['name'] ??
+                        'Member')
+                    .toString(),
+          ),
+          badge: '#${member['rank'] ?? index + 1}',
+          badgeColor: AppColors.primaryBright,
+          details: AdminMetricStrip(
+            metrics: [
+              (
+                label: '30-day points',
+                value:
+                    '${member['rolling_30d_points'] ?? member['gym_points_30d'] ?? member['gym_points'] ?? member['points'] ?? '—'}',
+              ),
+              if (member['visit_days'] case final days?)
+                (label: 'Visit days', value: '$days'),
+            ],
+          ),
+        ),
     ];
   }
 
   List<Widget> _referralsContent(BuildContext context) {
     final conversions =
-        ((_overview['conversions'] ?? _overview['referrals'])
-                    as List<dynamic>? ??
+        ((_overview['conversions'] ?? _overview['referrals']) as List? ??
                 const [])
-            .whereType<Map>()
-            .map(Map<String, dynamic>.from)
-            .toList();
-
-    if (conversions.isEmpty) {
-      return const [
-        EmptyState(
+            .whereType<Map>();
+    final summary = _overview['summary'] as Map? ?? _overview;
+    final total =
+        summary['referrals'] ??
+        summary['referral_conversions'] ??
+        summary['conversions_count'];
+    return [
+      _heading(
+        context,
+        total == null
+            ? 'Referral conversions'
+            : 'Referral conversions ($total)',
+      ),
+      if (conversions.isEmpty)
+        const EmptyState(
           title: 'No referral conversions yet',
-          message:
-              'Converted member referrals and awarded bonus points will appear here.',
-          icon: Icons.group_add_rounded,
+          message: 'Converted referrals and bonus points appear here.',
+          icon: Icons.group_add_outlined,
         ),
-      ];
-    }
-
-    return conversions.map((item) {
-      final inviterMap = item['inviter'] as Map?;
-      final inviteeMap = item['invitee'] as Map? ?? item['referee'] as Map?;
-      final inviter =
-          item['inviter_name']?.toString() ??
-          inviterMap?['name']?.toString() ??
-          'Inviter';
-      final referee =
-          item['invitee_name']?.toString() ??
-          item['referee_name']?.toString() ??
-          inviteeMap?['name']?.toString() ??
-          'Referee';
-      final status = item['status']?.toString() ?? 'converted';
-      final rawPoints =
-          item['points_awarded'] ?? item['gym_points'] ?? item['points'];
-      final convertedDate = prettyDate(
-        item['awarded_at'] ?? item['converted_at'] ?? item['created_at'],
-      );
-      final subtitle = <String>[
-        if (rawPoints != null) '$rawPoints pts awarded',
-        'Converted $convertedDate',
-      ].join(' · ');
-
-      return Padding(
-        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-        child: PremiumCard(
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '$inviter -> $referee',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              StatusBadge(label: status),
+      for (final item in conversions) ...[
+        _record(
+          title:
+              (item['invitee_name'] ??
+                      item['referee_name'] ??
+                      ((item['invitee'] ?? item['referee']) as Map?)?['name'] ??
+                      'Referred member')
+                  .toString(),
+          subtitle:
+              'Invited by ${item['inviter_name'] ?? (item['inviter'] as Map?)?['name'] ?? 'Unknown'}',
+          icon: Icons.group_add_outlined,
+          badge: _title(item['status']?.toString() ?? 'Converted'),
+          details: AdminMetricStrip(
+            metrics: [
+              if ((item['points_awarded'] ??
+                      item['gym_points'] ??
+                      item['points'])
+                  case final points?)
+                (label: 'Bonus points', value: '$points'),
+              if ((item['awarded_at'] ??
+                      item['converted_at'] ??
+                      item['created_at'])
+                  case final date?)
+                (label: 'Converted', value: prettyDate(date)),
             ],
           ),
         ),
-      );
-    }).toList();
+      ],
+    ];
   }
 
-  List<Widget> _ledgerContent(BuildContext context) {
-    return [
-      PremiumCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Gym Points Ledger',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _ledgerSearchController,
-                    decoration: InputDecoration(
-                      labelText: 'Search member, source, or reason',
-                      isDense: true,
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: _ledgerSearch.isNotEmpty
-                          ? IconButton(
-                              tooltip: 'Clear search',
-                              onPressed: () {
-                                _ledgerSearchController.clear();
-                                setState(() {
-                                  _ledgerSearch = '';
-                                  _ledgerPage = 1;
-                                });
-                                _loadLedger();
-                              },
-                              icon: const Icon(Icons.clear_rounded),
-                            )
-                          : null,
-                    ),
-                    onSubmitted: (value) {
-                      setState(() {
-                        _ledgerSearch = value.trim();
-                        _ledgerPage = 1;
-                      });
-                      _loadLedger();
-                    },
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.xs),
-                OutlinedButton(
-                  onPressed: _ledgerLoading
-                      ? null
-                      : () {
-                          setState(() {
-                            _ledgerSearch = _ledgerSearchController.text.trim();
-                            _ledgerPage = 1;
-                          });
-                          _loadLedger();
-                        },
-                  child: const Text('Search'),
-                ),
-              ],
-            ),
-            if (_ledgerLoading) ...[
-              const SizedBox(height: AppSpacing.xs),
-              const LinearProgressIndicator(minHeight: 2),
-            ],
-          ],
-        ),
-      ),
-      const SizedBox(height: AppSpacing.sm),
-      if (_ledger.isEmpty)
-        const EmptyState(
-          title: 'No ledger events found',
-          message: 'All gym point credits and reversals are logged here.',
-          icon: Icons.receipt_long_rounded,
-        )
-      else
-        ..._ledger.map((entry) {
-          final rawPts = entry['gym_points'] ?? entry['points'] ?? 0;
-          final pts = rawPts is num
-              ? rawPts.toInt()
-              : int.tryParse(rawPts.toString()) ?? 0;
-          final sign = pts >= 0 ? '+' : '';
-          final sourceType = (entry['type'] ??
-                  entry['source_type'] ??
-                  entry['event_type'] ??
-                  'reward')
-              .toString()
-              .replaceAll('_', ' ');
-          final memberMap = entry['member'] as Map?;
-          final actorMap = entry['actor'] as Map?;
-          final memberName =
-              entry['member_name']?.toString() ??
-              memberMap?['name']?.toString() ??
-              'Member';
-          final actorName =
-              entry['actor_name']?.toString() ??
-              entry['awarded_by_name']?.toString() ??
-              actorMap?['name']?.toString();
-          final isReversed =
-              entry['reversed'] == true ||
-              entry['is_reversed'] == true ||
-              entry['reversed_at'] != null;
-          final timestamp = prettyDateTime(
-            entry['earned_at'] ??
-                entry['created_at'] ??
-                entry['occurred_at'] ??
-                entry['local_date'],
-          );
+  void _searchLedger([String? value]) {
+    setState(() {
+      _ledgerSearch = (value ?? _ledgerSearchController.text).trim();
+      _ledgerPage = 1;
+    });
+    _loadLedger();
+  }
 
-          return Padding(
-            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-            child: PremiumCard(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          memberName,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          [
-                            _title(sourceType),
-                            if (actorName != null && actorName.isNotEmpty)
-                              'By $actorName',
-                            timestamp,
-                          ].join(' · '),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        if ((entry['description']?.toString() ?? '')
-                            .trim()
-                            .isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            entry['description'].toString(),
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ],
+  List<Widget> _ledgerContent(BuildContext context) => [
+    _heading(context, 'Gym points ledger'),
+    Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: _ledgerSearchController,
+            textInputAction: TextInputAction.search,
+            onChanged: (_) => setState(() {}),
+            onSubmitted: _searchLedger,
+            decoration: InputDecoration(
+              labelText: 'Search ledger',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: _ledgerSearchController.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear ledger search',
+                      onPressed: () {
+                        _ledgerSearchController.clear();
+                        _searchLedger('');
+                      },
+                      icon: const Icon(Icons.close_rounded),
                     ),
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        '$sign$pts pts',
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              color: pts >= 0
-                                  ? AppColors.success
-                                  : AppColors.error,
-                            ),
-                      ),
-                      if (isReversed) ...[
-                        const SizedBox(height: 4),
-                        const StatusBadge(
-                          label: 'Reversed',
-                          color: AppColors.error,
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
             ),
-          );
-        }),
-      if (_lastLedgerPage > 1)
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            OutlinedButton(
-              onPressed: _ledgerPage > 1 && !_ledgerLoading
-                  ? () {
-                      setState(() => _ledgerPage--);
-                      _loadLedger();
-                    }
-                  : null,
-              child: const Text('Previous'),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-              child: Text('$_ledgerPage / $_lastLedgerPage'),
-            ),
-            OutlinedButton(
-              onPressed: _ledgerPage < _lastLedgerPage && !_ledgerLoading
-                  ? () {
-                      setState(() => _ledgerPage++);
-                      _loadLedger();
-                    }
-                  : null,
-              child: const Text('Next'),
-            ),
-          ],
+          ),
         ),
-    ];
+        const SizedBox(width: 8),
+        AdminHeaderActionButton(
+          tooltip: 'Apply ledger search',
+          icon: Icons.arrow_forward_rounded,
+          onTap: _searchLedger,
+        ),
+      ],
+    ),
+    const SizedBox(height: 12),
+    if (_ledgerLoading) const LinearProgressIndicator(minHeight: 2),
+    if (_ledger.isEmpty && !_ledgerLoading)
+      const EmptyState(
+        title: 'No ledger events found',
+        message: 'Point credits and reversals appear here.',
+        icon: Icons.receipt_long_outlined,
+      ),
+    for (final entry in _ledger) _ledgerRecord(entry),
+    if (_lastLedgerPage > 1)
+      _pager(_ledgerPage, _lastLedgerPage, (page) {
+        setState(() => _ledgerPage = page);
+        _loadLedger();
+      }, busy: _ledgerLoading),
+  ];
+
+  Widget _ledgerRecord(Map<String, dynamic> entry) {
+    final raw = entry['gym_points'] ?? entry['points'];
+    final points = raw is num ? raw.toInt() : int.tryParse('$raw');
+    final reversed =
+        entry['reversed'] == true ||
+        entry['is_reversed'] == true ||
+        entry['reversed_at'] != null;
+    final actor =
+        entry['actor_name'] ??
+        entry['awarded_by_name'] ??
+        (entry['actor'] as Map?)?['name'];
+    final name =
+        (entry['member_name'] ?? (entry['member'] as Map?)?['name'] ?? 'Member')
+            .toString();
+    final kind =
+        (entry['type'] ??
+                entry['source_type'] ??
+                entry['event_type'] ??
+                'Reward')
+            .toString();
+    final date =
+        entry['earned_at'] ??
+        entry['created_at'] ??
+        entry['occurred_at'] ??
+        entry['local_date'];
+    return _record(
+      title: name,
+      subtitle: _title(kind.replaceAll('_', ' ')),
+      icon: Icons.receipt_long_outlined,
+      badge: reversed
+          ? 'Reversed'
+          : points == null
+          ? 'Unknown'
+          : '${points > 0 ? '+' : ''}$points pts',
+      details: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
+        children: [
+          AdminMetricStrip(
+            metrics: [
+              if (points != null) (label: 'Points', value: '$points'),
+              if (actor != null) (label: 'Recorded by', value: '$actor'),
+              if (date != null)
+                (label: 'Recorded on', value: prettyDateTime(date)),
+            ],
+          ),
+          if (entry['description']?.toString().trim().isNotEmpty ?? false)
+            Text(entry['description'].toString()),
+        ],
+      ),
+    );
   }
 
   String _title(String value) =>

@@ -57,7 +57,7 @@ class MemberMembershipController extends Controller
         $branchId = $this->resolvedBranchId($request);
 
         $query = MemberMembership::query()
-            ->with(['member', 'membershipPlan'])
+            ->with(['member.memberProfile.branch', 'membershipPlan', 'branch'])
             ->when($gymId, fn ($builder) => $builder->where('gym_id', $gymId))
             ->when($branchId, fn ($builder) => $builder->where('branch_id', $branchId))
             ->when($request->filled('member_id'), fn ($builder) => $builder->where('member_id', $request->integer('member_id')))
@@ -254,7 +254,7 @@ class MemberMembershipController extends Controller
             ->take(12)
             ->get();
         $membership = $memberMembership->load([
-            'member',
+            'member.memberProfile.branch',
             'membershipPlan',
             'branch',
             'approver',
@@ -496,6 +496,41 @@ class MemberMembershipController extends Controller
         }
 
         $membership = DB::transaction(function () use ($request, $validated, $plan, $gym, $branch): MemberMembership {
+            if (! empty($validated['replace_existing'])) {
+                $startDate = \Carbon\Carbon::parse((string) $validated['start_date'])->toDateString();
+                $expiryDate = ! empty($validated['expiry_date'])
+                    ? \Carbon\Carbon::parse((string) $validated['expiry_date'])->toDateString()
+                    : \Carbon\Carbon::parse($startDate)->addDays((int) $plan->duration_days)->toDateString();
+
+                $overlapping = MemberMembership::query()
+                    ->where('gym_id', $validated['gym_id'])
+                    ->where('member_id', $validated['member_id'])
+                    ->operational()
+                    ->overlappingCycle($startDate, $expiryDate)
+                    ->lockForUpdate()
+                    ->get();
+
+                foreach ($overlapping as $existing) {
+                    $oldValues = $existing->toArray();
+                    $existing->status = MembershipStatus::Cancelled->value;
+                    $existing->save();
+                    $existing->scheduledReminders()
+                        ->where('status', 'pending')
+                        ->update(['status' => 'cancelled']);
+                    $this->auditLogService->log(
+                        event: 'membership.replaced',
+                        action: 'update',
+                        request: $request,
+                        subject: $existing,
+                        gym: $gym,
+                        branch: $branch,
+                        oldValues: $oldValues,
+                        newValues: $existing->fresh()->toArray(),
+                        context: ['reason' => 'Replaced by new membership assignment.'],
+                    );
+                }
+            }
+
             ['membership' => $membership, 'initial_payment' => $initialPayment] = $this->membershipEnrollmentService->enroll(
                 $plan,
                 $request->user(),

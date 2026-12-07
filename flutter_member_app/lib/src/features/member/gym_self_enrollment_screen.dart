@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:gym_flutter_core/gym_flutter_core.dart' show AtlasBrandMark;
@@ -477,9 +478,10 @@ class _GymSelfEnrollmentScreenState extends State<GymSelfEnrollmentScreen> {
   }
 
   Future<void> _pickDateOfBirth() async {
-    final now = DateTime.now();
-    final current = DateTime.tryParse(_dateOfBirthController.text);
+    final now = indiaNow();
+    final current = tryParseIndiaDate(_dateOfBirthController.text);
     final selected = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: current ?? DateTime(now.year - 18, now.month, now.day),
       firstDate: DateTime(1900),

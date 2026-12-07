@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:intl/intl.dart';
@@ -707,7 +708,7 @@ String _preferredSlot(Map<String, dynamic> lead) {
   final rawDate = lead['preferred_date']?.toString();
   final rawTime = lead['preferred_time']?.toString().trim();
   String date = 'Flexible date';
-  final parsed = rawDate == null ? null : DateTime.tryParse(rawDate);
-  if (parsed != null) date = DateFormat('d MMM yyyy').format(parsed.toLocal());
+  final parsed = rawDate == null ? null : tryParseIndiaDate(rawDate);
+  if (parsed != null) date = DateFormat('d MMM yyyy').format(inIndia(parsed));
   return rawTime == null || rawTime.isEmpty ? date : '$date · $rawTime';
 }

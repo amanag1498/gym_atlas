@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -63,13 +64,13 @@ class SmartAttendanceSession {
       memberId: (json['member_id'] as num).toInt(),
       gymId: (json['gym_id'] as num).toInt(),
       hubPublicId: json['hub_public_id'].toString(),
-      checkedInAt: DateTime.parse(json['checked_in_at'].toString()),
-      lastPresenceAt: DateTime.parse(json['last_presence_at'].toString()),
-      windowEndsAt: DateTime.parse(json['window_ends_at'].toString()),
+      checkedInAt: parseIndiaDate(json['checked_in_at'].toString()),
+      lastPresenceAt: parseIndiaDate(json['last_presence_at'].toString()),
+      windowEndsAt: parseIndiaDate(json['window_ends_at'].toString()),
       usesExitEvents: json['uses_exit_events'] == true,
       checkedOutAt: json['checked_out_at'] == null
           ? null
-          : DateTime.parse(json['checked_out_at'].toString()),
+          : parseIndiaDate(json['checked_out_at'].toString()),
     );
   }
 }

@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -40,7 +41,7 @@ Map<String, dynamic> _normalizeMemberChatMessage(dynamic value) {
     'created_at':
         map['created_at']?.toString() ??
         map['createdAt']?.toString() ??
-        DateTime.now().toIso8601String(),
+        indiaNow().toIso8601String(),
     'read_at': map['read_at']?.toString() ?? map['readAt']?.toString(),
     'pending': map['pending'] == true,
     'failed': map['failed'] == true,
@@ -67,33 +68,33 @@ String _memberChatKey(Map<String, dynamic> message) {
 }
 
 int _compareMemberChatMessages(Map<String, dynamic> a, Map<String, dynamic> b) {
-  final aTime = DateTime.tryParse(a['created_at']?.toString() ?? '');
-  final bTime = DateTime.tryParse(b['created_at']?.toString() ?? '');
+  final aTime = tryParseIndiaDate(a['created_at']?.toString() ?? '');
+  final bTime = tryParseIndiaDate(b['created_at']?.toString() ?? '');
   return (aTime ?? DateTime.fromMillisecondsSinceEpoch(0)).compareTo(
     bTime ?? DateTime.fromMillisecondsSinceEpoch(0),
   );
 }
 
 String _memberChatTime(dynamic value) {
-  final parsed = DateTime.tryParse(value?.toString() ?? '');
+  final parsed = tryParseIndiaDate(value?.toString() ?? '');
   if (parsed == null) {
     return 'Just now';
   }
-  final local = parsed.toLocal();
+  final local = inIndia(parsed);
   final hour = local.hour.toString().padLeft(2, '0');
   final minute = local.minute.toString().padLeft(2, '0');
   return '$hour:$minute';
 }
 
 String _memberChatDayLabel(dynamic value) {
-  final parsed = DateTime.tryParse(value?.toString() ?? '');
+  final parsed = tryParseIndiaDate(value?.toString() ?? '');
   if (parsed == null) {
     return 'Today';
   }
-  final local = parsed.toLocal();
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final messageDay = DateTime(local.year, local.month, local.day);
+  final local = inIndia(parsed);
+  final now = indiaNow();
+  final today = indiaDateTime(now.year, now.month, now.day);
+  final messageDay = indiaDateTime(local.year, local.month, local.day);
   final difference = today.difference(messageDay).inDays;
   if (difference == 0) {
     return 'Today';
@@ -971,7 +972,7 @@ Map<String, dynamic> _trainerFromRelationship(Map<String, dynamic> record) {
 }
 
 bool _independentInvitationExpired(Map<String, dynamic> invitation) {
-  final expiresAt = DateTime.tryParse(
+  final expiresAt = tryParseIndiaDate(
     invitation['expires_at']?.toString() ?? '',
   );
   return expiresAt != null &&
@@ -1482,7 +1483,7 @@ class _MemberTrainerChatThreadScreenState
     final readAt =
         receipt['readAt']?.toString() ??
         receipt['read_at']?.toString() ??
-        DateTime.now().toIso8601String();
+        indiaNow().toIso8601String();
     setState(() {
       for (var index = 0; index < _messages.length; index++) {
         if (ids.contains(_messages[index]['id']?.toString())) {
@@ -1596,7 +1597,7 @@ class _MemberTrainerChatThreadScreenState
       'recipient_id': widget.trainerId,
       'body': body,
       'client_message_id': clientMessageId,
-      'created_at': DateTime.now().toIso8601String(),
+      'created_at': indiaNow().toIso8601String(),
       'pending': true,
     };
 

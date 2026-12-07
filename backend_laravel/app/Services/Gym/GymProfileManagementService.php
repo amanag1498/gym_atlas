@@ -188,7 +188,7 @@ class GymProfileManagementService
             'pincode' => Arr::get($data, 'pincode', $gym->pincode),
             'latitude' => Arr::get($data, 'latitude', $gym->latitude),
             'longitude' => Arr::get($data, 'longitude', $gym->longitude),
-            'timezone' => Arr::get($data, 'timezone', $gym->timezone ?: config('app.timezone')),
+            'timezone' => config('app.timezone'),
             ...$hoursPayload,
             'show_pricing' => $showPricing,
             'pricing_visible' => $showPricing,

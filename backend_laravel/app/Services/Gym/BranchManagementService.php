@@ -143,7 +143,7 @@ class BranchManagementService
             'city_id' => Arr::get($data, 'city_id', $branch?->city_id),
             'name' => $name,
             'slug' => filled($slug) ? (string) $slug : $this->resolveSlug($name, $branch?->id),
-            'timezone' => Arr::get($data, 'timezone', $branch?->timezone ?: $gym->timezone ?: config('app.timezone')),
+            'timezone' => config('app.timezone'),
             'address' => Arr::get($data, 'address', Arr::get($data, 'address_line', $branch?->address)),
             'address_line' => Arr::get($data, 'address', Arr::get($data, 'address_line', $branch?->address_line)),
             'city' => Arr::get($data, 'city', $branch?->city),

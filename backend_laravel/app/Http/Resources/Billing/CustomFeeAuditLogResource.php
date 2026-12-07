@@ -14,6 +14,17 @@ class CustomFeeAuditLogResource extends JsonResource
             'id' => $this->id,
             'member_id' => $this->member_id,
             'member_membership_id' => $this->member_membership_id,
+            'member' => $this->whenLoaded('member', fn () => $this->member ? [
+                'id' => $this->member->id,
+                'name' => $this->member->name,
+                'email' => $this->member->email,
+                'phone' => $this->member->phone,
+                'avatar' => $this->member->avatar,
+            ] : null),
+            'membership_plan_name' => $this->whenLoaded(
+                'membership',
+                fn () => $this->membership?->membershipPlan?->name,
+            ),
             'old_values' => $this->old_values,
             'new_values' => $this->new_values,
             'changed_by' => $this->changed_by,

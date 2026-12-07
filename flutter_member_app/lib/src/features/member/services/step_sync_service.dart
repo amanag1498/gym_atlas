@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../../core/user_facing_error.dart';
@@ -31,11 +32,11 @@ class StepSyncService {
               source: 'health_connect',
               permissionStatus: StepPermissionStatus.unknown,
             ),
-        readAt: DateTime.now(),
+        readAt: indiaNow(),
       );
     }
 
-    final readAt = DateTime.now();
+    final readAt = indiaNow();
     final snapshot = await _healthService.readTodaySummary(readAt);
     _lastSnapshot = snapshot;
     if (!snapshot.canSync) {
@@ -43,13 +44,13 @@ class StepSyncService {
         synced: false,
         throttled: false,
         snapshot: snapshot,
-        readAt: DateTime.now(),
+        readAt: indiaNow(),
       );
     }
 
     try {
       await _repository.syncDailySteps(snapshot.toApiPayload(readAt));
-      _lastSyncedAt = DateTime.now();
+      _lastSyncedAt = indiaNow();
       return StepSyncResult(
         synced: true,
         throttled: false,
@@ -63,7 +64,7 @@ class StepSyncService {
         synced: false,
         throttled: false,
         snapshot: snapshot,
-        readAt: DateTime.now(),
+        readAt: indiaNow(),
         errorMessage: _resolveErrorMessage(exception),
       );
     }
@@ -83,7 +84,7 @@ class StepSyncService {
       return false;
     }
 
-    final now = DateTime.now();
+    final now = indiaNow();
     return now.year == lastSyncedAt.year &&
         now.month == lastSyncedAt.month &&
         now.day == lastSyncedAt.day &&

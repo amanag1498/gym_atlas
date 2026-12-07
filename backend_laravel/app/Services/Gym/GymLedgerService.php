@@ -8,6 +8,7 @@ use App\Models\GymLedgerEntry;
 use App\Models\Payment;
 use App\Models\PayrollPayment;
 use App\Models\User;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 
 class GymLedgerService
@@ -94,7 +95,7 @@ class GymLedgerService
             'payment_mode' => $data['payment_mode'] ?? null,
             'amount' => round((float) $data['amount'], 2),
             'status' => 'posted',
-            'occurred_at' => $data['occurred_at'],
+            'occurred_at' => Carbon::parse($data['occurred_at'])->setTimezone(config('app.timezone')),
             'metadata' => [
                 'entry_origin' => 'manual',
                 'category_label' => Str::of((string) $data['category'])->replace('_', ' ')->title()->value(),

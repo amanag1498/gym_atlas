@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:math';
 
 typedef JsonMap = Map<String, dynamic>;
@@ -198,7 +199,7 @@ class NotificationItem {
       title: (json['title'] ?? '') as String,
       body: (json['body'] ?? '') as String,
       isRead: json['read_at'] != null,
-      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? ''),
+      createdAt: tryParseIndiaDate(json['created_at']?.toString() ?? ''),
       data: (json['data'] is JsonMap) ? json['data'] as JsonMap : <String, dynamic>{},
     );
   }
@@ -232,7 +233,7 @@ class ChatMessage {
       senderId: _asInt(json['senderId'] ?? json['sender_id']),
       recipientId: _asInt(json['recipientId'] ?? json['recipient_id']),
       body: (json['body'] ?? json['message'] ?? '') as String,
-      createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? '') ?? DateTime.now(),
+      createdAt: tryParseIndiaDate(json['createdAt']?.toString() ?? '') ?? indiaNow(),
       isMine: _asInt(json['senderId'] ?? json['sender_id']) == currentUserId,
       persisted: json['persisted'] == true,
     );

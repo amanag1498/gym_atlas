@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:intl/intl.dart';
@@ -1225,7 +1226,7 @@ int _lastPage(Map<String, dynamic> response, int fallback) {
 }
 
 DateTime? _dt(dynamic value) =>
-    DateTime.tryParse(value?.toString() ?? '')?.toLocal();
+    tryParseIndiaDate(value?.toString() ?? '');
 String _date(dynamic value) => _dt(value) == null
     ? 'Schedule TBA'
     : DateFormat('EEE, d MMM · h:mm a').format(_dt(value)!);

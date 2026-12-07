@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:intl/intl.dart';
@@ -495,7 +496,7 @@ class _MemberAssignedWorkoutScreenState
       return const {};
     }
 
-    final weekday = DateTime.now().weekday;
+    final weekday = indiaNow().weekday;
     for (final day in days) {
       if (((day['day_number'] as num?)?.toInt() ?? 0) == weekday) {
         return day;

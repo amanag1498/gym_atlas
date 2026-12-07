@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -519,9 +520,10 @@ class _TrainerOnboardingFlowState extends State<TrainerOnboardingFlow> {
   }
 
   Future<void> _pickDateOfBirth() async {
-    final now = DateTime.now();
-    final current = DateTime.tryParse(_dateOfBirthController.text);
+    final now = indiaNow();
+    final current = tryParseIndiaDate(_dateOfBirthController.text);
     final selected = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: current ?? DateTime(now.year - 18, now.month, now.day),
       firstDate: DateTime(1900),

@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:gym_flutter_core/metric_trend_chart.dart';
@@ -489,7 +490,7 @@ class _TrainerMemberDetailScreenState extends State<TrainerMemberDetailScreen> {
   }
 
   Future<void> _overrideScheduledWorkout(Map<String, dynamic> item) async {
-    final original = DateTime.tryParse(item['original_date']?.toString() ?? '');
+    final original = tryParseIndiaDate(item['original_date']?.toString() ?? '');
     final memberId = _intValue(widget.assignment['member_id']);
     if (original == null || memberId == null) return;
     final action = await showModalBottomSheet<String>(
@@ -515,6 +516,7 @@ class _TrainerMemberDetailScreenState extends State<TrainerMemberDetailScreen> {
     DateTime? replacement;
     if (action == 'reschedule') {
       replacement = await showDatePicker(
+        currentDate: indiaToday(),
         context: context,
         initialDate: original.add(const Duration(days: 1)),
         firstDate: original.subtract(const Duration(days: 30)),
@@ -1720,7 +1722,7 @@ List<MetricChartPoint> _trainerMetricPoints(
       rows
           .where((row) => row[valueKey] != null)
           .map((row) {
-            final date = DateTime.tryParse(row[dateKey]?.toString() ?? '');
+            final date = tryParseIndiaDate(row[dateKey]?.toString() ?? '');
             final value = double.tryParse(row[valueKey].toString());
             if (date == null || value == null) return null;
             return (date: date, value: value);
@@ -1732,7 +1734,7 @@ List<MetricChartPoint> _trainerMetricPoints(
   return points
       .map(
         (point) => MetricChartPoint(
-          label: DateFormat('d MMM').format(point.date.toLocal()),
+          label: DateFormat('d MMM').format(inIndia(point.date)),
           value: point.value,
           timestamp: point.date,
         ),
@@ -2463,11 +2465,11 @@ String _prettyDate(dynamic value) {
   if (raw == null || raw.isEmpty) {
     return '--';
   }
-  final parsed = DateTime.tryParse(raw);
+  final parsed = tryParseIndiaDate(raw);
   if (parsed == null) {
     return raw;
   }
-  return DateFormat('dd MMM yyyy').format(parsed.toLocal());
+  return DateFormat('dd MMM yyyy').format(inIndia(parsed));
 }
 
 String _prettyDateTime(dynamic value) {
@@ -2475,11 +2477,11 @@ String _prettyDateTime(dynamic value) {
   if (raw == null || raw.isEmpty) {
     return '--';
   }
-  final parsed = DateTime.tryParse(raw);
+  final parsed = tryParseIndiaDate(raw);
   if (parsed == null) {
     return raw;
   }
-  return DateFormat('dd MMM yyyy, hh:mm a').format(parsed.toLocal());
+  return DateFormat('dd MMM yyyy, hh:mm a').format(inIndia(parsed));
 }
 
 String _numberLabel(dynamic value) {
@@ -2513,12 +2515,12 @@ String _attendanceLabel(Map<String, dynamic> attendanceSummary) {
     return 'No recent check-in';
   }
 
-  final parsed = DateTime.tryParse(lastCheckIn)?.toLocal();
+  final parsed = tryParseIndiaDate(lastCheckIn);
   if (parsed == null) {
     return 'Attendance recorded';
   }
 
-  final now = DateTime.now();
+  final now = indiaNow();
   final difference = now.difference(parsed).inDays;
   if (difference <= 0) {
     return 'Checked in today';

@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/atlas_pill_tabs.dart';
 import 'package:intl/intl.dart';
@@ -13,7 +14,7 @@ import 'member_task_sheet.dart';
 import 'team_roster_summary.dart';
 
 Map<String, dynamic> _feeMap(Object? value) =>
-    Map<String, dynamic>.from(value as Map? ?? const {});
+    value is Map ? Map<String, dynamic>.from(value) : const {};
 
 int? _feeInt(Object? value) {
   if (value is num) return value.toInt();
@@ -56,12 +57,12 @@ String _formatFeeCurrency(Object? raw) {
 String _formatFeeTimestamp(Object? raw) {
   final text = _feeText(raw);
   if (text == null) return '--';
-  final parsed = DateTime.tryParse(text);
+  final parsed = tryParseIndiaDate(text);
   if (parsed == null) return text;
-  return DateFormat('dd MMM, hh:mm a').format(parsed.toLocal());
+  return DateFormat('dd MMM, hh:mm a').format(inIndia(parsed));
 }
 
-enum _CustomFeeTab { overrides, withDues, auditLog }
+enum _CustomFeeTab { overrides, withDues }
 
 enum _CustomFeeCardAction { adjust, details, member }
 
@@ -85,11 +86,9 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
   final TextEditingController _searchController = TextEditingController();
 
   List<Map<String, dynamic>> _items = const [];
-  List<Map<String, dynamic>> _auditLogs = const [];
   List<Map<String, dynamic>> _branches = const [];
 
   bool _loading = true;
-  bool _loadingAudits = false;
   String? _error;
   bool _permissionDenied = false;
 
@@ -147,9 +146,6 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
                 total: 0,
               ),
             ),
-        widget.repository
-            .fetchCustomFeeAuditLogs(branchId: _branchFilter)
-            .catchError((_) => const <Map<String, dynamic>>[]),
       ]);
 
       if (!mounted) return;
@@ -157,12 +153,10 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
           results[0] as PaginatedResponse<Map<String, dynamic>>;
       final branchesResponse =
           results[1] as PaginatedResponse<Map<String, dynamic>>;
-      final audits = results[2] as List<Map<String, dynamic>>;
 
       setState(() {
         _items = feesResponse.items;
         _branches = branchesResponse.items;
-        _auditLogs = audits;
         _loading = false;
       });
     } catch (error) {
@@ -172,22 +166,6 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
         _permissionDenied = _isFeePermissionDenied(error);
         _error = userFacingError(error);
       });
-    }
-  }
-
-  Future<void> _reloadAuditsOnly() async {
-    setState(() => _loadingAudits = true);
-    try {
-      final audits = await widget.repository.fetchCustomFeeAuditLogs(
-        branchId: _branchFilter,
-      );
-      if (!mounted) return;
-      setState(() {
-        _auditLogs = audits;
-        _loadingAudits = false;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _loadingAudits = false);
     }
   }
 
@@ -232,24 +210,6 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
       }
 
       return true;
-    }).toList();
-  }
-
-  List<Map<String, dynamic>> _filteredAudits() {
-    final query = _searchController.text.trim().toLowerCase();
-    if (query.isEmpty) return _auditLogs;
-    return _auditLogs.where((log) {
-      final changer = _feeMap(log['changer']);
-      final newVals = _feeMap(log['new_values']);
-      final haystack = [
-        _feeText(log['reason']),
-        _feeText(log['changed_by_name']),
-        _feeText(changer['name']),
-        _feeText(newVals['custom_fee_reason']),
-        _feeInt(log['member_id'])?.toString(),
-        _feeInt(log['member_membership_id'])?.toString(),
-      ].whereType<String>().join(' ').toLowerCase();
-      return haystack.contains(query);
     }).toList();
   }
 
@@ -410,6 +370,7 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
         : <String, dynamic>{
             'member_id': _feeInt(item['member_id']) ?? _feeInt(member['id']),
             'member_membership_id': _feeInt(item['id']),
+            if (member.isNotEmpty) 'roster_member': member,
           };
     final saved = await showCustomFeeFormSheet(
       context,
@@ -460,7 +421,7 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
     });
   }
 
-  Widget _buildOverview(BuildContext context, int visibleCount) {
+  Widget _buildOverview(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     final waiting = _loading && _items.isEmpty;
     final overridesCount = waiting ? null : _items.length;
@@ -474,17 +435,9 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
     final sectionTitle = switch (_selectedTab) {
       _CustomFeeTab.overrides => 'Custom fee overrides',
       _CustomFeeTab.withDues => 'Pending custom dues',
-      _CustomFeeTab.auditLog => 'Fee override audit log',
     };
     final hasQueryOrFilter =
         _searchController.text.trim().isNotEmpty || _activeFilterCount > 0;
-    final subtitle = waiting
-        ? 'Syncing fee rules…'
-        : _selectedTab == _CustomFeeTab.auditLog
-        ? '$visibleCount audit entries'
-        : hasQueryOrFilter
-        ? '$visibleCount matching of ${_items.length}'
-        : '${_items.length} overridden memberships';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -534,36 +487,12 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
               onTap: () =>
                   setState(() => _selectedTab = _CustomFeeTab.withDues),
             ),
-            AtlasPillTab(
-              label: 'Audit log',
-              icon: Icons.history_rounded,
-              active: _selectedTab == _CustomFeeTab.auditLog,
-              activeColor: AppColors.primary,
-              activeBorderColor: AppColors.primaryBright,
-              inactiveColor: AppColors.textSecondary,
-              compact: true,
-              onTap: () {
-                setState(() => _selectedTab = _CustomFeeTab.auditLog);
-                if (_auditLogs.isEmpty && !_loadingAudits) {
-                  _reloadAuditsOnly();
-                }
-              },
-            ),
           ],
         ),
         const SizedBox(height: 14),
         Row(
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(sectionTitle, style: theme.titleLarge),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: theme.bodySmall),
-                ],
-              ),
-            ),
+            Expanded(child: Text(sectionTitle, style: theme.titleLarge)),
             if (hasQueryOrFilter)
               TextButton(
                 onPressed: _clearSearchAndFilters,
@@ -580,9 +509,7 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
                 onChanged: (_) => setState(() {}),
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
-                  hintText: _selectedTab == _CustomFeeTab.auditLog
-                      ? 'Search reason or changed by…'
-                      : 'Search member, plan, reason…',
+                  hintText: 'Search member, plan, reason…',
                   prefixIcon: const Icon(Icons.search_rounded),
                   suffixIcon: _searchController.text.isEmpty
                       ? null
@@ -635,6 +562,7 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
 
     return AttendanceEntryCard(
       icon: Icons.tune_rounded,
+      leading: AttendanceMemberAvatar(member: member, name: memberName),
       title: memberName,
       subtitle: '$planName · $branchName',
       badge: StatusBadge(label: due > 0 ? 'Due' : 'Settled'),
@@ -792,75 +720,9 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
     );
   }
 
-  Widget _buildAuditCard(BuildContext context, Map<String, dynamic> log) {
-    final theme = Theme.of(context).textTheme;
-    final changer = _feeMap(log['changer']);
-    final oldVals = _feeMap(log['old_values']);
-    final newVals = _feeMap(log['new_values']);
-    final changerName =
-        _feeText(log['changed_by_name']) ??
-        _feeText(changer['name']) ??
-        'Staff';
-    final reason =
-        _feeText(log['reason']) ?? _feeText(newVals['custom_fee_reason']);
-    final memberId = _feeInt(log['member_id']);
-    final membershipId = _feeInt(log['member_membership_id']);
-
-    final oldPayable = oldVals['final_payable_amount'];
-    final newPayable = newVals['final_payable_amount'];
-    final newPt = _feeDouble(newVals['pt_custom_fee']);
-
-    return AttendanceEntryCard(
-      icon: Icons.history_rounded,
-      title: 'Updated by $changerName',
-      subtitle: [
-        if (memberId != null) 'Member #$memberId',
-        if (membershipId != null) 'Membership #$membershipId',
-        _formatFeeTimestamp(log['changed_at']),
-      ].join(' · '),
-      badge: const StatusBadge(label: 'Audit'),
-      details: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              if (oldPayable != null || newPayable != null)
-                _FeeTagPill(
-                  icon: Icons.swap_horiz_rounded,
-                  label:
-                      '${_formatFeeCurrency(oldPayable)} -> ${_formatFeeCurrency(newPayable)}',
-                  highlighted: true,
-                ),
-              if (newPt > 0)
-                _FeeTagPill(
-                  icon: Icons.fitness_center_rounded,
-                  label: 'PT ${_formatFeeCurrency(newPt)}',
-                  highlighted: false,
-                ),
-            ],
-          ),
-          if (reason != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              reason,
-              style: theme.bodySmall?.copyWith(color: AppColors.textSecondary),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final visibleItems = _filteredItems();
-    final visibleAudits = _filteredAudits();
-    final showingAudit = _selectedTab == _CustomFeeTab.auditLog;
-    final visibleCount = showingAudit
-        ? visibleAudits.length
-        : visibleItems.length;
     final hasActiveFilters =
         _searchController.text.trim().isNotEmpty || _activeFilterCount > 0;
 
@@ -869,7 +731,7 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          SliverToBoxAdapter(child: _buildOverview(context, visibleCount)),
+          SliverToBoxAdapter(child: _buildOverview(context)),
           const SliverToBoxAdapter(child: SizedBox(height: 14)),
           if (_loading && _items.isEmpty)
             const SliverToBoxAdapter(
@@ -888,30 +750,6 @@ class _GymCustomFeesWorkspaceState extends State<GymCustomFeesWorkspace> {
             SliverToBoxAdapter(
               child: ErrorState(message: _error!, onRetry: _loadWorkspace),
             )
-          else if (showingAudit)
-            if (_loadingAudits)
-              const SliverToBoxAdapter(
-                child: LoadingState(label: 'Loading fee audit log…'),
-              )
-            else if (visibleAudits.isEmpty)
-              const SliverToBoxAdapter(
-                child: EmptyState(
-                  title: 'No audit logs found',
-                  message:
-                      'Changes to custom fees, waivers, or PT overrides will appear here.',
-                  icon: Icons.history_rounded,
-                ),
-              )
-            else
-              SliverList.builder(
-                itemCount: visibleAudits.length,
-                itemBuilder: (context, index) => Padding(
-                  padding: EdgeInsets.only(
-                    bottom: index == visibleAudits.length - 1 ? 28 : 12,
-                  ),
-                  child: _buildAuditCard(context, visibleAudits[index]),
-                ),
-              )
           else if (visibleItems.isEmpty)
             SliverToBoxAdapter(
               child: EmptyState(
@@ -1151,7 +989,10 @@ class _CustomFeeDetailSheet extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      const AttendanceEntryIcon(icon: Icons.tune_rounded),
+                      AttendanceMemberAvatar(
+                        member: member,
+                        name: _feeText(member['name']) ?? 'Member',
+                      ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -1440,7 +1281,8 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
 
   int? _selectedMemberId;
   int? _selectedMembershipId;
-  String? _memberDisplayName;
+  AttendanceMember? _selectedMember;
+  AttendanceMember? _loadedMember;
 
   bool _customFeeEnabled = false;
   String _discountType = 'none';
@@ -1566,7 +1408,8 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
       );
       if (!mounted) return;
       final memberships = (payload['memberships'] as List<dynamic>? ?? const [])
-          .map((item) => Map<String, dynamic>.from(item as Map))
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
           .toList();
       final selectedId =
           preferredMembershipId ??
@@ -1577,7 +1420,7 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
         _selectedMemberId = memberId;
         _memberships = memberships;
         _selectedMembershipId = selectedId;
-        _memberDisplayName = _feeText(_feeMap(payload['member'])['name']);
+        _loadedMember = _feeMap(payload['member']);
         _canEdit =
             payload['can_edit_custom_fee'] == true ||
             widget.appUser.hasAnyPermission(const [
@@ -1614,7 +1457,8 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
       final membership = _feeMap(detail['member_membership'] ?? detail);
       final audits =
           (detail['custom_fee_audit_logs'] as List<dynamic>? ?? const [])
-              .map((e) => Map<String, dynamic>.from(e as Map))
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
               .toList();
 
       setState(() {
@@ -1643,7 +1487,7 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
         _ptFeeController.text = _numText(membership['pt_custom_fee']);
         _amountPaidController.text = _numText(membership['amount_paid']);
         final rawDue = _feeText(membership['due_date']) ?? '';
-        final parsedDue = DateTime.tryParse(rawDue);
+        final parsedDue = tryParseIndiaDate(rawDue);
         _dueDateController.text = parsedDue != null
             ? DateFormat('yyyy-MM-dd').format(parsedDue)
             : rawDue;
@@ -1693,10 +1537,11 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
 
   Future<void> _pickDueDate() async {
     if (_saving) return;
-    final parsed = DateTime.tryParse(_dueDateController.text.trim());
+    final parsed = tryParseIndiaDate(_dueDateController.text.trim());
     final picked = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
-      initialDate: parsed ?? DateTime.now().add(const Duration(days: 7)),
+      initialDate: parsed ?? indiaNow().add(const Duration(days: 7)),
       firstDate: DateTime(2020),
       lastDate: DateTime(2040),
     );
@@ -1767,10 +1612,67 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
     }
   }
 
+  void _clearSelectedMember() {
+    setState(() {
+      _selectedMember = null;
+      _selectedMemberId = null;
+      _selectedMembershipId = null;
+      _loadedMember = null;
+      _memberships = const [];
+      _selectedMembershipDetail = const {};
+      _auditHistory = const [];
+      _submitError = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     final rosterMember = _feeMap(widget.prefill['roster_member']);
+    final hasPrefilledMember = _feeInt(widget.prefill['member_id']) != null;
+
+    if (!hasPrefilledMember && _selectedMember == null) {
+      final Widget pickerBody;
+      if (_loadingScope) {
+        pickerBody = const Center(
+          child: LoadingState(label: 'Loading members…'),
+        );
+      } else if (_scopeError != null) {
+        pickerBody = ListView(
+          padding: const EdgeInsets.all(20),
+          children: [ErrorState(message: _scopeError!, onRetry: _loadInitialScope)],
+        );
+      } else {
+        pickerBody = AttendanceMemberList(
+          members: _members,
+          selectedId: _selectedMemberId,
+          onSelected: (member) {
+            FocusScope.of(context).unfocus();
+            final memberId = _feeInt(member['id']);
+            setState(() {
+              _selectedMember = member;
+              _selectedMemberId = memberId;
+            });
+            if (memberId != null) {
+              _loadMemberScope(memberId);
+            }
+          },
+        );
+      }
+
+      return PopScope(
+        canPop: !_saving,
+        child: AttendanceSheetFrame(
+          title: 'Custom fee override',
+          busy: _saving,
+          child: pickerBody,
+        ),
+      );
+    }
+
+    final displayMember = rosterMember.isNotEmpty
+        ? rosterMember
+        : (_loadedMember ?? const <String, dynamic>{});
     final previewPayable = _previewFinalPayable();
     final paidAmount = double.tryParse(_amountPaidController.text.trim()) ?? 0;
     final previewDue = (previewPayable - paidAmount) < 0
@@ -1782,8 +1684,14 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
       busy: _saving,
       formKey: _formKey,
       sections: [
-        if (rosterMember.isNotEmpty) ...[
-          MemberSheetRecipient(member: rosterMember),
+        if (!hasPrefilledMember && _selectedMember != null) ...[
+          AttendanceMemberField(
+            member: _selectedMember,
+            onTap: _saving ? null : _clearSelectedMember,
+          ),
+          const SizedBox(height: 16),
+        ] else if (displayMember.isNotEmpty) ...[
+          MemberSheetRecipient(member: displayMember),
           const SizedBox(height: 16),
         ],
         MemberSheetPanel(
@@ -1796,64 +1704,6 @@ class _CustomFeeFormSheetState extends State<_CustomFeeFormSheet> {
               else if (_scopeError != null)
                 ErrorState(message: _scopeError!, onRetry: _loadInitialScope)
               else ...[
-                if (_members.isNotEmpty) ...[
-                  DropdownButtonFormField<int>(
-                    initialValue:
-                        _members.any(
-                          (m) => _feeInt(m['id']) == _selectedMemberId,
-                        )
-                        ? _selectedMemberId
-                        : null,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Member',
-                      prefixIcon: Icon(Icons.person_outline_rounded),
-                    ),
-                    items: [
-                      for (final member in _members)
-                        if (_feeInt(member['id']) != null)
-                          DropdownMenuItem(
-                            value: _feeInt(member['id'])!,
-                            child: Text(_feeText(member['name']) ?? 'Member'),
-                          ),
-                    ],
-                    onChanged: _saving
-                        ? null
-                        : (memberId) {
-                            if (memberId != null) {
-                              _loadMemberScope(memberId);
-                            }
-                          },
-                  ),
-                  const SizedBox(height: 12),
-                ] else if (rosterMember.isEmpty &&
-                    _memberDisplayName != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceSoft,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.stroke),
-                    ),
-                    child: Row(
-                      children: [
-                        const AttendanceEntryIcon(
-                          icon: Icons.person_outline_rounded,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            _memberDisplayName!,
-                            style: theme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
                 if (_memberships.isNotEmpty)
                   DropdownButtonFormField<int>(
                     key: ValueKey((_selectedMemberId, _selectedMembershipId)),

@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/atlas_pill_tabs.dart';
 
@@ -1380,11 +1381,11 @@ class _TrainerProfileEvent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final date = DateTime.tryParse(event['occurred_at']?.toString() ?? '');
+    final date = tryParseIndiaDate(event['occurred_at']?.toString() ?? '');
     final summary = _text(event['change_summary'] ?? event['description']);
     final metadata = [
       if (date != null)
-        MaterialLocalizations.of(context).formatShortDate(date.toLocal())
+        MaterialLocalizations.of(context).formatShortDate(inIndia(date))
       else
         _text(event['date']),
       _text(event['changed_by'] ?? event['actor_name']),

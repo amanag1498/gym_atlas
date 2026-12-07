@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 import 'package:intl/intl.dart';
@@ -670,7 +671,7 @@ class _TrainerEventEditorScreenState extends State<_TrainerEventEditorScreen> {
       text: event['payment_note']?.toString() ?? '',
     );
     _startsAt =
-        _dt(event['starts_at']) ?? DateTime.now().add(const Duration(days: 1));
+        _dt(event['starts_at']) ?? indiaNow().add(const Duration(days: 1));
     _endsAt = _dt(event['ends_at']) ?? _startsAt.add(const Duration(hours: 1));
     _status = event['status']?.toString() ?? 'draft';
     _pricingType = event['pricing_type']?.toString() ?? 'free';
@@ -695,16 +696,14 @@ class _TrainerEventEditorScreenState extends State<_TrainerEventEditorScreen> {
     super.dispose();
   }
 
-  String get _timezone =>
-      widget.event['timezone']?.toString() ?? 'Asia/Kolkata';
-
   Future<void> _pickDateTime({required bool start}) async {
     final current = start ? _startsAt : _endsAt;
     final date = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: current,
-      firstDate: DateTime.now().subtract(const Duration(days: 1)),
-      lastDate: DateTime.now().add(const Duration(days: 730)),
+      firstDate: indiaNow().subtract(const Duration(days: 1)),
+      lastDate: indiaNow().add(const Duration(days: 730)),
     );
     if (date == null || !mounted) return;
     final time = await showTimePicker(
@@ -712,7 +711,7 @@ class _TrainerEventEditorScreenState extends State<_TrainerEventEditorScreen> {
       initialTime: TimeOfDay.fromDateTime(current),
     );
     if (time == null) return;
-    final selected = DateTime(
+    final selected = indiaDateTime(
       date.year,
       date.month,
       date.day,
@@ -741,7 +740,7 @@ class _TrainerEventEditorScreenState extends State<_TrainerEventEditorScreen> {
       _message('End time must be after start time.');
       return;
     }
-    if (_status == 'published' && !_startsAt.isAfter(DateTime.now())) {
+    if (_status == 'published' && !_startsAt.isAfter(indiaNow())) {
       _message('A published event must start in the future.');
       return;
     }
@@ -774,7 +773,7 @@ class _TrainerEventEditorScreenState extends State<_TrainerEventEditorScreen> {
         'cover_image_url': _nullable(_cover.text),
         'starts_at': _startsAt.toIso8601String(),
         'ends_at': _endsAt.toIso8601String(),
-        'timezone': _timezone,
+        'timezone': indiaTimeZone,
         'capacity': capacity,
         'waitlist_enabled': _waitlistEnabled,
         'pricing_type': _pricingType,
@@ -1320,7 +1319,7 @@ int _lastPage(Map<String, dynamic> response, int fallback) {
 }
 
 DateTime? _dt(dynamic value) =>
-    DateTime.tryParse(value?.toString() ?? '')?.toLocal();
+    tryParseIndiaDate(value?.toString() ?? '');
 String _date(dynamic value) => _dt(value) == null
     ? 'Schedule TBA'
     : DateFormat('EEE, d MMM · h:mm a').format(_dt(value)!);
@@ -1337,7 +1336,7 @@ bool _attendanceOpen(Map<String, dynamic> event) {
   final startsAt = _dt(event['starts_at']);
   final endsAt = _dt(event['ends_at']);
   if (startsAt == null || endsAt == null) return false;
-  final now = DateTime.now();
+  final now = indiaNow();
   return !now.isBefore(startsAt.subtract(const Duration(hours: 2))) &&
       !now.isAfter(endsAt.add(const Duration(days: 1)));
 }

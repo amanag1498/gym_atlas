@@ -4,7 +4,7 @@
     :social-image="$event->cover_image_url ?: $event->gym?->logo_url"
 >
     @php
-        $timezone = $event->timezone ?: 'UTC';
+        $timezone = config('app.timezone');
         $startsAt = $event->starts_at->copy()->timezone($timezone);
         $reserved = (int) $event->reserved_count;
         $available = $event->capacity === null ? null : max(0, $event->capacity - $reserved);

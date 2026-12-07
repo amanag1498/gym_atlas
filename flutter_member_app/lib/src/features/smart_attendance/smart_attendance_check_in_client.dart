@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'smart_attendance_detection.dart';
 
 abstract class SmartAttendanceCheckInClient {
@@ -60,20 +61,20 @@ class SmartAttendanceCheckInResponse {
           attendance['check_in_method']?.toString(),
       gymId: (attendance['gym_id'] as num?)?.toInt(),
       attendanceDate: data['attendance_date']?.toString(),
-      duplicateSuppressionUntil: DateTime.tryParse(
+      duplicateSuppressionUntil: tryParseIndiaDate(
         data['duplicate_suppression_until']?.toString() ?? '',
       ),
       attendanceLogId: (attendance['id'] as num?)?.toInt(),
-      checkedInAt: DateTime.tryParse(
+      checkedInAt: tryParseIndiaDate(
         attendance['checked_in_at']?.toString() ?? '',
       ),
-      lastPresenceAt: DateTime.tryParse(
+      lastPresenceAt: tryParseIndiaDate(
         attendance['last_presence_at']?.toString() ?? '',
       ),
-      checkedOutAt: DateTime.tryParse(
+      checkedOutAt: tryParseIndiaDate(
         attendance['checked_out_at']?.toString() ?? '',
       ),
-      attendanceWindowEndsAt: DateTime.tryParse(
+      attendanceWindowEndsAt: tryParseIndiaDate(
         attendance['attendance_window_ends_at']?.toString() ?? '',
       ),
     );

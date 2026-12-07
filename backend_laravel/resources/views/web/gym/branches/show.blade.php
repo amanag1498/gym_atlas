@@ -16,7 +16,7 @@
                     </div>
                     <h1 class="mt-4 text-3xl font-semibold tracking-tight">{{ $branch->name }}</h1>
                     <p class="mt-2 text-sm leading-6 text-slate-300">
-                        {{ $branch->city ?: 'City pending' }}{{ $branch->state ? ' • '.$branch->state : '' }} • {{ $branch->timezone ?: 'Timezone pending' }}
+                        {{ $branch->city ?: 'City pending' }}{{ $branch->state ? ' • '.$branch->state : '' }} • {{ config('app.timezone') }}
                     </p>
                     <div class="mt-5 flex flex-wrap gap-3">
                         <x-status-badge :label="$branch->is_active ? 'Active' : 'Inactive'" :tone="$branch->is_active ? 'success' : 'warning'" />

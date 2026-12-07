@@ -46,7 +46,7 @@ class AtlasPillTab extends StatelessWidget {
   const AtlasPillTab({
     super.key,
     required this.label,
-    required this.icon,
+    this.icon,
     required this.active,
     required this.onTap,
     required this.activeColor,
@@ -56,7 +56,7 @@ class AtlasPillTab extends StatelessWidget {
   });
 
   final String label;
-  final IconData icon;
+  final IconData? icon;
   final bool active;
   final VoidCallback onTap;
   final Color activeColor;
@@ -100,11 +100,14 @@ class AtlasPillTab extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(icon, size: 18, color: foreground),
-                  const SizedBox(width: 6),
+                  if (icon != null) ...[
+                    Icon(icon, size: 18, color: foreground),
+                    const SizedBox(width: 6),
+                  ],
                   Flexible(
                     child: Text(
                       label,
+                      textAlign: icon == null ? TextAlign.center : null,
                       style: Theme.of(context).textTheme.labelMedium?.copyWith(
                         color: foreground,
                         fontWeight: active ? FontWeight.w900 : FontWeight.w700,

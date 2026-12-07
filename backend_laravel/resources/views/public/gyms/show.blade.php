@@ -9,7 +9,7 @@
     $facilityNames = $gym->facilities->pluck('name')->merge($activeBranches->flatMap(fn ($branch) => $branch->facilities->pluck('name')))->filter()->unique()->values();
     $galleryImages = $gym->gymPhotos->where('type', 'gallery')->sortBy('sort_order')->pluck('image_url')->whenEmpty(fn ($images) => $images->merge(collect($gym->photo_urls ?? [])))->filter()->unique()->values();
     $gymSchedule = OperatingHours::normalize($gym->timings ?? [], $gym->weekly_off ?? []);
-    $todayKey = strtolower(now($gym->timezone ?: config('app.timezone'))->englishDayOfWeek);
+    $todayKey = strtolower(now()->englishDayOfWeek);
     $todayHours = OperatingHours::formatDaySlots($gymSchedule[$todayKey] ?? []);
     $publishedPlans = $gym->membershipPlans->where('status', 'active')->values();
     $addressLine = collect([$gym->address ?: $gym->address_line, $gym->city, $gym->state, $gym->pincode])->filter()->implode(', ');

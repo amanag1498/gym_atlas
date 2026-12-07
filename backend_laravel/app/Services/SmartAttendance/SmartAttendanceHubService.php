@@ -132,12 +132,12 @@ class SmartAttendanceHubService
             'gym' => [
                 'id' => $hub->gym_id,
                 'name' => $hub->gym?->name,
-                'timezone' => $hub->gym?->timezone,
+                'timezone' => config('app.timezone'),
             ],
             'branch' => $hub->branch ? [
                 'id' => $hub->branch->id,
                 'name' => $hub->branch->name,
-                'timezone' => $hub->branch->timezone,
+                'timezone' => config('app.timezone'),
             ] : null,
             'server_time' => now()->toIso8601String(),
             'heartbeat_interval_seconds' => 60,

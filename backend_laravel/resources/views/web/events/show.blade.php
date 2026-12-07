@@ -67,7 +67,7 @@
                         <p class="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">{{ $event->description ?: 'No event description has been added yet.' }}</p>
                     </div>
                     <div class="panel-card-muted w-full px-4 py-4 xl:max-w-md">
-                        <div class="flex items-start gap-3"><i class="ti ti-calendar-time mt-0.5 text-xl text-brand-600 dark:text-brand-300"></i><div><div class="font-semibold text-slate-950 dark:text-white">{{ $event->starts_at->timezone($event->timezone)->format('l, d M Y') }}</div><div class="mt-1 text-sm text-slate-500 dark:text-slate-400">{{ $event->starts_at->timezone($event->timezone)->format('g:i A') }} – {{ $event->ends_at->timezone($event->timezone)->format('g:i A') }} · {{ $event->timezone }}</div></div></div>
+                        <div class="flex items-start gap-3"><i class="ti ti-calendar-time mt-0.5 text-xl text-brand-600 dark:text-brand-300"></i><div><div class="font-semibold text-slate-950 dark:text-white">{{ $event->starts_at->timezone(config('app.timezone'))->format('l, d M Y') }}</div><div class="mt-1 text-sm text-slate-500 dark:text-slate-400">{{ $event->starts_at->timezone(config('app.timezone'))->format('g:i A') }} – {{ $event->ends_at->timezone(config('app.timezone'))->format('g:i A') }} · {{ config('app.timezone') }}</div></div></div>
                     </div>
                 </div>
             </div>
@@ -96,9 +96,9 @@
                 <x-premium-card class="p-5">
                     <h3 class="panel-section-title">Booking controls</h3>
                     <div class="mt-4 space-y-3 text-sm">
-                        <div class="flex items-center justify-between gap-3"><span class="text-slate-500 dark:text-slate-400">Booking opens</span><span class="text-right font-medium text-slate-900 dark:text-white">{{ $event->booking_opens_at?->timezone($event->timezone)->format('d M, g:i A') ?: 'Immediately' }}</span></div>
-                        <div class="flex items-center justify-between gap-3"><span class="text-slate-500 dark:text-slate-400">Booking closes</span><span class="text-right font-medium text-slate-900 dark:text-white">{{ $event->booking_closes_at?->timezone($event->timezone)->format('d M, g:i A') ?: 'At event start' }}</span></div>
-                        <div class="flex items-center justify-between gap-3"><span class="text-slate-500 dark:text-slate-400">Cancellation closes</span><span class="text-right font-medium text-slate-900 dark:text-white">{{ $event->cancellation_closes_at?->timezone($event->timezone)->format('d M, g:i A') ?: 'At event start' }}</span></div>
+                        <div class="flex items-center justify-between gap-3"><span class="text-slate-500 dark:text-slate-400">Booking opens</span><span class="text-right font-medium text-slate-900 dark:text-white">{{ $event->booking_opens_at?->timezone(config('app.timezone'))->format('d M, g:i A') ?: 'Immediately' }}</span></div>
+                        <div class="flex items-center justify-between gap-3"><span class="text-slate-500 dark:text-slate-400">Booking closes</span><span class="text-right font-medium text-slate-900 dark:text-white">{{ $event->booking_closes_at?->timezone(config('app.timezone'))->format('d M, g:i A') ?: 'At event start' }}</span></div>
+                        <div class="flex items-center justify-between gap-3"><span class="text-slate-500 dark:text-slate-400">Cancellation closes</span><span class="text-right font-medium text-slate-900 dark:text-white">{{ $event->cancellation_closes_at?->timezone(config('app.timezone'))->format('d M, g:i A') ?: 'At event start' }}</span></div>
                         <div class="flex items-center justify-between gap-3"><span class="text-slate-500 dark:text-slate-400">Waitlist</span><x-status-badge :label="$event->waitlist_enabled ? 'Enabled' : 'Disabled'" :tone="$event->waitlist_enabled ? 'success' : 'neutral'" /></div>
                     </div>
                 </x-premium-card>

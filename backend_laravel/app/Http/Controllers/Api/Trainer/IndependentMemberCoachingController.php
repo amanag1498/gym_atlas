@@ -138,7 +138,7 @@ class IndependentMemberCoachingController extends Controller
         $relationship = $this->relationship($request, $relationship, 'workouts');
         $this->relationship($request, $relationship, 'progress');
         $values = $request->validate(['from' => ['nullable', 'date'], 'to' => ['nullable', 'date'], 'timezone' => ['nullable', 'timezone']]);
-        $timezone = $values['timezone'] ?? 'Asia/Kolkata';
+        $timezone = config('app.timezone');
         $to = $request->filled('to') ? CarbonImmutable::parse($request->string('to'), $timezone)->startOfDay() : CarbonImmutable::now($timezone)->startOfDay();
         $from = $request->filled('from') ? CarbonImmutable::parse($request->string('from'), $timezone)->startOfDay() : $to->subDays(89);
         if ($from->gt($to) || $from->diffInDays($to) > 366) {

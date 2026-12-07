@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -38,7 +39,7 @@ class SecureSmartAttendanceCheckInCache implements SmartAttendanceCheckInCache {
     final cache = await _readCache();
     final exactValue = cache[_key(memberId, gymId, hubPublicId, localDate)];
     if (exactValue != null) {
-      final validUntil = DateTime.tryParse(exactValue);
+      final validUntil = tryParseIndiaDate(exactValue);
       return validUntil == null || localDate.isBefore(validUntil);
     }
 
@@ -47,7 +48,7 @@ class SecureSmartAttendanceCheckInCache implements SmartAttendanceCheckInCache {
       if (!entry.key.endsWith(identitySuffix)) {
         return false;
       }
-      final validUntil = DateTime.tryParse(entry.value);
+      final validUntil = tryParseIndiaDate(entry.value);
       return validUntil != null && localDate.isBefore(validUntil);
     });
   }
@@ -64,7 +65,7 @@ class SecureSmartAttendanceCheckInCache implements SmartAttendanceCheckInCache {
     final cache = await _readCache();
     final todayPrefix = '${_dateKey(localDate)}|';
     cache.removeWhere((_, value) {
-      final expiry = DateTime.tryParse(value);
+      final expiry = tryParseIndiaDate(value);
       if (expiry != null) {
         return !localDate.isBefore(expiry);
       }
@@ -73,7 +74,7 @@ class SecureSmartAttendanceCheckInCache implements SmartAttendanceCheckInCache {
     final keyDate = attendanceDate ?? _dateKey(localDate);
     cache['$keyDate|$memberId|$gymId|${hubPublicId.toUpperCase()}'] =
         validUntil?.toUtc().toIso8601String() ??
-        '$todayPrefix${DateTime.now().toIso8601String()}';
+        '$todayPrefix${indiaNow().toIso8601String()}';
     await _storage.write(key: storageKey, value: jsonEncode(cache));
   }
 
@@ -98,7 +99,7 @@ class SecureSmartAttendanceCheckInCache implements SmartAttendanceCheckInCache {
   ) => '${_dateKey(localDate)}|$memberId|$gymId|${hubPublicId.toUpperCase()}';
 
   String _dateKey(DateTime date) {
-    final local = date.toLocal();
+    final local = inIndia(date);
     final month = local.month.toString().padLeft(2, '0');
     final day = local.day.toString().padLeft(2, '0');
     return '${local.year}-$month-$day';

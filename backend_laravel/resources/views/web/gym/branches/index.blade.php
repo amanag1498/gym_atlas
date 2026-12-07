@@ -85,7 +85,7 @@
                             @foreach ($branches as $branch)
                                 @php
                                     $branchSchedule = OperatingHours::normalize($branch->timings ?? [], $branch->weekly_off ?? []);
-                                    $todayKey = strtolower(now($branch->timezone ?: $gym->timezone ?: config('app.timezone'))->englishDayOfWeek);
+                                    $todayKey = strtolower(now()->englishDayOfWeek);
                                     $todayHours = OperatingHours::formatDaySlots($branchSchedule[$todayKey] ?? []);
                                     $facilityPreview = $branch->facilities->pluck('name')->take(3);
                                 @endphp
@@ -97,7 +97,7 @@
                                                 <x-status-badge :label="$branch->is_active ? 'Active' : 'Inactive'" :tone="$branch->is_active ? 'success' : 'warning'" />
                                             </div>
                                             <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                                                {{ $branch->timezone ?: 'Timezone pending' }} • {{ $branch->membership_plans_count ?? 0 }} plans • {{ $branch->trial_requests_count ?? 0 }} trials
+                                                {{ config('app.timezone') }} • {{ $branch->membership_plans_count ?? 0 }} plans • {{ $branch->trial_requests_count ?? 0 }} trials
                                             </div>
                                         </div>
                                     </td>

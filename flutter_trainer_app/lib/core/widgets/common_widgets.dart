@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -460,7 +461,7 @@ typedef ErrorStateView = ErrorState;
 typedef EmptyStateView = EmptyState;
 
 String prettyDate(dynamic raw) {
-  final date = DateTime.tryParse(raw?.toString() ?? '');
+  final date = tryParseIndiaDate(raw?.toString() ?? '');
   if (date == null) {
     return '--';
   }
@@ -468,7 +469,7 @@ String prettyDate(dynamic raw) {
 }
 
 String prettyDateTime(dynamic raw) {
-  final date = DateTime.tryParse(raw?.toString() ?? '');
+  final date = tryParseIndiaDate(raw?.toString() ?? '');
   if (date == null) {
     return '--';
   }

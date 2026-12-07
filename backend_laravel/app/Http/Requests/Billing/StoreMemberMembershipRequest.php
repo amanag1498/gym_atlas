@@ -26,6 +26,7 @@ class StoreMemberMembershipRequest extends FormRequest
             'start_date' => ['required', 'date'],
             'expiry_date' => ['nullable', 'date', 'after_or_equal:start_date'],
             'status' => ['nullable', 'in:'.implode(',', MembershipStatus::values())],
+            'replace_existing' => ['sometimes', 'boolean'],
             'custom_fee_enabled' => ['sometimes', 'boolean'],
             'custom_fee_amount' => ['nullable', 'numeric', 'min:0'],
             'discount_type' => ['nullable', 'in:'.implode(',', DiscountType::values())],

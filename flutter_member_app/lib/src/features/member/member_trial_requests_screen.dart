@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/guides.dart';
 
@@ -58,7 +59,7 @@ class _MemberTrialRequestsScreenState extends State<MemberTrialRequestsScreen>
     super.initState();
     _nameController.text = widget.currentUser.name;
     _emailController.text = widget.currentUser.email;
-    _preferredDateController.text = DateTime.now()
+    _preferredDateController.text = indiaNow()
         .add(const Duration(days: 1))
         .toIso8601String()
         .split('T')
@@ -235,10 +236,10 @@ class _MemberTrialRequestsScreenState extends State<MemberTrialRequestsScreen>
         trialRequests.map((item) => Map<String, dynamic>.from(item)).toList()
           ..sort((left, right) {
             final rightDate =
-                DateTime.tryParse(right['created_at']?.toString() ?? '') ??
+                tryParseIndiaDate(right['created_at']?.toString() ?? '') ??
                 DateTime.fromMillisecondsSinceEpoch(0);
             final leftDate =
-                DateTime.tryParse(left['created_at']?.toString() ?? '') ??
+                tryParseIndiaDate(left['created_at']?.toString() ?? '') ??
                 DateTime.fromMillisecondsSinceEpoch(0);
             return rightDate.compareTo(leftDate);
           });
@@ -1457,7 +1458,7 @@ String _titleCase(String value) {
 
 String _formatTrialDate(Object? value) {
   final text = value?.toString() ?? '';
-  final date = DateTime.tryParse(text);
+  final date = tryParseIndiaDate(text);
   if (date == null) {
     return text.isEmpty ? 'Date pending' : text;
   }

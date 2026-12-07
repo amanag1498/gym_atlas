@@ -39,7 +39,7 @@
         :country-value="$branch?->country ?: 'India'"
     />
 
-    <x-form-input name="timezone" label="Timezone" :value="$branch?->timezone ?: ($gym->timezone ?? config('app.timezone'))" />
+    <x-form-input name="timezone" label="Timezone" :value="config('app.timezone')" readonly />
 
     <div class="md:col-span-2">
         <x-admin.operating-hours-editor

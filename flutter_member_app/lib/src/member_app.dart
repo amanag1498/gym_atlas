@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
@@ -283,7 +284,7 @@ class _MemberAppState extends State<MemberApp> with WidgetsBindingObserver {
       return;
     }
 
-    final now = DateTime.now();
+    final now = indiaNow();
     if (_lastHandledAppLink == destination &&
         _lastHandledAppLinkAt != null &&
         now.difference(_lastHandledAppLinkAt!) < const Duration(seconds: 2)) {
@@ -420,7 +421,7 @@ class _MemberAppState extends State<MemberApp> with WidgetsBindingObserver {
       smartAttendanceController.scanning,
       smartAttendanceController.backgroundScanning,
     ].join('|');
-    final now = DateTime.now();
+    final now = indiaNow();
     final lastReportAt = _lastSmartAttendanceReportAt;
     if (_smartAttendanceReportInFlight ||
         (_lastSmartAttendanceReportSignature == signature &&

@@ -129,7 +129,7 @@ class BackgroundStepWorker(context: Context, parameters: WorkerParameters) :
                 return Result.success()
             }
 
-            val zone = ZoneId.systemDefault()
+            val zone = ZoneId.of("Asia/Kolkata")
             val now = Instant.now()
             val today = now.atZone(zone).toLocalDate()
             for (day in listOf(today, today.minusDays(1))) {

@@ -27,8 +27,8 @@
                 </div>
                 <div class="panel-card-muted w-full px-4 py-4 xl:max-w-sm">
                     <div class="flex items-center justify-between gap-3"><span class="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">Current status</span><x-status-badge :label="str($event->status)->title()" :tone="$event->status === 'published' ? 'success' : 'warning'" /></div>
-                    <div class="mt-3 text-sm font-semibold text-slate-950 dark:text-white">{{ $event->starts_at->timezone($event->timezone)->format('d M Y, g:i A') }}</div>
-                    <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">{{ $event->location_name ?: 'Location not set' }} · {{ $event->timezone }}</div>
+                    <div class="mt-3 text-sm font-semibold text-slate-950 dark:text-white">{{ $event->starts_at->timezone(config('app.timezone'))->format('d M Y, g:i A') }}</div>
+                    <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">{{ $event->location_name ?: 'Location not set' }} · {{ config('app.timezone') }}</div>
                 </div>
             </div>
         </section>

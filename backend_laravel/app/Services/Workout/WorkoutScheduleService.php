@@ -38,7 +38,7 @@ class WorkoutScheduleService
         if (! $day || (int) $plan->member_id !== (int) $member->id) {
             throw ValidationException::withMessages(['workout_plan_day_id' => ['The selected day does not belong to this member plan.']]);
         }
-        $timezone = $payload['timezone'] ?? $member->workoutPreference?->timezone ?? 'Asia/Kolkata';
+        $timezone = config('app.timezone');
         $original = CarbonImmutable::parse($payload['original_date'], $timezone)->startOfDay();
         if (($plan->starts_on && $original->lt($plan->starts_on)) || ($plan->ends_on && $original->gt($plan->ends_on))) {
             throw ValidationException::withMessages(['original_date' => ['The original date is outside the active plan dates.']]);
@@ -105,7 +105,7 @@ class WorkoutScheduleService
             return;
         }
 
-        $timezone = $preference->timezone ?: 'Asia/Kolkata';
+        $timezone = config('app.timezone');
         $from = CarbonImmutable::now($timezone)->startOfDay();
         $calendar = $this->analytics->calendar($member, $from, $from->addDays(30), $timezone);
         foreach (collect($calendar)->whereIn('status', ['planned', 'rescheduled']) as $item) {

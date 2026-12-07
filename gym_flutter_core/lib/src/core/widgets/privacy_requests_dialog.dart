@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -338,10 +339,10 @@ class _RequestRow extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final status = item['status']?.toString().toLowerCase() ?? 'pending';
-    final createdAt = DateTime.tryParse(item['created_at']?.toString() ?? '');
+    final createdAt = tryParseIndiaDate(item['created_at']?.toString() ?? '');
     final dateLabel = createdAt == null
         ? null
-        : DateFormat('d MMM yyyy').format(createdAt.toLocal());
+        : DateFormat('d MMM yyyy').format(inIndia(createdAt));
     final color = _statusColor(status, scheme);
 
     return ListTile(

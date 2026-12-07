@@ -1,3 +1,4 @@
+import 'package:gym_flutter_core/india_time.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -15,7 +16,7 @@ import 'attendance_member_picker.dart';
 import 'member_task_sheet.dart';
 
 Map<String, dynamic> _billMap(Object? value) =>
-    Map<String, dynamic>.from(value as Map? ?? const {});
+    value is Map ? Map<String, dynamic>.from(value) : const {};
 
 int? _billInt(Object? value) {
   if (value is num) return value.toInt();
@@ -64,17 +65,17 @@ String _formatBillCurrency(Object? raw) {
 String _formatBillDate(Object? raw) {
   final text = _billText(raw);
   if (text == null) return '--';
-  final parsed = DateTime.tryParse(text);
+  final parsed = tryParseIndiaDate(text);
   if (parsed == null) return text;
-  return DateFormat('dd MMM yyyy').format(parsed.toLocal());
+  return DateFormat('dd MMM yyyy').format(inIndia(parsed));
 }
 
 String _formatBillDateTime(Object? raw) {
   final text = _billText(raw);
   if (text == null) return '--';
-  final parsed = DateTime.tryParse(text);
+  final parsed = tryParseIndiaDate(text);
   if (parsed == null) return text;
-  return DateFormat('dd MMM, hh:mm a').format(parsed.toLocal());
+  return DateFormat('dd MMM, hh:mm a').format(inIndia(parsed));
 }
 
 int? _membershipMemberId(Map<String, dynamic> membership) =>
@@ -774,7 +775,7 @@ class _GymBillingWorkspaceState extends State<GymBillingWorkspace> {
       final bytes = await widget.repository.exportGymLedgerEntries(
         filters: _queryParameters(),
       );
-      final stamp = DateFormat('yyyy-MM-dd').format(DateTime.now());
+      final stamp = DateFormat('yyyy-MM-dd').format(indiaNow());
       await shareAdminExport(
         bytes: bytes,
         fileName: 'gym-finance-ledger-$stamp.csv',
@@ -1042,9 +1043,12 @@ class _GymBillingWorkspaceState extends State<GymBillingWorkspace> {
     final collectorName = _billText(collector['name']);
     final notes = _billText(item['notes']);
 
+    final memberName = _billText(member['name']) ?? 'Payment';
+
     return AttendanceEntryCard(
       icon: Icons.payments_outlined,
-      title: _billText(member['name']) ?? 'Payment',
+      leading: AttendanceMemberAvatar(member: member, name: memberName),
+      title: memberName,
       subtitle:
           '${_billText(plan['name']) ?? 'Membership'} · ${_billText(branch['name']) ?? 'Gym-wide'}',
       badge: StatusBadge(label: statusLabel),
@@ -1193,9 +1197,12 @@ class _GymBillingWorkspaceState extends State<GymBillingWorkspace> {
         _billText(item['payment_status'])?.toLowerCase() ?? 'pending';
     final isOverdue = paymentStatus == 'overdue';
 
+    final memberName = _billText(member['name']) ?? 'Member due';
+
     return AttendanceEntryCard(
       icon: Icons.warning_amber_rounded,
-      title: _billText(member['name']) ?? 'Member due',
+      leading: AttendanceMemberAvatar(member: member, name: memberName),
+      title: memberName,
       subtitle:
           '${_billText(plan['name']) ?? 'Membership'} · ${_billText(branch['name']) ?? 'Gym-wide'}',
       badge: StatusBadge(label: _billTitleCase(paymentStatus)),
@@ -1832,7 +1839,7 @@ class _CollectPaymentSheetState extends State<_CollectPaymentSheet> {
     _dateController = TextEditingController(
       text:
           _billText(widget.prefill['payment_date']) ??
-          DateFormat('yyyy-MM-dd').format(DateTime.now()),
+          DateFormat('yyyy-MM-dd').format(indiaNow()),
     );
     _notesController = TextEditingController(
       text: _billText(widget.prefill['notes']) ?? '',
@@ -1987,12 +1994,13 @@ class _CollectPaymentSheetState extends State<_CollectPaymentSheet> {
 
   Future<void> _pickDate() async {
     if (_saving || !_canCollect) return;
-    final parsed = DateTime.tryParse(_dateController.text.trim());
+    final parsed = tryParseIndiaDate(_dateController.text.trim());
     final picked = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
-      initialDate: parsed ?? DateTime.now(),
+      initialDate: parsed ?? indiaNow(),
       firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      lastDate: indiaNow().add(const Duration(days: 365)),
     );
     if (picked == null || !mounted) return;
     setState(() {
@@ -2426,7 +2434,7 @@ class _NewLedgerEntrySheetState extends State<_NewLedgerEntrySheet> {
     super.initState();
     _branchId = widget.repository.activeBranchId;
     _occurredAtController = TextEditingController(
-      text: DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.now()),
+      text: DateFormat('yyyy-MM-dd HH:mm:ss').format(indiaNow()),
     );
     _loadBranches();
   }
@@ -2463,12 +2471,13 @@ class _NewLedgerEntrySheetState extends State<_NewLedgerEntrySheet> {
   Future<void> _pickOccurredAt() async {
     if (_saving) return;
     final parsed =
-        DateTime.tryParse(_occurredAtController.text.trim()) ?? DateTime.now();
+        tryParseIndiaDate(_occurredAtController.text.trim()) ?? indiaNow();
     final pickedDate = await showDatePicker(
+      currentDate: indiaToday(),
       context: context,
       initialDate: parsed,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      lastDate: indiaNow().add(const Duration(days: 365)),
     );
     if (pickedDate == null || !mounted) return;
     final pickedTime = await showTimePicker(
@@ -2476,7 +2485,7 @@ class _NewLedgerEntrySheetState extends State<_NewLedgerEntrySheet> {
       initialTime: TimeOfDay.fromDateTime(parsed),
     );
     if (!mounted) return;
-    final combined = DateTime(
+    final combined = indiaDateTime(
       pickedDate.year,
       pickedDate.month,
       pickedDate.day,
