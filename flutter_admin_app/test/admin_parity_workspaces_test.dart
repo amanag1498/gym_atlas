@@ -12,6 +12,7 @@ import 'package:flutter_admin_app/features/admin/attendance_corrections_sheet.da
 import 'package:flutter_admin_app/features/admin/compensation_workspace.dart';
 import 'package:flutter_admin_app/features/admin/gym_media_manager.dart';
 import 'package:flutter_admin_app/features/admin/gym_rewards_workspace.dart';
+import 'package:flutter_admin_app/features/admin/member_form_sheet.dart';
 import 'package:flutter_admin_app/features/admin/member_import_sheet.dart';
 import 'package:flutter_admin_app/features/admin/self_enrollment_qr_renderer.dart';
 import 'package:flutter_admin_app/features/auth/session_controller.dart';
@@ -1049,32 +1050,29 @@ void main() {
     final session = SessionController()..user = _ownerUser();
     await tester.pumpWidget(ChangeNotifierProvider.value(
       value: session,
-      child: MaterialApp(home: AdminShellScreen(
-        initialDestinationTitle: 'Payments',
-        repository: repo,
-      )),
+      child: MaterialApp(
+        theme: AppTheme.build(),
+        home: AdminShellScreen(
+          initialDestinationTitle: 'Payments',
+          repository: repo,
+        ),
+      ),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('All Payments'));
+    await tester.tap(find.text('Collect Payment').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Collect Payment'));
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.byType(DropdownButton<int>).first,
-      160,
-      scrollable: find.descendant(
-        of: find.byKey(const PageStorageKey('billing-workspace')),
-        matching: find.byType(Scrollable),
-      ).first,
+    final sheet = find.byType(BottomSheet);
+    expect(sheet, findsOneWidget);
+    await tester.tap(
+      find.descendant(of: sheet, matching: find.byType(DropdownButton<int>)).first,
     );
-    await tester.tap(find.byType(DropdownButton<int>).first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settled Member').last);
     await tester.pumpAndSettle();
 
     expect(find.text('This member has no unpaid memberships in this list.'), findsOneWidget);
     final membershipPicker = tester.widgetList<DropdownButton<int>>(
-      find.byType(DropdownButton<int>),
+      find.descendant(of: sheet, matching: find.byType(DropdownButton<int>)),
     ).last;
     expect(membershipPicker.items, isEmpty);
     expect(tester.takeException(), isNull);
@@ -1270,8 +1268,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      // Summary strip, primary desk CTAs, and 2-tab AtlasPillTabBar (no All tab, search, or filter).
-      expect(find.text('Self-enrollment'), findsOneWidget);
+      // Compact summary strip (no redundant Self-enrollment heading), primary CTAs, and 2-tab AtlasPillTabBar.
+      expect(find.text('Self-enrollment'), findsNothing);
       expect(find.text('QR links'), findsWidgets);
       expect(find.text('Submissions'), findsWidgets);
       expect(find.text('All'), findsNothing);
@@ -2533,6 +2531,496 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Member add and edit use the Trainer and Staff sheet layout', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+
+    final repo = _MemberSheetTestRepository();
+    final owner = AppUser.fromJson({
+      'id': 1,
+      'name': 'Gym Owner',
+      'email': 'owner@gymatlas.in',
+      'is_active': true,
+      'active_role': 'gym_owner',
+      'roles': ['gym_owner'],
+      'permissions': [
+        'gym.view',
+        'member.view',
+        'member.manage',
+        'manage_members',
+      ],
+      'gyms': [
+        {'id': 10, 'name': 'Iron Temple'},
+      ],
+      'branches': [
+        {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+      ],
+    });
+    final session = SessionController()..user = owner;
+
+    // Open Add Member via Quick Desk Actions on the shell to verify wiring.
+    await tester.pumpWidget(
+      ChangeNotifierProvider<SessionController>.value(
+        value: session,
+        child: MaterialApp(
+          theme: AppTheme.build(),
+          home: AdminShellScreen(repository: repo),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('admin-quick-actions-fab')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add Member'));
+    await tester.pumpAndSettle();
+
+    final sheet = find.byType(BottomSheet);
+    expect(sheet, findsOneWidget);
+    expect(find.byTooltip('Close add member'), findsOneWidget);
+    expect(find.text('New account'), findsOneWidget);
+    expect(find.text('Existing user'), findsOneWidget);
+
+    // Required name & email validation fires before API submission.
+    await tester.tap(find.text('Send invitation'));
+    await tester.pumpAndSettle();
+    expect(repo.createdMember, isNull);
+    expect(find.text('Member name is required'), findsOneWidget);
+
+    final sheetScroll = find
+        .descendant(
+          of: sheet,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          ),
+        )
+        .first;
+
+    await tester.enterText(
+      find.descendant(
+        of: sheet,
+        matching: find.widgetWithText(TextFormField, 'Full name'),
+      ),
+      'Rohan Kapoor',
+    );
+    await tester.enterText(
+      find.descendant(
+        of: sheet,
+        matching: find.widgetWithText(TextFormField, 'Email address'),
+      ),
+      'rohan@example.test',
+    );
+
+    Future<void> scrollToAndTap(Finder target) async {
+      await tester.scrollUntilVisible(target, 140, scrollable: sheetScroll);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await scrollToAndTap(
+      find.descendant(of: sheet, matching: find.text('Coach Asha')),
+    );
+    await scrollToAndTap(
+      find.descendant(of: sheet, matching: find.text('Intermediate')),
+    );
+    await scrollToAndTap(
+      find.descendant(of: sheet, matching: find.text('Male')),
+    );
+    await scrollToAndTap(
+      find.descendant(of: sheet, matching: find.text('Fat loss')),
+    );
+
+    final heightField = find.descendant(
+      of: sheet,
+      matching: find.widgetWithText(TextFormField, 'Height (cm)'),
+    );
+    await tester.scrollUntilVisible(heightField, 140, scrollable: sheetScroll);
+    await tester.pumpAndSettle();
+    await tester.enterText(heightField, '178');
+    await tester.enterText(
+      find.descendant(
+        of: sheet,
+        matching: find.widgetWithText(TextFormField, 'Weight (kg)'),
+      ),
+      '74',
+    );
+
+    await tester.tap(find.text('Send invitation'));
+    await tester.pumpAndSettle();
+
+    expect(repo.createdMember, isNotNull);
+    expect(repo.createdMember, containsPair('name', 'Rohan Kapoor'));
+    expect(repo.createdMember, containsPair('email', 'rohan@example.test'));
+    expect(repo.createdMember, containsPair('branch_id', 20));
+    expect(repo.createdMember, containsPair('assigned_trainer_user_id', 61));
+    expect(repo.createdMember, containsPair('experience_level', 'intermediate'));
+    expect(repo.createdMember, containsPair('gender', 'male'));
+    expect(repo.createdMember, containsPair('fitness_goal', 'Fat loss'));
+    expect(repo.createdMember, containsPair('height_cm', 178.0));
+    expect(repo.createdMember, containsPair('weight_kg', 74.0));
+    expect(repo.createdMember, containsPair('status', 'active'));
+    expect(find.byType(BottomSheet), findsNothing);
+
+    // Existing user linking flow & Edit member flow via showMemberFormSheet.
+    repo.createdMember = null;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: [
+                TextButton(
+                  onPressed: () => showMemberFormSheet(
+                    context,
+                    appUser: owner,
+                    repository: repo,
+                  ),
+                  child: const Text('Open Add'),
+                ),
+                TextButton(
+                  onPressed: () => showMemberFormSheet(
+                    context,
+                    appUser: owner,
+                    repository: repo,
+                    prefill: const {
+                      'id': 71,
+                      'name': 'Member Priya',
+                      'email': 'priya@example.test',
+                      'member_profile': {
+                        'branch_id': 20,
+                        'assigned_trainer_user_id': 61,
+                        'membership_status': 'active',
+                        'experience_level': 'advanced',
+                        'fitness_goal': 'Strength',
+                      },
+                    },
+                  ),
+                  child: const Text('Open Edit'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Add'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Existing user'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: sheet,
+        matching: find.widgetWithText(
+          TextField,
+          'Find existing Gym Atlas user',
+        ),
+      ),
+      'existing.member@example.test',
+    );
+    await tester.tap(find.byTooltip('Search eligible users'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: sheet, matching: find.text('Existing Athlete')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Link member account'));
+    await tester.pumpAndSettle();
+    expect(repo.createdMember, containsPair('existing_user_id', 94));
+    expect(repo.createdMember!.containsKey('email'), isFalse);
+
+    await tester.tap(find.text('Open Edit'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close edit member'), findsOneWidget);
+    await tester.enterText(
+      find.descendant(
+        of: sheet,
+        matching: find.widgetWithText(TextFormField, 'Full name'),
+      ),
+      'Priya Updated',
+    );
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    expect(repo.updatedMemberId, 71);
+    expect(repo.updatedMember, containsPair('name', 'Priya Updated'));
+    expect(repo.updatedMember, containsPair('experience_level', 'advanced'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Payments and Dues workspace renders compact summary, 3-pill tabs, filter sheet, ledger, and Collect Payment sheet',
+    (tester) async {
+      _setPhoneViewport(tester);
+      final repo = _BillingWorkspaceTestRepository();
+      final owner = AppUser.fromJson({
+        'id': 1,
+        'name': 'Gym Owner',
+        'email': 'owner@gymatlas.in',
+        'is_active': true,
+        'active_role': 'gym_owner',
+        'roles': ['gym_owner'],
+        'permissions': [
+          'gym.view',
+          'member.view',
+          'payment.view',
+          'payment.manage',
+          'collect_payment',
+        ],
+        'gyms': [
+          {'id': 10, 'name': 'Iron Temple'},
+        ],
+      });
+      final session = SessionController()..user = owner;
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(
+              repository: repo,
+              initialDestinationTitle: 'Payments',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('Pending dues'), findsOneWidget);
+      expect(find.text('Overdue'), findsWidgets);
+      expect(find.text('Due members'), findsOneWidget);
+      expect(find.text('Recorded payments'), findsOneWidget);
+      expect(find.text('Aarav Payment'), findsOneWidget);
+
+      // Filter sheet opens with Payment filters.
+      await tester.tap(find.byTooltip('Billing filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('Payment filters'), findsOneWidget);
+      await tester.tap(find.text('UPI').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply filters'));
+      await tester.pumpAndSettle();
+      expect(repo.lastPaymentsQuery, containsPair('payment_mode', 'upi'));
+
+      // Reset filters then switch to Dues tab and collect payment on card.
+      await tester.tap(find.text('Reset'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dues').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Outstanding dues'), findsOneWidget);
+      expect(find.text('Neha Due'), findsOneWidget);
+
+      await tester.tap(find.text('Collect payment').first);
+      await tester.pumpAndSettle();
+      final sheet = find.byType(BottomSheet);
+      expect(sheet, findsOneWidget);
+      expect(find.byTooltip('Close collect payment'), findsOneWidget);
+
+      final sheetScroll = find
+          .descendant(
+            of: sheet,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Scrollable &&
+                  widget.axisDirection == AxisDirection.down,
+            ),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(TextFormField, 'Amount (Rs)'),
+        ),
+        140,
+        scrollable: sheetScroll,
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(TextFormField, 'Amount (Rs)'),
+        ),
+        '1500',
+      );
+      await tester.tap(find.descendant(of: sheet, matching: find.text('UPI')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: sheet,
+          matching: find.text('Collect Payment'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(repo.collectedPaymentPayload, isNotNull);
+      expect(repo.collectedPaymentPayload, containsPair('member_id', 20));
+      expect(
+        repo.collectedPaymentPayload,
+        containsPair('member_membership_id', 209),
+      );
+      expect(repo.collectedPaymentPayload, containsPair('amount', 1500));
+      expect(repo.collectedPaymentPayload, containsPair('payment_mode', 'upi'));
+
+      // Switch to Ledger tab and inspect summary + entries.
+      await tester.tap(find.text('Ledger').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Finance ledger'), findsOneWidget);
+      expect(find.text('Equipment Service'), findsOneWidget);
+      expect(find.text('Inflow'), findsOneWidget);
+      expect(find.text('Outflow'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Custom Fees workspace renders summary strip, pill tabs, filters, breakdown sheet, and override form sheet',
+    (tester) async {
+      _setPhoneViewport(tester);
+      final repo = _CustomFeesWorkspaceTestRepository();
+      final owner = AppUser.fromJson({
+        'id': 1,
+        'name': 'Gym Owner',
+        'email': 'owner@gymatlas.in',
+        'is_active': true,
+        'active_role': 'gym_owner',
+        'roles': ['gym_owner'],
+        'permissions': [
+          'gym.view',
+          'member.view',
+          'payment.manage',
+          'edit_custom_fee',
+        ],
+        'gyms': [
+          {'id': 10, 'name': 'Iron Temple'},
+        ],
+      });
+      final session = SessionController()..user = owner;
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<SessionController>.value(
+          value: session,
+          child: MaterialApp(
+            theme: AppTheme.build(),
+            home: AdminShellScreen(
+              repository: repo,
+              initialDestinationTitle: 'Custom Fees',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('Overrides'), findsWidgets);
+      expect(find.text('With dues'), findsWidgets);
+      expect(find.text('PT add-ons'), findsOneWidget);
+      expect(find.text('Custom fee overrides'), findsOneWidget);
+      expect(find.text('Vikram Override'), findsOneWidget);
+      final mainScroll = find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Priya Settled'),
+        220,
+        scrollable: mainScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Priya Settled'), findsOneWidget);
+      await tester.drag(mainScroll, const Offset(0, 400));
+      await tester.pumpAndSettle();
+
+      // Filter by With dues tab shows only Vikram Override.
+      await tester.tap(find.text('With dues').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Vikram Override'), findsOneWidget);
+      expect(find.text('Priya Settled'), findsNothing);
+
+      // Audit log tab renders audit history.
+      await tester.tap(find.text('Audit log'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fee override audit log'), findsOneWidget);
+      expect(find.textContaining('Updated by Gym Owner'), findsOneWidget);
+
+      // Back to Overrides, inspect Fee breakdown sheet -> open Adjust fee sheet.
+      await tester.tap(find.text('Overrides').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Vikram Override'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fee breakdown'), findsOneWidget);
+      expect(find.text('Pricing ledger'), findsOneWidget);
+      await tester.tap(find.text('Adjust fee'));
+      await tester.pumpAndSettle();
+
+      final sheet = find.byType(BottomSheet);
+      expect(find.byTooltip('Close custom fee override'), findsOneWidget);
+      final sheetScroll = find
+          .descendant(
+            of: sheet,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Scrollable &&
+                  widget.axisDirection == AxisDirection.down,
+            ),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(TextFormField, 'PT custom trainer fee (Rs)'),
+        ),
+        160,
+        scrollable: sheetScroll,
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(TextFormField, 'PT custom trainer fee (Rs)'),
+        ),
+        '1800',
+      );
+      await tester.scrollUntilVisible(
+        find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(TextFormField, 'Reason'),
+        ),
+        140,
+        scrollable: sheetScroll,
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: sheet,
+          matching: find.widgetWithText(TextFormField, 'Reason'),
+        ),
+        'Updated PT fee package',
+      );
+
+      await tester.tap(find.text('Save fee override'));
+      await tester.pumpAndSettle();
+
+      expect(repo.savedMemberId, 30);
+      expect(repo.savedPayload, containsPair('pt_custom_fee', 1800));
+      expect(
+        repo.savedPayload,
+        containsPair('custom_fee_reason', 'Updated PT fee package'),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _TrialRequestsTestRepository extends _FakeAdminRepository {
@@ -2976,5 +3464,355 @@ class _MemberWorkspaceTestRepository extends _FakeAdminRepository {
       lastPage: page,
       total: items.length,
     );
+  }
+}
+
+class _MemberSheetTestRepository extends _FakeAdminRepository {
+  Map<String, dynamic>? createdMember;
+  Map<String, dynamic>? updatedMember;
+  int? updatedMemberId;
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final List<Map<String, dynamic>> items = switch (path) {
+      '/gym/branches' => [
+        {'id': 20, 'name': 'Downtown Branch', 'gym_id': 10},
+      ],
+      '/gym/trainers' => [
+        {'id': 61, 'name': 'Coach Asha'},
+      ],
+      _ => [],
+    };
+    return PaginatedResponse(
+      items: items,
+      currentPage: page,
+      lastPage: page,
+      total: items.length,
+    );
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> searchEligibleUsers({
+    required String targetType,
+    required String query,
+    int? branchId,
+  }) async {
+    return const [
+      {
+        'id': 94,
+        'name': 'Existing Athlete',
+        'email': 'existing.member@example.test',
+        'phone': '+91 98765 43210',
+      },
+    ];
+  }
+
+  @override
+  Future<void> createMember(
+    Map<String, dynamic> payload, {
+    Uint8List? profilePhotoBytes,
+  }) async {
+    createdMember = Map<String, dynamic>.from(payload);
+  }
+
+  @override
+  Future<void> updateMember(
+    int memberId,
+    Map<String, dynamic> payload, {
+    Uint8List? profilePhotoBytes,
+  }) async {
+    updatedMemberId = memberId;
+    updatedMember = Map<String, dynamic>.from(payload);
+  }
+}
+
+class _BillingWorkspaceTestRepository extends _FakeAdminRepository {
+  Map<String, dynamic>? lastPaymentsQuery;
+  Map<String, dynamic>? collectedPaymentPayload;
+
+  @override
+  Future<Map<String, dynamic>> fetchGymPaymentReports({
+    Map<String, dynamic>? queryParameters,
+  }) async => {
+    'pending_dues': 4500,
+    'overdue_dues': 1500,
+  };
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchGymPayments({
+    int page = 1,
+    int perPage = 15,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    lastPaymentsQuery = queryParameters;
+    return const PaginatedResponse(
+      items: [
+        {
+          'id': 501,
+          'member_id': 21,
+          'member': {'id': 21, 'name': 'Aarav Payment'},
+          'membership': {
+            'id': 301,
+            'membership_plan': {'id': 4, 'name': 'Strength Monthly'},
+          },
+          'branch': {'id': 20, 'name': 'Downtown Branch'},
+          'amount': 2499,
+          'payment_mode': 'upi',
+          'payment_status': 'paid',
+          'status': 'recorded',
+          'payment_date': '2026-12-06',
+          'receipt_number': 'RCP-501',
+        },
+      ],
+      currentPage: 1,
+      lastPage: 1,
+      total: 1,
+    );
+  }
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchGymDues({
+    int page = 1,
+    int perPage = 15,
+    Map<String, dynamic>? queryParameters,
+  }) async => const PaginatedResponse(
+    items: [
+      {
+        'id': 209,
+        'member_id': 20,
+        'member': {'id': 20, 'name': 'Neha Due'},
+        'membership_plan': {'id': 4, 'name': 'Quarterly PT'},
+        'branch': {'id': 20, 'name': 'Downtown Branch'},
+        'final_payable_amount': 5000,
+        'amount_paid': 3500,
+        'due_amount': 1500,
+        'payment_status': 'overdue',
+        'due_date': '2026-12-01',
+      },
+    ],
+    currentPage: 1,
+    lastPage: 1,
+    total: 1,
+  );
+
+  @override
+  Future<Map<String, dynamic>> fetchMembershipDetail(int membershipId) async => {
+    'member_membership': {
+      'id': membershipId,
+      'member': {'id': 20, 'name': 'Neha Due'},
+      'membership_plan': {'id': 4, 'name': 'Quarterly PT'},
+      'final_payable_amount': 5000,
+      'amount_paid': 3500,
+      'due_amount': 1500,
+    },
+  };
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchPaymentHistory(
+    int membershipId,
+  ) async => const [];
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path == '/gym/members') {
+      return const PaginatedResponse(
+        items: [
+          {'id': 20, 'name': 'Neha Due'},
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 1,
+      );
+    }
+    return super.fetchCollection(
+      path,
+      page: page,
+      perPage: perPage,
+      queryParameters: queryParameters,
+    );
+  }
+
+  @override
+  Future<void> collectGymPayment(Map<String, dynamic> payload) async {
+    collectedPaymentPayload = Map<String, dynamic>.from(payload);
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchGymLedgerEntriesWithMeta({
+    int page = 1,
+    int perPage = 20,
+    Map<String, dynamic>? queryParameters,
+  }) async => {
+    'page': const PaginatedResponse<Map<String, dynamic>>(
+      items: [
+        {
+          'id': 701,
+          'title': 'Equipment Service',
+          'category': 'Maintenance',
+          'entry_type': 'expense',
+          'direction': 'outflow',
+          'status': 'posted',
+          'amount': 3200,
+          'running_balance': 42000,
+          'occurred_at': '2026-12-06T10:00:00Z',
+          'branch': {'id': 20, 'name': 'Downtown Branch'},
+        },
+      ],
+      currentPage: 1,
+      lastPage: 1,
+      total: 1,
+    ),
+    'summary': {'inflow': 45200, 'outflow': 3200, 'net': 42000},
+  };
+}
+
+class _CustomFeesWorkspaceTestRepository extends _FakeAdminRepository {
+  int? savedMemberId;
+  Map<String, dynamic>? savedPayload;
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
+    String path, {
+    int page = 1,
+    int perPage = 15,
+    String? search,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    if (path == '/gym/branches') {
+      return const PaginatedResponse(
+        items: [
+          {'id': 20, 'name': 'Downtown Branch'},
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 1,
+      );
+    }
+    if (path == '/gym/custom-fees') {
+      return const PaginatedResponse(
+        items: [
+          {
+            'id': 310,
+            'member_id': 30,
+            'branch_id': 20,
+            'member': {'id': 30, 'name': 'Vikram Override'},
+            'membership_plan': {'id': 4, 'name': 'Strength Monthly'},
+            'branch': {'id': 20, 'name': 'Downtown Branch'},
+            'default_plan_price': 2500,
+            'custom_fee_enabled': true,
+            'custom_fee_amount': 2000,
+            'discount_type': 'fixed',
+            'discount_amount': 200,
+            'joining_fee_waived': true,
+            'pt_custom_fee': 1500,
+            'final_payable_amount': 3300,
+            'amount_paid': 2000,
+            'due_amount': 1300,
+            'custom_fee_reason': 'Corporate bundle discount',
+            'latest_custom_fee_audit_log': {'changed_by_name': 'Gym Owner'},
+          },
+          {
+            'id': 311,
+            'member_id': 31,
+            'branch_id': 20,
+            'member': {'id': 31, 'name': 'Priya Settled'},
+            'membership_plan': {'id': 5, 'name': 'Yearly Pro'},
+            'branch': {'id': 20, 'name': 'Downtown Branch'},
+            'default_plan_price': 15000,
+            'custom_fee_enabled': true,
+            'custom_fee_amount': 13500,
+            'pt_custom_fee': 0,
+            'final_payable_amount': 13500,
+            'amount_paid': 13500,
+            'due_amount': 0,
+            'custom_fee_reason': 'Annual renewal loyalty pricing',
+          },
+        ],
+        currentPage: 1,
+        lastPage: 1,
+        total: 2,
+      );
+    }
+    return super.fetchCollection(
+      path,
+      page: page,
+      perPage: perPage,
+      queryParameters: queryParameters,
+    );
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchCustomFeeAuditLogs({
+    int? branchId,
+    int? memberId,
+  }) async => const [
+    {
+      'id': 901,
+      'member_id': 30,
+      'member_membership_id': 310,
+      'changed_by_name': 'Gym Owner',
+      'reason': 'Corporate bundle discount',
+      'changed_at': '2026-12-06T09:00:00Z',
+      'old_values': {'final_payable_amount': 3500},
+      'new_values': {'final_payable_amount': 3300, 'pt_custom_fee': 1500},
+    },
+  ];
+
+  @override
+  Future<Map<String, dynamic>> fetchMemberCustomFee(
+    int memberId, {
+    int? membershipId,
+  }) async => {
+    'member': {'id': memberId, 'name': 'Vikram Override'},
+    'can_edit_custom_fee': true,
+    'selected_membership_id': 310,
+    'memberships': [
+      {
+        'id': 310,
+        'status': 'active',
+        'membership_plan': {'id': 4, 'name': 'Strength Monthly'},
+      },
+    ],
+  };
+
+  @override
+  Future<Map<String, dynamic>> fetchMembershipDetail(int membershipId) async => {
+    'member_membership': {
+      'id': membershipId,
+      'default_plan_price': 2500,
+      'custom_fee_enabled': true,
+      'custom_fee_amount': 2000,
+      'discount_type': 'fixed',
+      'discount_amount': 200,
+      'joining_fee_waived': true,
+      'pt_custom_fee': 1500,
+      'final_payable_amount': 3300,
+      'amount_paid': 2000,
+      'due_amount': 1300,
+      'custom_fee_reason': 'Corporate bundle discount',
+      'membership_plan': {'id': 4, 'name': 'Strength Monthly', 'plan_price': 2500},
+    },
+    'custom_fee_audit_logs': const [],
+  };
+
+  @override
+  Future<void> updateMemberCustomFee(
+    int memberId,
+    Map<String, dynamic> payload,
+  ) async {
+    savedMemberId = memberId;
+    savedPayload = Map<String, dynamic>.from(payload);
   }
 }

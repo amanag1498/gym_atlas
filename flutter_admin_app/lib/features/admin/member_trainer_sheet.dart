@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/app_colors.dart';
 import '../../core/user_facing_error.dart';
 import '../../core/widgets/common_widgets.dart';
 import 'admin_repository.dart';
@@ -100,7 +101,6 @@ class _MemberTrainerSheetState extends State<_MemberTrainerSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final name = widget.member['name']?.toString() ?? 'Member';
     return FutureBuilder<List<Map<String, dynamic>>>(
       future: _request,
       builder: (context, snapshot) {
@@ -117,20 +117,7 @@ class _MemberTrainerSheetState extends State<_MemberTrainerSheet> {
           title: 'Assign trainer',
           busy: _saving,
           sections: [
-            MemberSheetPanel(
-              child: Row(
-                children: [
-                  AttendanceMemberAvatar(member: widget.member, name: name),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      name,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            MemberSheetRecipient(member: widget.member),
             const SizedBox(height: 16),
             if (snapshot.connectionState != ConnectionState.done)
               const LoadingState(label: 'Loading trainers…')
@@ -145,6 +132,11 @@ class _MemberTrainerSheetState extends State<_MemberTrainerSheet> {
                 },
               )
             else ...[
+              Text(
+                'Available trainers',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
               TextField(
                 enabled: !_saving,
                 decoration: const InputDecoration(
@@ -175,6 +167,9 @@ class _MemberTrainerSheetState extends State<_MemberTrainerSheet> {
                     },
                     name: trainer['name']?.toString() ?? 'Trainer',
                   ),
+                  detail:
+                      (trainer['trainer_profile'] as Map?)?['specialization']
+                          ?.toString(),
                 ),
               if (trainers.isEmpty)
                 Padding(
@@ -209,15 +204,45 @@ class _MemberTrainerSheetState extends State<_MemberTrainerSheet> {
     );
   }
 
-  Widget _option(int? id, String label, Widget leading) => ListTile(
-    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-    selected: _selected == id,
-    leading: leading,
-    title: Text(label),
-    trailing: Icon(
-      _selected == id ? Icons.radio_button_checked : Icons.radio_button_off,
-    ),
-    onTap: _saving ? null : () => setState(() => _selected = id),
-  );
+  Widget _option(int? id, String label, Widget leading, {String? detail}) {
+    final colors = Theme.of(context).colorScheme;
+    final selected = _selected == id;
+    final current = id != null && _current == id;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Material(
+        color: selected
+            ? Color.alphaBlend(
+                colors.primary.withValues(alpha: 0.06),
+                colors.surface,
+              )
+            : colors.surface,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: selected
+                ? colors.primary.withValues(alpha: 0.4)
+                : AppColors.stroke,
+          ),
+        ),
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
+          ),
+          selected: selected,
+          leading: leading,
+          title: Text(label),
+          subtitle: current
+              ? const Text('Currently assigned')
+              : (detail == null || detail.trim().isEmpty ? null : Text(detail)),
+          trailing: Icon(
+            selected ? Icons.check_circle_rounded : Icons.radio_button_off,
+          ),
+          onTap: _saving ? null : () => setState(() => _selected = id),
+        ),
+      ),
+    );
+  }
 }

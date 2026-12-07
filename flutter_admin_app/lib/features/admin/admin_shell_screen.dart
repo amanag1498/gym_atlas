@@ -24,8 +24,11 @@ import 'notification_preferences_sheet.dart';
 import 'gym_media_manager.dart';
 import 'gym_operations_workspace.dart';
 import 'gym_rewards_workspace.dart';
+import 'billing_workspace.dart';
 import 'compensation_workspace.dart';
+import 'custom_fees_workspace.dart';
 import 'self_enrollment_workspace.dart';
+import 'member_form_sheet.dart';
 import 'member_import_sheet.dart';
 import 'member_task_sheet.dart';
 import 'member_trainer_sheet.dart';
@@ -770,13 +773,17 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     final isTrainers = selected.title == 'Trainers';
     final isTrialRequests = selected.title == 'Trial Requests';
     final isMembershipPlans = selected.title == 'Membership Plans';
+    final isCustomFees = selected.title == 'Custom Fees';
+    final isBilling = selected.title == 'Payments' || selected.title == 'Dues';
     final isCompactWorkspace =
         isAttendance ||
         isStaff ||
         isTrainers ||
         isSelfEnrollment ||
         isTrialRequests ||
-        isMembershipPlans;
+        isMembershipPlans ||
+        isCustomFees ||
+        isBilling;
     final selectedGym = _contextGyms
         .where((gym) => (gym['id'] as num?)?.toInt() == _selectedGymId)
         .firstOrNull;
@@ -874,19 +881,22 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         icon: Icons.lock_outline_rounded,
                       ),
                     )
-                  : selected.title == 'Payments' || selected.title == 'Dues'
-                    ? _PaymentsAndDuesSection(
+                  : isBilling
+                  ? SafeArea(
+                      top: false,
+                      left: false,
+                      right: false,
+                      child: GymBillingWorkspace(
                         key: scopeKey,
                         appUser: user,
                         repository: _repository,
                         initialTab: selected.title == 'Dues'
-                            ? _BillingWorkspaceTab.pendingDues
-                            : _BillingWorkspaceTab.allPayments,
+                            ? BillingWorkspaceTab.dues
+                            : BillingWorkspaceTab.payments,
                         canCollectPayment: _canCollectInScope(user),
-                        onOpenForm: (type, {prefill}) =>
-                            _showFormSheet(type, prefill: prefill),
                         onOpenMemberDetail: _openMemberDetail,
-                      )
+                      ),
+                    )
                     : selected.title == 'Salary & Commission'
                     ? CompensationWorkspace(
                         key: scopeKey,
@@ -977,6 +987,18 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                           key: scopeKey,
                           appUser: user,
                           repository: _repository,
+                        ),
+                      )
+                    : isCustomFees
+                    ? SafeArea(
+                        top: false,
+                        left: false,
+                        right: false,
+                        child: GymCustomFeesWorkspace(
+                          key: scopeKey,
+                          appUser: user,
+                          repository: _repository,
+                          onOpenMemberDetail: _openMemberDetail,
                         ),
                       )
                     : selected.title == 'Announcements'
@@ -1313,8 +1335,29 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
           )
         : type == _AdminFormType.trainer
         ? await _openTrainerForm(user, prefill ?? const {})
+        : type == _AdminFormType.member
+        ? await showMemberFormSheet(
+            context,
+            appUser: user,
+            repository: _repository,
+            prefill: prefill ?? const {},
+          )
         : type == _AdminFormType.plan
         ? await showMembershipPlanFormSheet(
+            context,
+            appUser: user,
+            repository: _repository,
+            prefill: prefill ?? const {},
+          )
+        : type == _AdminFormType.customFee
+        ? await showCustomFeeFormSheet(
+            context,
+            appUser: user,
+            repository: _repository,
+            prefill: prefill ?? const {},
+          )
+        : type == _AdminFormType.payment
+        ? await showCollectPaymentSheet(
             context,
             appUser: user,
             repository: _repository,
@@ -1348,6 +1391,23 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
       } else if (type == _AdminFormType.plan) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Membership plan saved.')),
+        );
+      } else if (type == _AdminFormType.member) {
+        final editingMember = prefill?['id'] != null;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              editingMember ? 'Member updated' : 'Enrollment invitation sent',
+            ),
+          ),
+        );
+      } else if (type == _AdminFormType.customFee) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Custom fee override saved.')),
+        );
+      } else if (type == _AdminFormType.payment) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Payment recorded successfully.')),
         );
       }
       if (onSaved != null) {
@@ -5229,6 +5289,11 @@ class __CollectionSectionState extends State<_CollectionSection> {
           ?.toString();
     }
 
+    final isRoster = widget.destination.title == 'Members';
+    final rosterMember = <String, dynamic>{
+      if (isRoster) 'roster_member': item,
+    };
+
     return RevealOnBuild(
       delay: Duration(milliseconds: 40 * (index % 8)),
       child: _CollectionRecordCard(
@@ -5254,7 +5319,8 @@ class __CollectionSectionState extends State<_CollectionSection> {
                   'member_membership_id': (item['id'] as num?)?.toInt(),
                 }
               : {
-                  'member_id': (item['id'] as num?)?.toInt(),
+                  ...rosterMember,
+                  'member_id': attendanceRecordId(item['id']),
                   'member_membership_id':
                       (item['current_membership_id'] as num?)?.toInt() ??
                       (_recordMap(
@@ -5274,7 +5340,8 @@ class __CollectionSectionState extends State<_CollectionSection> {
                   'member_membership_id': (item['id'] as num?)?.toInt(),
                 }
               : {
-                  'member_id': (item['id'] as num?)?.toInt(),
+                  ...rosterMember,
+                  'member_id': attendanceRecordId(item['id']),
                   'member_membership_id':
                       (item['current_membership_id'] as num?)?.toInt() ??
                       (_recordMap(
@@ -5298,7 +5365,8 @@ class __CollectionSectionState extends State<_CollectionSection> {
                   (item['branch_id'] as num?)?.toInt() ??
                   widget.repository.activeBranchId ??
                   _selectedMemberBranchId,
-              'member_id': (item['id'] as num?)?.toInt(),
+              ...rosterMember,
+                  'member_id': attendanceRecordId(item['id']),
               'notes': 'Front-desk manual check-in',
             },
           );
@@ -5306,13 +5374,19 @@ class __CollectionSectionState extends State<_CollectionSection> {
         onAssignTrainer: () => _showAssignTrainerSheet(item),
         onRenewMembership: () => widget.onOpenForm(
           _AdminFormType.membershipAssign,
-          prefill: {'member_id': (item['id'] as num?)?.toInt()},
+          prefill: {
+            ...rosterMember,
+            'member_id': attendanceRecordId(item['id']),
+            if (isRoster)
+              'branch_id': attendanceRecordId(profile['branch_id'] ?? item['branch_id']),
+          },
         ),
         onSendReminder: () {
           final memberProfile = _recordMap(item['member_profile']);
           widget.onOpenForm(
             _AdminFormType.announcement,
             prefill: {
+              ...rosterMember,
               'audience_type': 'selected_members',
               'gym_id':
                   (memberProfile['gym_id'] as num?)?.toInt() ??
@@ -5322,7 +5396,7 @@ class __CollectionSectionState extends State<_CollectionSection> {
                   (memberProfile['branch_id'] as num?)?.toInt() ??
                   (item['branch_id'] as num?)?.toInt() ??
                   widget.repository.activeBranchId,
-              'member_ids': ((item['id'] as num?)?.toInt() ?? 0).toString(),
+              'member_ids': attendanceRecordId(item['id'])?.toString() ?? '',
               'title': 'Friendly reminder',
             },
           );
@@ -5967,6 +6041,9 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     super.dispose();
   }
 
+  Map<String, dynamic> get _rosterMember =>
+      _recordMap(widget.prefill['roster_member']);
+
   @override
   void initState() {
     super.initState();
@@ -6009,7 +6086,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
     }
     if (widget.type == _AdminFormType.announcement) {
       _seedAnnouncementState();
-      _loadAnnouncementOptions();
+      if (_rosterMember.isEmpty) _loadAnnouncementOptions();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final membershipId = int.tryParse(
@@ -7059,7 +7136,15 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       final results = await Future.wait([
         widget.repository.fetchGymProfile(),
         widget.repository.fetchCollection('/gym/branches', perPage: 100),
-        widget.repository.fetchCollection('/gym/members', perPage: 100),
+        if (_rosterMember.isEmpty)
+          widget.repository.fetchCollection('/gym/members', perPage: 100)
+        else
+          Future.value(PaginatedResponse(
+            items: [_rosterMember],
+            currentPage: 1,
+            lastPage: 1,
+            total: 1,
+          )),
         widget.repository.fetchCollection(
           '/gym/membership-plans',
           perPage: 100,
@@ -7961,7 +8046,16 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
   Widget build(BuildContext context) {
     if (widget.type == _AdminFormType.trainer) return _buildTrainerForm(context);
     final plan = _recordMap(_membershipDetail['membership_plan']);
+    final rosterMember = _rosterMember;
+    final rosterAssignment = rosterMember.isNotEmpty &&
+        widget.type == _AdminFormType.membershipAssign;
     final fields = <Widget>[
+      if (rosterMember.isNotEmpty) ...[
+        MemberSheetRecipient(member: rosterMember),
+        const SizedBox(height: 16),
+      ],
+      if (rosterAssignment && _optionsLoading)
+        const LoadingState(label: 'Loading plans and branches…'),
       if (_submitError != null) ...[
         ErrorState(
           message: _submitError!,
@@ -7991,7 +8085,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         const SizedBox(height: 16),
       ],
       if (widget.type == _AdminFormType.customFee ||
-          widget.type == _AdminFormType.membershipAssign ||
+          (widget.type == _AdminFormType.membershipAssign && !rosterAssignment) ||
           widget.type == _AdminFormType.payment) ...[
         _buildAnimatedSummaryCard(context),
         const SizedBox(height: 16),
@@ -8004,7 +8098,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           const SizedBox(height: 16),
         ],
       ],
-      ...(widget.type == _AdminFormType.customFee
+      if (!rosterAssignment || !_optionsLoading) ...(widget.type == _AdminFormType.customFee
           ? [
               IgnorePointer(
                 ignoring: !_canEditCustomFee,
@@ -8017,6 +8111,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           : (widget.type == _AdminFormType.platformGym
                 ? _platformGymFields(context)
                 : _fieldsFor(widget.type))),
+      if (rosterAssignment && _selectedMembershipPlanRecord() != null) ...[
+        const SizedBox(height: 16),
+        _buildAnimatedSummaryCard(context),
+      ],
       if (widget.type == _AdminFormType.customFee &&
           _customFeeAudits.isNotEmpty) ...[
         const SizedBox(height: 20),
@@ -8128,7 +8226,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           icon: icon,
           loading: _busy,
           expanded: true,
-          onPressed: disabled || _optionsLoading ? null : _submit,
+          onPressed: disabled || _optionsLoading ||
+              (rosterAssignment && _selectedMembershipPlanRecord() == null)
+              ? null
+              : _submit,
         ),
       );
     }
@@ -8601,6 +8702,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
           ),
         ];
       case _AdminFormType.membershipAssign:
+        final fromRoster = _rosterMember.isNotEmpty;
         final selectedPlan = _selectedMembershipPlanRecord();
         final computedExpiryDate = _computedMembershipExpiryDate();
         final selectedAssignBranchVal = controllerFor('branch_id').text.trim();
@@ -8621,9 +8723,10 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         return [
           _formSection(
             context,
-            title: 'Membership Assignment',
-            subtitle:
-                'Select the member, plan, and dates before applying pricing or billing adjustments.',
+            title: fromRoster ? 'Plan and schedule' : 'Membership Assignment',
+            subtitle: fromRoster
+                ? 'Choose the plan and when coverage starts.'
+                : 'Select the member, plan, and dates before applying pricing or billing adjustments.',
             child: Column(
               children: [
                 DropdownButtonFormField<String>(
@@ -8651,6 +8754,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     setState(() {});
                   },
                 ),
+                if (!fromRoster) ...[
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   initialValue: assignMemberMatches
@@ -8691,6 +8795,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     setState(() {});
                   },
                 ),
+                ],
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   initialValue: assignPlanMatches
@@ -8699,6 +8804,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                   isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Membership Plan',
+                    prefixIcon: Icon(Icons.card_membership_outlined),
                   ),
                   items: _gymMembershipPlans
                       .map(
@@ -8711,36 +8817,14 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                         ),
                       )
                       .toList(),
-                  onChanged: (value) {
+                  onChanged: _busy ? null : (value) {
                     controllerFor('membership_plan_id').text = value ?? '';
                     setState(() {});
                   },
                 ),
                 if (selectedPlan != null) ...[
                   const SizedBox(height: 12),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: AppColors.strokeStrong),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          selectedPlan['name']?.toString() ?? 'Plan preview',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '${selectedPlan['duration_days'] ?? '--'} days • ${_formatCurrency(selectedPlan['plan_price'])} + joining ${_formatCurrency(selectedPlan['joining_fee'])}',
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
-                      ],
-                    ),
-                  ),
+                  MembershipPlanPricePreview(plan: selectedPlan),
                 ],
                 const SizedBox(height: 14),
                 _responsiveRow(
@@ -9815,6 +9899,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
       case _AdminFormType.manualAttendance:
         return const [];
       case _AdminFormType.announcement:
+        final fromRoster = _rosterMember.isNotEmpty;
         final audienceOptions = widget.userRole == 'platform_admin'
             ? const ['platform_wide', 'gym_wide', 'selected_members']
             : (widget.userRole == 'branch_manager'
@@ -9834,15 +9919,17 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
         return [
           _formSection(
             context,
-            title: 'Send Announcement / Reminder',
-            subtitle:
-                'Deliver an in-app and push notification to the selected audience.',
+            title: fromRoster ? 'Message' : 'Send Announcement / Reminder',
+            subtitle: fromRoster
+                ? 'This reminder goes directly to the member shown above.'
+                : 'Deliver an in-app and push notification to the selected audience.',
             child: Column(
               children: [
                 _field('Title', 'title'),
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: controllerFor('message'),
+                  enabled: !_busy,
                   minLines: 3,
                   maxLines: 5,
                   validator: (value) {
@@ -9856,6 +9943,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     alignLabelWithHint: true,
                   ),
                 ),
+                if (!fromRoster) ...[
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   initialValue: currentAudience,
@@ -9909,6 +9997,7 @@ class _AdminFormSheetState extends State<_AdminFormSheet> {
                     'member_ids',
                     required: false,
                   ),
+                ],
                 ],
               ],
             ),
@@ -15207,14 +15296,14 @@ enum _BillingWorkspaceTab {
 }
 
 class _PaymentsAndDuesSection extends StatefulWidget {
+  // ignore: unused_element
   const _PaymentsAndDuesSection({
-    super.key,
     required this.appUser,
     required this.repository,
     required this.onOpenForm,
     required this.onOpenMemberDetail,
     required this.canCollectPayment,
-    this.initialTab = _BillingWorkspaceTab.allPayments,
+    required this.initialTab,
   });
 
   final AppUser appUser;

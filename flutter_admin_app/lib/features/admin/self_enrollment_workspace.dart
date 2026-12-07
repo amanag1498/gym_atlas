@@ -13,6 +13,7 @@ import 'admin_repository.dart';
 import 'attendance_entry_card.dart';
 import 'attendance_member_picker.dart';
 import 'self_enrollment_qr_renderer.dart';
+import 'team_roster_summary.dart';
 
 enum _EnrollmentTab { links, submissions }
 
@@ -402,27 +403,12 @@ class _SelfEnrollmentWorkspaceState extends State<SelfEnrollmentWorkspace> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Self-enrollment', style: theme.titleMedium),
-              const SizedBox(height: 8),
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildMetric(theme, 'QR links', linkCount),
-                    const VerticalDivider(width: 1, color: AppColors.stroke),
-                    _buildMetric(theme, 'Active', activeCount),
-                    const VerticalDivider(width: 1, color: AppColors.stroke),
-                    _buildMetric(theme, 'Submissions', submissionCount),
-                  ],
-                ),
-              ),
-            ],
-          ),
+        TeamRosterSummary(
+          metrics: {
+            'QR links': linkCount,
+            'Active': activeCount,
+            'Submissions': submissionCount,
+          },
         ),
         const Divider(height: 1, color: AppColors.stroke),
         const SizedBox(height: 12),
@@ -474,21 +460,6 @@ class _SelfEnrollmentWorkspaceState extends State<SelfEnrollmentWorkspace> {
         ),
         const SizedBox(height: 12),
       ],
-    );
-  }
-
-  Widget _buildMetric(TextTheme theme, String label, int? value) {
-    return Expanded(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(value?.toString() ?? '—', style: theme.headlineMedium),
-            Text(label, style: theme.bodySmall, textAlign: TextAlign.center),
-          ],
-        ),
-      ),
     );
   }
 

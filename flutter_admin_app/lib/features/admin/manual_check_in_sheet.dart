@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../core/models/session_models.dart';
 import '../../core/user_facing_error.dart';
 import '../../core/widgets/common_widgets.dart';
 import 'admin_repository.dart';
@@ -85,6 +86,14 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
     super.dispose();
   }
 
+  AttendanceMember? get _rosterMember {
+    final member = widget.prefill['roster_member'];
+    return member is AttendanceMember &&
+            attendanceRecordId(member['id']) != null
+        ? member
+        : null;
+  }
+
   Future<void> _loadOptions() async {
     setState(() {
       _loading = true;
@@ -93,7 +102,17 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
     try {
       final results = await Future.wait([
         widget.repository.fetchCollection('/gym/branches', perPage: 100),
-        widget.repository.fetchCollection('/gym/members', perPage: 100),
+        if (_rosterMember == null)
+          widget.repository.fetchCollection('/gym/members', perPage: 100)
+        else
+          Future.value(
+            PaginatedResponse(
+              items: [_rosterMember!],
+              currentPage: 1,
+              lastPage: 1,
+              total: 1,
+            ),
+          ),
       ]);
       if (!mounted) return;
       setState(() => _setOptions(results[0].items, results[1].items));
@@ -242,10 +261,14 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
 
   Widget _branchField() {
     const decoration = InputDecoration(labelText: 'Branch');
-    if (_branches.length == 1) {
+    final selectedBranch = _branches
+        .where((branch) => attendanceRecordId(branch['id']) == _branchId)
+        .firstOrNull;
+    if (_branches.length == 1 ||
+        (_rosterMember != null && selectedBranch != null)) {
       return InputDecorator(
         decoration: decoration,
-        child: Text(_branches.single['name']?.toString() ?? 'Branch'),
+        child: Text(selectedBranch?['name']?.toString() ?? 'Branch'),
       );
     }
     return DropdownButtonFormField<int>(
@@ -284,6 +307,20 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
         padding: EdgeInsets.all(20),
         child: Text('No branches are available for manual check-in.'),
       );
+    } else if (_member == null && _rosterMember != null) {
+      content = ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          MemberSheetRecipient(member: _rosterMember!),
+          const SizedBox(height: 16),
+          const EmptyState(
+            title: 'Member branch unavailable',
+            message:
+                'Switch to the member’s branch before recording attendance.',
+            icon: Icons.storefront_outlined,
+          ),
+        ],
+      );
     } else if (_member == null) {
       content = AttendanceMemberList(
         key: ValueKey(_branchId),
@@ -300,48 +337,65 @@ class _ManualCheckInSheetState extends State<_ManualCheckInSheet> {
         title: 'Manual check-in',
         busy: _saving,
         sections: [
-          AttendanceMemberField(
-            member: _member,
-            onTap: _saving
-                ? null
-                : () => setState(() {
-                    _member = null;
-                    _saveError = null;
-                  }),
-          ),
-          const SizedBox(height: 16),
-          _branchField(),
-          const SizedBox(height: 16),
-          InputDecorator(
-            decoration: const InputDecoration(
-              labelText: 'Check-in time',
-              contentPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            ),
-            child: ListTile(
-              enabled: !_saving,
-              onTap: _saving ? null : _pickCheckIn,
-              leading: const Icon(Icons.schedule_rounded),
-              title: Text(
-                time == null ? 'Now' : DateFormat.yMMMd().add_jm().format(time),
-              ),
-              trailing: time == null
+          if (_rosterMember != null)
+            MemberSheetRecipient(member: _member!)
+          else
+            AttendanceMemberField(
+              member: _member,
+              onTap: _saving
                   ? null
-                  : IconButton(
-                      tooltip: 'Use current time',
-                      onPressed: _saving
-                          ? null
-                          : () => setState(() => _checkIn = null),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
+                  : () => setState(() {
+                      _member = null;
+                      _saveError = null;
+                    }),
             ),
-          ),
           const SizedBox(height: 16),
-          TextField(
-            controller: _notes,
-            enabled: !_saving,
-            minLines: 2,
-            maxLines: 3,
-            decoration: const InputDecoration(labelText: 'Notes (optional)'),
+          MemberSheetPanel(
+            title: 'Check-in details',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                _branchField(),
+                InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Check-in time',
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 4,
+                    ),
+                  ),
+                  child: ListTile(
+                    enabled: !_saving,
+                    onTap: _saving ? null : _pickCheckIn,
+                    leading: const Icon(Icons.schedule_rounded),
+                    title: Text(
+                      time == null
+                          ? 'Now'
+                          : DateFormat.yMMMd().add_jm().format(time),
+                    ),
+                    trailing: time == null
+                        ? null
+                        : IconButton(
+                            tooltip: 'Use current time',
+                            onPressed: _saving
+                                ? null
+                                : () => setState(() => _checkIn = null),
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                  ),
+                ),
+                TextField(
+                  controller: _notes,
+                  enabled: !_saving,
+                  minLines: 2,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Notes (optional)',
+                  ),
+                ),
+              ],
+            ),
           ),
           if (_saveError != null) ...[
             const SizedBox(height: 12),

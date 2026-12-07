@@ -7,8 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/user_facing_error.dart';
 import '../../core/widgets/common_widgets.dart';
 import 'admin_repository.dart';
-import 'attendance_entry_card.dart';
-import 'attendance_member_picker.dart';
+import 'member_task_sheet.dart';
 import 'team_roster_summary.dart';
 
 Map<String, dynamic> _planMap(Object? value) =>
@@ -66,17 +65,22 @@ int _billingPeriodMultiplier(String period) {
   };
 }
 
-String _billingCadenceLabel(Map<String, dynamic> plan) {
-  final billingType =
-      (plan['billing_type']?.toString() ?? 'paid').trim().toLowerCase();
-  final period =
-      (plan['billing_period']?.toString() ?? 'month').trim().toLowerCase();
+String _billingCadenceLabel(
+  Map<String, dynamic> plan, {
+  bool includeTier = true,
+}) {
+  final billingType = (plan['billing_type']?.toString() ?? 'paid')
+      .trim()
+      .toLowerCase();
+  final period = (plan['billing_period']?.toString() ?? 'month')
+      .trim()
+      .toLowerCase();
   final count = (_planInt(plan['billing_interval_count']) ?? 1).clamp(1, 24);
   final days = _planInt(plan['duration_days']) ?? 0;
 
   if (period == 'custom') {
     final base = days > 0 ? '$days-day custom' : 'Custom cycle';
-    return billingType == 'free' ? '$base (Free)' : base;
+    return includeTier && billingType == 'free' ? '$base (Free)' : base;
   }
 
   final unit = switch (period) {
@@ -88,7 +92,7 @@ String _billingCadenceLabel(Map<String, dynamic> plan) {
     _ => 'Standard',
   };
 
-  return billingType == 'free' ? '$unit · Free tier' : unit;
+  return includeTier && billingType == 'free' ? '$unit · Free tier' : unit;
 }
 
 String _planBranchLabel(
@@ -110,9 +114,18 @@ String _planBranchLabel(
   return 'Branch #$branchId';
 }
 
+bool _isActivePlan(Map<String, dynamic> plan) =>
+    (plan['status']?.toString() ?? 'active').toLowerCase() == 'active';
+
+bool _isFreePlan(Map<String, dynamic> plan) =>
+    plan['billing_type']?.toString().toLowerCase() == 'free';
+
+Color _planAccent(Map<String, dynamic> plan) =>
+    _isFreePlan(plan) ? AppColors.success : AppColors.primaryBright;
+
 enum _PlanStageTab { all, active, inactive }
 
-enum _PlanCardAction { details, edit, toggleStatus }
+enum _PlanCardAction { edit, toggleStatus }
 
 enum _PlanPtFilter { all, included, standard }
 
@@ -195,11 +208,14 @@ class _GymMembershipPlansWorkspaceState
                 total: 0,
               ),
             ),
-        widget.repository.fetchGymProfile().catchError((_) => const <String, dynamic>{}),
+        widget.repository.fetchGymProfile().catchError(
+          (_) => const <String, dynamic>{},
+        ),
       ]);
 
       if (!mounted) return;
-      final plansResponse = results[0] as PaginatedResponse<Map<String, dynamic>>;
+      final plansResponse =
+          results[0] as PaginatedResponse<Map<String, dynamic>>;
       final branchesResponse =
           results[1] as PaginatedResponse<Map<String, dynamic>>;
       final gymProfile = Map<String, dynamic>.from(
@@ -245,8 +261,8 @@ class _GymMembershipPlansWorkspaceState
       }
 
       if (_billingTypeFilter.isNotEmpty) {
-        final billingType =
-            (plan['billing_type']?.toString() ?? 'paid').toLowerCase();
+        final billingType = (plan['billing_type']?.toString() ?? 'paid')
+            .toLowerCase();
         if (billingType != _billingTypeFilter) return false;
       }
 
@@ -278,9 +294,15 @@ class _GymMembershipPlansWorkspaceState
     }).toList();
   }
 
+  bool get _hasCatalogFilters =>
+      _searchController.text.trim().isNotEmpty ||
+      _activeFilterCount > 0 ||
+      _selectedTab != _PlanStageTab.all;
+
   void _clearSearchAndFilters() {
     _searchController.clear();
     setState(() {
+      _selectedTab = _PlanStageTab.all;
       _branchScopeFilter = null;
       _billingTypeFilter = '';
       _ptFilter = _PlanPtFilter.all;
@@ -295,15 +317,17 @@ class _GymMembershipPlansWorkspaceState
     final applied = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.surfaceSoft,
+      useSafeArea: true,
+      backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
       ),
       builder: (sheetContext) => StatefulBuilder(
         builder: (context, updateSheet) {
           final theme = Theme.of(context).textTheme;
-          final validBranches =
-              _branches.where((b) => _planInt(b['id']) != null).toList();
+          final validBranches = _branches
+              .where((b) => _planInt(b['id']) != null)
+              .toList();
           return SafeArea(
             top: false,
             child: Padding(
@@ -328,7 +352,9 @@ class _GymMembershipPlansWorkspaceState
                             ),
                           ),
                         ),
-                        const AdminSheetCloseButton(),
+                        const AdminSheetCloseButton(
+                          tooltip: 'Close plan filters',
+                        ),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -351,9 +377,7 @@ class _GymMembershipPlansWorkspaceState
                         for (final branch in validBranches)
                           DropdownMenuItem(
                             value: _planInt(branch['id'])!,
-                            child: Text(
-                              _planText(branch['name']) ?? 'Branch',
-                            ),
+                            child: Text(_planText(branch['name']) ?? 'Branch'),
                           ),
                       ],
                       onChanged: (value) => updateSheet(
@@ -504,16 +528,17 @@ class _GymMembershipPlansWorkspaceState
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (_) => _MembershipPlanDetailSheet(
+      clipBehavior: Clip.antiAlias,
+      builder: (sheetContext) => _MembershipPlanDetailSheet(
         plan: plan,
         branches: _branches,
         canManage: _canManagePlans,
         onEdit: () async {
-          Navigator.of(context).pop();
+          Navigator.of(sheetContext).pop();
           await _openEditPlan(plan);
         },
         onToggleStatus: () async {
-          Navigator.of(context).pop();
+          Navigator.of(sheetContext).pop();
           await _confirmTogglePlanStatus(plan);
         },
       ),
@@ -554,9 +579,7 @@ class _GymMembershipPlansWorkspaceState
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-            content: Text(
-              isActive ? 'Plan deactivated.' : 'Plan activated.',
-            ),
+            content: Text(isActive ? 'Plan deactivated.' : 'Plan activated.'),
           ),
         );
       await _loadWorkspace();
@@ -574,70 +597,92 @@ class _GymMembershipPlansWorkspaceState
 
   Widget _buildOverview(BuildContext context, int filteredCount) {
     final theme = Theme.of(context).textTheme;
-    final waiting = _loading && _plans.isEmpty;
-
-    final totalCount = waiting ? null : _plans.length;
-    final activeCount = waiting
-        ? null
-        : _plans
-              .where(
-                (p) =>
-                    (p['status']?.toString() ?? 'active').toLowerCase() ==
-                    'active',
-              )
-              .length;
-    final enrollmentCount = waiting
-        ? null
-        : _plans.fold<int>(
-            0,
-            (sum, p) => sum + (_planInt(p['active_subscriptions_count']) ?? 0),
-          );
-
+    final hasData =
+        !_permissionDenied &&
+        ((!_loading && _error == null) || _plans.isNotEmpty);
+    final totals = _plans.map(
+      (plan) => _planInt(plan['member_memberships_count']),
+    );
+    final activeEnrollments = _plans.map(
+      (plan) => _planInt(plan['active_subscriptions_count']),
+    );
+    final hasTotals = totals.every((value) => value != null);
+    final hasActiveEnrollments =
+        !hasTotals && activeEnrollments.every((value) => value != null);
+    final countSource = hasTotals ? totals : activeEnrollments;
+    final count = hasData && (hasTotals || hasActiveEnrollments)
+        ? countSource.fold(0, (sum, value) => sum + value!)
+        : null;
+    final hasFilters = _hasCatalogFilters;
     final sectionTitle = switch (_selectedTab) {
       _PlanStageTab.all => 'Plan catalog',
       _PlanStageTab.active => 'Active plans',
       _PlanStageTab.inactive => 'Inactive plans',
     };
 
-    final hasQueryOrFilter =
-        _searchController.text.trim().isNotEmpty || _activeFilterCount > 0;
-    final countSubtitle = waiting
-        ? 'Syncing plans…'
-        : hasQueryOrFilter
-        ? '$filteredCount matching of ${_plans.length} plans'
-        : '${_plans.length} total plans';
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
       children: [
-        TeamRosterSummary(
-          metrics: {
-            'Total plans': totalCount,
-            'Active': activeCount,
-            'Enrollments': enrollmentCount,
-          },
+        _PlanSurface(
+          padding: const EdgeInsets.only(top: 8),
+          child: TeamRosterSummary(
+            metrics: {
+              'Total plans': hasData ? _plans.length : null,
+              'Active': hasData ? _plans.where(_isActivePlan).length : null,
+              hasActiveEnrollments ? 'Active enrollments' : 'Enrollments':
+                  count,
+            },
+          ),
         ),
-        const Divider(height: 1, color: AppColors.stroke),
-        if (_canManagePlans) ...[
-          const SizedBox(height: 12),
+        if (_canManagePlans)
           GradientButton(
             label: 'Create plan',
             icon: Icons.add_rounded,
             expanded: true,
             onPressed: _busy ? null : _openCreatePlan,
           ),
-        ],
-        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _searchController,
+                onChanged: (_) => setState(() {}),
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  labelText: 'Search plans',
+                  hintText: 'Name, branch, or billing cycle',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: _searchController.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () => setState(_searchController.clear),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            AdminHeaderActionButton(
+              icon: _activeFilterCount > 0
+                  ? Icons.filter_alt_rounded
+                  : Icons.tune_rounded,
+              tooltip: 'Filter plans',
+              count: _activeFilterCount,
+              onTap: () {
+                FocusScope.of(context).unfocus();
+                _openFilterSheet();
+              },
+            ),
+          ],
+        ),
         AtlasPillTabBar(
           surface: AppColors.surfaceOverlay,
           borderColor: AppColors.stroke,
           expand: true,
           children: [
-            _buildStageTab(
-              _PlanStageTab.all,
-              'All',
-              Icons.layers_rounded,
-            ),
+            _buildStageTab(_PlanStageTab.all, 'All', Icons.layers_outlined),
             _buildStageTab(
               _PlanStageTab.active,
               'Active',
@@ -650,68 +695,29 @@ class _GymMembershipPlansWorkspaceState
             ),
           ],
         ),
-        const SizedBox(height: 14),
         Row(
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(sectionTitle, style: theme.titleLarge),
-                  const SizedBox(height: 2),
-                  Text(countSubtitle, style: theme.bodySmall),
-                ],
+            Expanded(child: Text(sectionTitle, style: theme.titleLarge)),
+            if (hasData) ...[
+              const SizedBox(width: 8),
+              Text(
+                '$filteredCount ${filteredCount == 1 ? 'plan' : 'plans'}',
+                textAlign: TextAlign.end,
+                style: theme.bodySmall,
               ),
-            ),
-            if (hasQueryOrFilter)
+            ],
+            if (hasFilters)
               TextButton(
                 onPressed: _clearSearchAndFilters,
                 child: const Text('Reset'),
               ),
           ],
         ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _searchController,
-                onChanged: (_) => setState(() {}),
-                textInputAction: TextInputAction.search,
-                decoration: InputDecoration(
-                  hintText: 'Search plans, branch, cycle…',
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: _searchController.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: 'Clear search',
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() {});
-                          },
-                          icon: const Icon(Icons.close_rounded, size: 18),
-                        ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            AdminHeaderActionButton(
-              icon: Icons.tune_rounded,
-              tooltip: 'Filter plans',
-              count: _activeFilterCount,
-              onTap: _openFilterSheet,
-            ),
-          ],
-        ),
       ],
     );
   }
 
-  AtlasPillTab _buildStageTab(
-    _PlanStageTab tab,
-    String label,
-    IconData icon,
-  ) {
+  AtlasPillTab _buildStageTab(_PlanStageTab tab, String label, IconData icon) {
     return AtlasPillTab(
       label: label,
       icon: icon,
@@ -725,245 +731,370 @@ class _GymMembershipPlansWorkspaceState
   }
 
   Widget _buildPlanCard(BuildContext context, Map<String, dynamic> plan) {
-    final theme = Theme.of(context).textTheme;
-    final status = (plan['status']?.toString() ?? 'active').toLowerCase();
-    final isActive = status == 'active';
-    final billingType =
-        (plan['billing_type']?.toString() ?? 'paid').toLowerCase();
-    final isFree = billingType == 'free';
-    final ptIncluded = _planBool(plan['pt_included']);
-    final durationDays = _planInt(plan['duration_days']) ?? 0;
-    final subscriptionsCount =
-        _planInt(plan['active_subscriptions_count']) ?? 0;
-    final joiningFee = _planDouble(plan['joining_fee']);
-    final branchLabel = _planBranchLabel(plan, _branches);
-    final cadenceLabel = _billingCadenceLabel(plan);
-    final description = _planText(plan['description']);
-
-    final priceDisplay =
-        isFree ? 'Free' : _formatPlanPrice(plan['plan_price']);
-    final durationDisplay = durationDays > 0 ? '$durationDays d' : '--';
-
-    return AttendanceEntryCard(
-      icon: ptIncluded
-          ? Icons.workspace_premium_rounded
-          : Icons.card_membership_rounded,
-      title: _planText(plan['name']) ?? 'Untitled plan',
-      subtitle: '$branchLabel · $cadenceLabel',
-      badge: StatusBadge(label: isActive ? 'Active' : 'Inactive'),
-      onTap: () => _openPlanDetails(plan),
-      trailing: PopupMenuButton<_PlanCardAction>(
-        tooltip: 'Plan actions',
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-        icon: const Icon(
-          Icons.more_horiz_rounded,
-          color: AppColors.textSecondary,
-        ),
-        onSelected: (action) {
-          switch (action) {
-            case _PlanCardAction.details:
-              _openPlanDetails(plan);
-            case _PlanCardAction.edit:
-              _openEditPlan(plan);
-            case _PlanCardAction.toggleStatus:
-              _confirmTogglePlanStatus(plan);
-          }
-        },
-        itemBuilder: (context) => [
-          const PopupMenuItem(
-            value: _PlanCardAction.details,
-            child: Row(
-              children: [
-                Icon(Icons.visibility_outlined, size: 18),
-                SizedBox(width: 10),
-                Text('View details'),
-              ],
-            ),
-          ),
-          if (_canManagePlans)
-            const PopupMenuItem(
-              value: _PlanCardAction.edit,
-              child: Row(
-                children: [
-                  Icon(Icons.edit_outlined, size: 18),
-                  SizedBox(width: 10),
-                  Text('Edit plan'),
-                ],
-              ),
-            ),
-          if (_canManagePlans)
-            PopupMenuItem(
-              value: _PlanCardAction.toggleStatus,
-              child: Row(
-                children: [
-                  Icon(
-                    isActive
-                        ? Icons.pause_circle_outline_rounded
-                        : Icons.play_circle_outline_rounded,
-                    size: 18,
-                    color: isActive ? AppColors.error : AppColors.success,
-                  ),
-                  const SizedBox(width: 10),
-                  Text(isActive ? 'Deactivate' : 'Activate'),
-                ],
-              ),
-            ),
-        ],
-      ),
-      details: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceSoft,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: AppColors.stroke.withValues(alpha: 0.7),
-              ),
-            ),
-            child: IntrinsicHeight(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _PlanCardMetric(label: 'Price', value: priceDisplay),
-                  ),
-                  const VerticalDivider(
-                    width: 16,
-                    thickness: 1,
-                    color: AppColors.stroke,
-                  ),
-                  Expanded(
-                    child: _PlanCardMetric(
-                      label: 'Duration',
-                      value: durationDisplay,
-                    ),
-                  ),
-                  const VerticalDivider(
-                    width: 16,
-                    thickness: 1,
-                    color: AppColors.stroke,
-                  ),
-                  Expanded(
-                    child: _PlanCardMetric(
-                      label: 'Members',
-                      value: '$subscriptionsCount',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              _PlanTagPill(
-                icon: isFree
-                    ? Icons.card_giftcard_rounded
-                    : Icons.payments_outlined,
-                label: isFree ? 'Free tier' : 'Paid plan',
-                highlighted: false,
-              ),
-              if (ptIncluded)
-                const _PlanTagPill(
-                  icon: Icons.fitness_center_rounded,
-                  label: 'PT included',
-                  highlighted: true,
-                ),
-              if (!isFree && joiningFee > 0)
-                _PlanTagPill(
-                  icon: Icons.receipt_long_outlined,
-                  label: 'Joining ${_formatPlanPrice(joiningFee)}',
-                  highlighted: false,
-                ),
-            ],
-          ),
-          if (description != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              description,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.bodySmall?.copyWith(color: AppColors.textSecondary),
-            ),
-          ],
-        ],
-      ),
+    return _MembershipPlanCard(
+      plan: plan,
+      branchLabel: _planBranchLabel(plan, _branches),
+      canManage: _canManagePlans,
+      busy: _busy,
+      onDetails: () => _openPlanDetails(plan),
+      onEdit: () => _openEditPlan(plan),
+      onToggleStatus: () => _confirmTogglePlanStatus(plan),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final filteredPlans = _filteredPlans();
-    final hasActiveFilters =
-        _searchController.text.trim().isNotEmpty || _activeFilterCount > 0;
+    final hasActiveFilters = _hasCatalogFilters;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-      child: RefreshIndicator(
-        onRefresh: _loadWorkspace,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
+    return RefreshIndicator(
+      onRefresh: _loadWorkspace,
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(
+            child: _buildOverview(context, filteredPlans.length),
+          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 14)),
+          if (_loading && _plans.isEmpty)
+            const SliverToBoxAdapter(
+              child: LoadingState(label: 'Loading membership plans…'),
+            )
+          else if (_permissionDenied)
+            const SliverToBoxAdapter(
+              child: EmptyState(
+                title: 'Membership plans restricted',
+                message:
+                    'Your current role does not have permission to view gym membership plans.',
+                icon: Icons.lock_outline_rounded,
+              ),
+            )
+          else if (_error != null)
             SliverToBoxAdapter(
-              child: _buildOverview(context, filteredPlans.length),
+              child: ErrorState(message: _error!, onRetry: _loadWorkspace),
+            )
+          else if (filteredPlans.isEmpty)
+            SliverToBoxAdapter(
+              child: EmptyState(
+                title: hasActiveFilters
+                    ? 'No membership plans match'
+                    : 'No membership plans yet',
+                message: hasActiveFilters
+                    ? 'Try adjusting the search text, tab, or filter selections.'
+                    : 'Create your first gym membership plan to start enrolling members.',
+                icon: Icons.card_membership_rounded,
+                action: hasActiveFilters
+                    ? OutlinedButton(
+                        onPressed: _clearSearchAndFilters,
+                        child: const Text('Clear filters'),
+                      )
+                    : (_canManagePlans
+                          ? GradientButton(
+                              label: 'Create plan',
+                              icon: Icons.add_rounded,
+                              onPressed: _openCreatePlan,
+                            )
+                          : null),
+              ),
+            )
+          else
+            SliverLayoutBuilder(
+              builder: (context, constraints) {
+                final columns =
+                    constraints.crossAxisExtent >= 700 &&
+                        MediaQuery.textScalerOf(context).scale(14) <= 18
+                    ? 2
+                    : 1;
+                return SliverList.builder(
+                  itemCount: (filteredPlans.length + columns - 1) ~/ columns,
+                  itemBuilder: (context, index) {
+                    final start = index * columns;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (var column = 0; column < columns; column++) ...[
+                            if (column > 0) const SizedBox(width: 16),
+                            Expanded(
+                              child: start + column < filteredPlans.length
+                                  ? _buildPlanCard(
+                                      context,
+                                      filteredPlans[start + column],
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
             ),
-            const SliverToBoxAdapter(child: SizedBox(height: 14)),
-            if (_loading && _plans.isEmpty)
-              const SliverToBoxAdapter(
-                child: LoadingState(label: 'Loading membership plans…'),
-              )
-            else if (_permissionDenied)
-              const SliverToBoxAdapter(
-                child: EmptyState(
-                  title: 'Membership plans restricted',
-                  message:
-                      'Your current role does not have permission to view gym membership plans.',
-                  icon: Icons.lock_outline_rounded,
+          const SliverToBoxAdapter(child: SizedBox(height: 12)),
+        ],
+      ),
+    );
+  }
+}
+
+class _MembershipPlanCard extends StatelessWidget {
+  const _MembershipPlanCard({
+    required this.plan,
+    required this.branchLabel,
+    required this.canManage,
+    required this.busy,
+    required this.onDetails,
+    required this.onEdit,
+    required this.onToggleStatus,
+  });
+
+  final Map<String, dynamic> plan;
+  final String branchLabel;
+  final bool canManage;
+  final bool busy;
+  final VoidCallback onDetails;
+  final VoidCallback onEdit;
+  final VoidCallback onToggleStatus;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final title = _planText(plan['name']) ?? 'Untitled plan';
+    final description = _planText(plan['description']);
+    final hasTraining = _planBool(plan['pt_included']);
+    final active = _isActivePlan(plan);
+    return _PlanSurface(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 16,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onDetails,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 16,
+              children: [
+                _PlanIdentity(
+                  plan: plan,
+                  branchLabel: branchLabel,
+                  titleStyle: theme.textTheme.titleLarge,
                 ),
-              )
-            else if (_error != null && _plans.isEmpty)
-              SliverToBoxAdapter(
-                child: ErrorState(
-                  message: _error!,
-                  onRetry: _loadWorkspace,
-                ),
-              )
-            else if (filteredPlans.isEmpty)
-              SliverToBoxAdapter(
-                child: EmptyState(
-                  title: hasActiveFilters
-                      ? 'No membership plans match'
-                      : 'No membership plans yet',
-                  message: hasActiveFilters
-                      ? 'Try adjusting the search text, tab, or filter selections.'
-                      : 'Create your first gym membership plan to start enrolling members.',
-                  icon: Icons.card_membership_rounded,
-                  action: hasActiveFilters
-                      ? OutlinedButton(
-                          onPressed: _clearSearchAndFilters,
-                          child: const Text('Clear filters'),
-                        )
-                      : (_canManagePlans
-                            ? GradientButton(
-                                label: 'Create plan',
-                                icon: Icons.add_rounded,
-                                onPressed: _openCreatePlan,
-                              )
-                            : null),
-                ),
-              )
-            else
-              SliverList.builder(
-                itemCount: filteredPlans.length,
-                itemBuilder: (context, index) => Padding(
-                  padding: EdgeInsets.only(
-                    bottom: index == filteredPlans.length - 1 ? 28 : 12,
+                MembershipPlanPricePreview(plan: plan),
+                _PlanFacts(plan: plan),
+                if (hasTraining || description != null)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 8,
+                    children: [
+                      if (hasTraining)
+                        const _PlanTagPill(
+                          icon: Icons.fitness_center_rounded,
+                          label: 'PT included',
+                          highlighted: true,
+                        ),
+                      if (description != null)
+                        Text(
+                          description,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                    ],
                   ),
-                  child: _buildPlanCard(context, filteredPlans[index]),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: AppColors.stroke),
+          Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: onDetails,
+                    iconAlignment: IconAlignment.end,
+                    icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                    label: const Text('View details'),
+                  ),
+                ),
+              ),
+              if (canManage)
+                PopupMenuButton<_PlanCardAction>(
+                  tooltip: 'Plan actions for $title',
+                  enabled: !busy,
+                  icon: const Icon(Icons.more_horiz_rounded),
+                  onSelected: (action) {
+                    switch (action) {
+                      case _PlanCardAction.edit:
+                        onEdit();
+                      case _PlanCardAction.toggleStatus:
+                        onToggleStatus();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
+                      value: _PlanCardAction.edit,
+                      child: Text('Edit plan'),
+                    ),
+                    PopupMenuItem(
+                      value: _PlanCardAction.toggleStatus,
+                      child: Text(active ? 'Deactivate' : 'Activate'),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlanSurface extends StatelessWidget {
+  const _PlanSurface({
+    required this.child,
+    this.padding = const EdgeInsets.fromLTRB(16, 16, 16, 8),
+  });
+
+  final Widget child;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).colorScheme.surface,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(20),
+      side: const BorderSide(color: AppColors.stroke),
+    ),
+    child: Padding(padding: padding, child: child),
+  );
+}
+
+class _PlanIdentity extends StatelessWidget {
+  const _PlanIdentity({
+    required this.plan,
+    required this.branchLabel,
+    required this.titleStyle,
+  });
+
+  final Map<String, dynamic> plan;
+  final String branchLabel;
+  final TextStyle? titleStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final active = _isActivePlan(plan);
+    final accent = _planAccent(plan);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ExcludeSemantics(
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              _planBool(plan['pt_included'])
+                  ? Icons.fitness_center_rounded
+                  : Icons.card_membership_outlined,
+              color: accent,
+              size: 22,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 6,
+            children: [
+              Text(
+                _planText(plan['name']) ?? 'Untitled plan',
+                style: titleStyle,
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    branchLabel,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  _PlanTagPill(
+                    label: active ? 'Active' : 'Inactive',
+                    icon: active
+                        ? Icons.check_circle_outline_rounded
+                        : Icons.pause_circle_outline_rounded,
+                    highlighted: active,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class MembershipPlanPricePreview extends StatelessWidget {
+  const MembershipPlanPricePreview({super.key, required this.plan});
+  final Map<String, dynamic> plan;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final accent = _planAccent(plan);
+    final free = _isFreePlan(plan);
+    final price = _planText(plan['plan_price']) == null
+        ? '—'
+        : _formatPlanPrice(plan['plan_price']);
+    final joining = _planDouble(plan['joining_fee']);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(accent.withValues(alpha: 0.06), colors.surface),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 4,
+          children: [
+            Text(
+              free ? 'Free tier' : price,
+              style: theme.textTheme.headlineMedium?.copyWith(
+                color: colors.onSurface,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+            Text(
+              _billingCadenceLabel(plan, includeTier: false),
+              style: theme.textTheme.bodyMedium,
+            ),
+            if (!free && joining > 0)
+              Text(
+                '+ ${_formatPlanPrice(joining)} joining fee',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: AppColors.textSecondary,
                 ),
               ),
           ],
@@ -973,8 +1104,56 @@ class _GymMembershipPlansWorkspaceState
   }
 }
 
-class _PlanCardMetric extends StatelessWidget {
-  const _PlanCardMetric({required this.label, required this.value});
+class _PlanFacts extends StatelessWidget {
+  const _PlanFacts({required this.plan});
+  final Map<String, dynamic> plan;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = _planInt(plan['duration_days']);
+    final total = _planInt(plan['member_memberships_count']);
+    final active = _planInt(plan['active_subscriptions_count']);
+    final facts = [
+      _PlanFact(
+        label: 'Duration',
+        value: duration == null || duration <= 0
+            ? '—'
+            : '$duration ${duration == 1 ? 'day' : 'days'}',
+      ),
+      _PlanFact(
+        label: total == null && active != null
+            ? 'Active enrollments'
+            : 'Enrollments',
+        value: (total ?? active)?.toString() ?? '—',
+      ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 224 ||
+            MediaQuery.textScalerOf(context).scale(14) > 19) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 12,
+            children: facts,
+          );
+        }
+        return IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: facts.first),
+              const VerticalDivider(width: 24, color: AppColors.stroke),
+              Expanded(child: facts.last),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _PlanFact extends StatelessWidget {
+  const _PlanFact({required this.label, required this.value});
 
   final String label;
   final String value;
@@ -983,28 +1162,14 @@ class _PlanCardMetric extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     return Column(
-      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 2,
       children: [
         Text(
           label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.bodySmall?.copyWith(
-            color: AppColors.textMuted,
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-          ),
+          style: theme.bodySmall?.copyWith(color: AppColors.textSecondary),
         ),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.titleSmall?.copyWith(
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
+        Text(value, style: theme.titleMedium),
       ],
     );
   }
@@ -1129,238 +1294,76 @@ class _MembershipPlanDetailSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context).textTheme;
-    final status = (plan['status']?.toString() ?? 'active').toLowerCase();
-    final isActive = status == 'active';
-    final billingType =
-        (plan['billing_type']?.toString() ?? 'paid').toLowerCase();
-    final isFree = billingType == 'free';
-    final ptIncluded = _planBool(plan['pt_included']);
-    final durationDays = _planInt(plan['duration_days']) ?? 0;
-    final intervalCount = _planInt(plan['billing_interval_count']) ?? 1;
-    final period =
-        (plan['billing_period']?.toString() ?? 'month').trim().toLowerCase();
-    final enrollments = _planInt(plan['active_subscriptions_count']) ?? 0;
-    final branchLabel = _planBranchLabel(plan, branches);
-    final cadenceLabel = _billingCadenceLabel(plan);
+    final theme = Theme.of(context);
+    final active = _isActivePlan(plan);
+    final code = _planText(plan['code']);
     final description = _planText(plan['description']);
-    final planCode = _planText(plan['code']);
 
-    return AttendanceSheetFrame(
+    return MemberTaskSheet(
       title: 'Plan details',
-      child: Column(
-        children: [
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+      sections: [
+        _PlanSurface(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 16,
+            children: [
+              _PlanIdentity(
+                plan: plan,
+                branchLabel: _planBranchLabel(plan, branches),
+                titleStyle: theme.textTheme.headlineSmall,
+              ),
+              MembershipPlanPricePreview(plan: plan),
+              _PlanFacts(plan: plan),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _PlanSurface(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: [
+              Text('Plan features', style: theme.textTheme.titleMedium),
+              _DetailInfoRow(
+                label: 'Personal training',
+                value: _planBool(plan['pt_included'])
+                    ? 'Included'
+                    : 'Not included',
+              ),
+              if (code != null) _DetailInfoRow(label: 'Plan code', value: code),
+              if (description != null) ...[
+                const Divider(height: 12, color: AppColors.stroke),
+                Text(description, style: theme.textTheme.bodyMedium),
+              ],
+            ],
+          ),
+        ),
+      ],
+      footer: canManage
+          ? OverflowBar(
+              alignment: MainAxisAlignment.end,
+              overflowAlignment: OverflowBarAlignment.end,
+              spacing: 12,
+              overflowSpacing: 8,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceSoft,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: AppColors.stroke),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 48),
                   ),
-                  child: Row(
-                    children: [
-                      AttendanceEntryIcon(
-                        icon: ptIncluded
-                            ? Icons.workspace_premium_rounded
-                            : Icons.card_membership_rounded,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _planText(plan['name']) ?? 'Untitled plan',
-                              style: theme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              '$branchLabel · $cadenceLabel',
-                              style: theme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      StatusBadge(label: isActive ? 'Active' : 'Inactive'),
-                    ],
-                  ),
+                  onPressed: onToggleStatus,
+                  child: Text(active ? 'Deactivate' : 'Activate'),
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _DetailMetricTile(
-                        label: 'Plan price',
-                        value: isFree
-                            ? 'Free'
-                            : _formatPlanPrice(plan['plan_price']),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _DetailMetricTile(
-                        label: 'Joining fee',
-                        value: isFree
-                            ? 'Rs 0'
-                            : _formatPlanPrice(plan['joining_fee']),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _DetailMetricTile(
-                        label: 'Duration',
-                        value: durationDays > 0 ? '$durationDays days' : '--',
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _DetailMetricTile(
-                        label: 'Active members',
-                        value: '$enrollments',
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                Text('Plan configuration', style: theme.titleMedium),
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: AppColors.stroke),
-                  ),
-                  child: Column(
-                    children: [
-                      _DetailInfoRow(label: 'Branch scope', value: branchLabel),
-                      const Divider(height: 18, color: AppColors.stroke),
-                      _DetailInfoRow(
-                        label: 'Billing type',
-                        value: isFree ? 'Free tier' : 'Paid subscription',
-                      ),
-                      const Divider(height: 18, color: AppColors.stroke),
-                      _DetailInfoRow(
-                        label: 'Billing period',
-                        value:
-                            '$intervalCount × ${period.isEmpty ? 'custom' : period}',
-                      ),
-                      const Divider(height: 18, color: AppColors.stroke),
-                      _DetailInfoRow(
-                        label: 'Personal training',
-                        value: ptIncluded ? 'Included' : 'Not included',
-                      ),
-                      if (planCode != null) ...[
-                        const Divider(height: 18, color: AppColors.stroke),
-                        _DetailInfoRow(label: 'Plan code', value: planCode),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Text('Description', style: theme.titleMedium),
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceSoft,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.stroke),
-                  ),
-                  child: Text(
-                    description ?? 'No plan description added yet.',
-                    style: theme.bodyMedium?.copyWith(
-                      color: description == null
-                          ? AppColors.textMuted
-                          : AppColors.textPrimary,
-                    ),
-                  ),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+                  onPressed: onEdit,
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  label: const Text('Edit plan'),
                 ),
               ],
-            ),
-          ),
-          if (canManage) ...[
-            const Divider(height: 1, color: AppColors.stroke),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 48),
-                        foregroundColor:
-                            isActive ? AppColors.error : AppColors.success,
-                      ),
-                      onPressed: onToggleStatus,
-                      child: Text(isActive ? 'Deactivate' : 'Activate'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: GradientButton(
-                      label: 'Edit plan',
-                      icon: Icons.edit_outlined,
-                      expanded: true,
-                      onPressed: onEdit,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _DetailMetricTile extends StatelessWidget {
-  const _DetailMetricTile({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context).textTheme;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceSoft,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.stroke),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: theme.bodySmall?.copyWith(
-              color: AppColors.textMuted,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-          ),
-        ],
-      ),
+            )
+          : null,
     );
   }
 }
@@ -1467,40 +1470,42 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
 
   bool get _isEditing => _planInt(widget.prefill['id']) != null;
 
-  bool get _canCreateGymWidePlan => const [
-    'gym_owner',
-    'platform_admin',
-  ].contains(widget.appUser.activeRole);
+  bool get _canCreateGymWidePlan =>
+      const ['gym_owner', 'platform_admin'].contains(widget.appUser.activeRole);
 
   @override
   void initState() {
     super.initState();
 
     final prefill = widget.prefill;
-    final rawBillingType =
-        (prefill['billing_type']?.toString() ?? 'paid').trim().toLowerCase();
+    final rawBillingType = (prefill['billing_type']?.toString() ?? 'paid')
+        .trim()
+        .toLowerCase();
     _billingType = rawBillingType == 'free' ? 'free' : 'paid';
 
-    final rawPeriod =
-        (prefill['billing_period']?.toString() ?? 'month').trim().toLowerCase();
-    _billingPeriod = const [
-      'day',
-      'week',
-      'month',
-      'quarter',
-      'year',
-      'custom',
-    ].contains(rawPeriod)
+    final rawPeriod = (prefill['billing_period']?.toString() ?? 'month')
+        .trim()
+        .toLowerCase();
+    _billingPeriod =
+        const [
+          'day',
+          'week',
+          'month',
+          'quarter',
+          'year',
+          'custom',
+        ].contains(rawPeriod)
         ? rawPeriod
         : 'month';
 
     _ptIncluded = _planBool(prefill['pt_included']);
-    final rawStatus =
-        (prefill['status']?.toString() ?? 'active').trim().toLowerCase();
+    final rawStatus = (prefill['status']?.toString() ?? 'active')
+        .trim()
+        .toLowerCase();
     _status = rawStatus == 'inactive' ? 'inactive' : 'active';
 
-    final intervalCount =
-        (_planInt(prefill['billing_interval_count']) ?? 1).clamp(1, 24);
+    final intervalCount = (_planInt(prefill['billing_interval_count']) ?? 1)
+        .clamp(1, 24);
     final prefillDuration = _planInt(prefill['duration_days']);
     final initialDuration = prefillDuration != null && prefillDuration > 0
         ? prefillDuration
@@ -1523,7 +1528,9 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
     );
     final prefillJoiningFee = _planDouble(prefill['joining_fee']);
     _joiningFeeController = TextEditingController(
-      text: prefillJoiningFee > 0 ? _formatNumericInput(prefillJoiningFee) : '0',
+      text: prefillJoiningFee > 0
+          ? _formatNumericInput(prefillJoiningFee)
+          : '0',
     );
 
     final prefillBranchMap = _planMap(prefill['branch']);
@@ -1532,7 +1539,9 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
         _planInt(prefillBranchMap['id']) ??
         (_isEditing
             ? null
-            : (_canCreateGymWidePlan ? null : widget.repository.activeBranchId));
+            : (_canCreateGymWidePlan
+                  ? null
+                  : widget.repository.activeBranchId));
 
     _gymProfile = widget.initialGymProfile;
     if (widget.initialBranches != null) {
@@ -1570,11 +1579,15 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
     });
     try {
       final results = await Future.wait<Object?>([
-        widget.repository.fetchCollection('/gym/branches', page: 1, perPage: 100),
+        widget.repository.fetchCollection(
+          '/gym/branches',
+          page: 1,
+          perPage: 100,
+        ),
         if (_gymProfile.isEmpty)
-          widget.repository
-              .fetchGymProfile()
-              .catchError((_) => const <String, dynamic>{})
+          widget.repository.fetchGymProfile().catchError(
+            (_) => const <String, dynamic>{},
+          )
         else
           Future<Map<String, dynamic>>.value(_gymProfile),
       ]);
@@ -1648,7 +1661,9 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
     }
 
     if (!_canCreateGymWidePlan && _selectedBranchId == null) {
-      setState(() => _submitError = 'Select a branch for this membership plan.');
+      setState(
+        () => _submitError = 'Select a branch for this membership plan.',
+      );
       return;
     }
 
@@ -1750,8 +1765,9 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
 
   Widget _buildBranchSection(BuildContext context) {
     final theme = Theme.of(context).textTheme;
-    final validBranches =
-        _branches.where((b) => _planInt(b['id']) != null).toList();
+    final validBranches = _branches
+        .where((b) => _planInt(b['id']) != null)
+        .toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2106,8 +2122,9 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
                       ? Icons.check_box_rounded
                       : Icons.check_box_outline_blank_rounded,
                   size: 22,
-                  color:
-                      _ptIncluded ? AppColors.primary : AppColors.strokeStrong,
+                  color: _ptIncluded
+                      ? AppColors.primary
+                      : AppColors.strokeStrong,
                 ),
               ],
             ),
@@ -2183,8 +2200,9 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
                           ? Icons.check_circle_rounded
                           : Icons.radio_button_unchecked_rounded,
                       size: 20,
-                      color:
-                          selected ? AppColors.primary : AppColors.strokeStrong,
+                      color: selected
+                          ? AppColors.primary
+                          : AppColors.strokeStrong,
                     ),
                   ],
                 ),
@@ -2200,66 +2218,42 @@ class _MembershipPlanFormSheetState extends State<_MembershipPlanFormSheet> {
   @override
   Widget build(BuildContext context) {
     final sheetTitle = _isEditing ? 'Edit plan' : 'Create plan';
-    return PopScope(
-      canPop: !_saving,
-      child: AttendanceSheetFrame(
-        title: sheetTitle,
-        busy: _saving,
-        child: Column(
-          children: [
-            Expanded(
-              child: Form(
-                key: _formKey,
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                  children: [
-                    _buildIdentitySection(context),
-                    const SizedBox(height: 20),
-                    const Divider(height: 1, color: AppColors.stroke),
-                    const SizedBox(height: 20),
-                    _buildBranchSection(context),
-                    const SizedBox(height: 20),
-                    const Divider(height: 1, color: AppColors.stroke),
-                    const SizedBox(height: 20),
-                    _buildBillingSection(context),
-                    const SizedBox(height: 20),
-                    const Divider(height: 1, color: AppColors.stroke),
-                    const SizedBox(height: 20),
-                    _buildPerksAndStatusSection(context),
-                    if (_submitError != null) ...[
-                      const SizedBox(height: 16),
-                      Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          _submitError!,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+    return MemberTaskSheet(
+      title: sheetTitle,
+      busy: _saving,
+      formKey: _formKey,
+      sections: [
+        for (final section in [
+          _buildIdentitySection(context),
+          _buildBranchSection(context),
+          _buildBillingSection(context),
+          _buildPerksAndStatusSection(context),
+        ]) ...[
+          _PlanSurface(padding: const EdgeInsets.all(16), child: section),
+          const SizedBox(height: 12),
+        ],
+        if (_submitError != null)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              _submitError!,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.error,
+                fontWeight: FontWeight.w600,
               ),
             ),
-            const Divider(height: 1, color: AppColors.stroke),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-              child: GradientButton(
-                label: _saving
-                    ? 'Saving…'
-                    : (_isEditing ? 'Save changes' : 'Create plan'),
-                icon: _isEditing ? Icons.check_rounded : Icons.add_rounded,
-                expanded: true,
-                loading: _saving,
-                onPressed: _saving || _loadingOptions || _optionsError != null
-                    ? null
-                    : _submit,
-              ),
-            ),
-          ],
-        ),
+          ),
+      ],
+      footer: GradientButton(
+        label: _saving
+            ? 'Saving…'
+            : (_isEditing ? 'Save changes' : 'Create plan'),
+        icon: _isEditing ? Icons.check_rounded : Icons.add_rounded,
+        expanded: true,
+        loading: _saving,
+        onPressed: _saving || _loadingOptions || _optionsError != null
+            ? null
+            : _submit,
       ),
     );
   }
