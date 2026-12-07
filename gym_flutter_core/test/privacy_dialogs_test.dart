@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gym_flutter_core/gym_flutter_core.dart';
 
 void main() {
-  testWidgets('privacy consent dialog separates account and optional choices', (
+  testWidgets('privacy consent page separates account and optional choices', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(375, 667));
@@ -13,7 +13,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: PrivacyConsentDialog(
+          body: PrivacyConsentPage(
             appName: 'Gym Atlas',
             items: const [
               {
@@ -38,9 +38,12 @@ void main() {
       ),
     );
 
-    expect(find.text('Account services'), findsOneWidget);
+    expect(find.text('Required for account access'), findsOneWidget);
     expect(find.text('Optional features'), findsOneWidget);
-    expect(find.text('1 of 1 on'), findsOneWidget);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isTrue,
+    );
 
     await tester.ensureVisible(find.text('Photos'));
     await tester.pumpAndSettle();
@@ -48,7 +51,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(withdrawn, ['photos']);
-    expect(find.text('0 of 1 on'), findsOneWidget);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isFalse,
+    );
 
     await tester.ensureVisible(find.text('Withdraw account consent'));
     await tester.pumpAndSettle();
@@ -59,7 +65,7 @@ void main() {
     expect(find.text('Keep account active'), findsOneWidget);
   });
 
-  testWidgets('privacy request dialog submits and refreshes history', (
+  testWidgets('privacy request page submits and refreshes history', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(667, 375));
@@ -70,7 +76,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: PrivacyRequestsDialog(
+          body: PrivacyRequestsPage(
             fetchRequests: () async {
               fetchCount++;
               if (fetchCount == 1) return const [];
@@ -91,22 +97,16 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(
-      find.text('No requests yet. New requests will appear here.'),
-      findsOneWidget,
-    );
+    expect(find.text('No requests yet'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Send request'));
+    await tester.tap(find.text('New request'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Send request'));
     await tester.pumpAndSettle();
 
     expect(submittedType, 'access');
-    expect(
-      find.text('Request sent. You can track its status below.'),
-      findsOneWidget,
-    );
+    expect(find.text('Privacy request sent.'), findsOneWidget);
     expect(find.text('Get a copy of my information'), findsWidgets);
-    expect(find.text('Pending'), findsOneWidget);
+    expect(find.textContaining('Pending'), findsOneWidget);
   });
 }

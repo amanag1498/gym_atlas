@@ -727,11 +727,11 @@ class _DietPlansWorkspaceState extends State<DietPlansWorkspace> {
     int? templateId =
         initialTemplateId ??
         (useTemplate ? _dInt(_templates.firstOrNull?['id']) : null);
-    var memberSearch = '';
     final templateName = TextEditingController();
     final startsOnCtrl = TextEditingController();
     final endsOnCtrl = TextEditingController();
     var saving = false;
+    String? memberError;
     String? sheetError;
     int? savedCount;
 
@@ -744,13 +744,12 @@ class _DietPlansWorkspaceState extends State<DietPlansWorkspace> {
         controllers: [templateName, startsOnCtrl, endsOnCtrl],
         child: StatefulBuilder(
           builder: (context, setSheetState) {
-            final filteredMembers = _members.where((member) {
-              if (memberSearch.trim().isEmpty) return true;
-              final haystack =
-                  '${member['name'] ?? ''} ${member['email'] ?? ''} ${member['phone'] ?? ''}'
-                      .toLowerCase();
-              return haystack.contains(memberSearch.trim().toLowerCase());
-            }).toList();
+            final selectedMembers = _members
+                .where(
+                  (member) =>
+                      selectedMemberIds.contains(_dInt(member['id'])),
+                )
+                .toList();
 
             Future<void> pickDate(TextEditingController ctrl) async {
               final now = indiaNow();
@@ -816,96 +815,32 @@ class _DietPlansWorkspaceState extends State<DietPlansWorkspace> {
                       ),
                       const SizedBox(height: 12),
                     ],
-                    MemberSheetPanel(
-                      title: 'Members (${selectedMemberIds.length} selected)',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        spacing: 10,
-                        children: [
-                          if (_members.isNotEmpty)
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  'Tap members to assign this plan.',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                                Wrap(
-                                  spacing: 4,
-                                  children: [
-                                    TextButton(
-                                      onPressed: () => setSheetState(() {
-                                        for (final m in filteredMembers) {
-                                          final id = _dInt(m['id']);
-                                          if (id != null) {
-                                            selectedMemberIds.add(id);
-                                          }
-                                        }
-                                      }),
-                                      child: const Text('Select visible'),
-                                    ),
-                                    if (selectedMemberIds.isNotEmpty)
-                                      TextButton(
-                                        onPressed: () => setSheetState(
-                                          selectedMemberIds.clear,
-                                        ),
-                                        child: const Text('Clear'),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          if (_members.length > 4)
-                            TextField(
-                              decoration: const InputDecoration(
-                                labelText: 'Search members',
-                                prefixIcon: Icon(Icons.search_rounded),
-                                isDense: true,
-                              ),
-                              onChanged: (value) =>
-                                  setSheetState(() => memberSearch = value),
-                            ),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 190),
-                            child: filteredMembers.isEmpty
-                                ? Text(
-                                    'No matching members available.',
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodySmall,
-                                  )
-                                : SingleChildScrollView(
-                                    child: Wrap(
-                                      spacing: 8,
-                                      runSpacing: 8,
-                                      children: [
-                                        for (final member in filteredMembers)
-                                          if (_dInt(member['id']) case final id?)
-                                            _SelectableMemberChip(
-                                              name:
-                                                  _dText(member['name']) ??
-                                                  'Member #$id',
-                                              selected: selectedMemberIds
-                                                  .contains(id),
-                                              onTap: () => setSheetState(() {
-                                                if (selectedMemberIds.contains(
-                                                  id,
-                                                )) {
-                                                  selectedMemberIds.remove(id);
-                                                } else {
-                                                  selectedMemberIds.add(id);
-                                                }
-                                              }),
-                                            ),
-                                      ],
-                                    ),
-                                  ),
-                          ),
-                        ],
-                      ),
+                    AttendanceMultiMemberField(
+                      selectedMembers: selectedMembers,
+                      errorText: memberError,
+                      onTap: saving
+                          ? null
+                          : () async {
+                              final picked =
+                                  await showAttendanceMultiMemberPicker(
+                                    context,
+                                    members: _members,
+                                    selectedIds: selectedMemberIds,
+                                  );
+                              if (!context.mounted || picked == null) return;
+                              setSheetState(() {
+                                selectedMemberIds
+                                  ..clear()
+                                  ..addAll(picked);
+                                if (selectedMemberIds.isNotEmpty) {
+                                  memberError = null;
+                                  if (sheetError ==
+                                      'Select at least one member.') {
+                                    sheetError = null;
+                                  }
+                                }
+                              });
+                            },
                     ),
                   ] else ...[
                     MemberSheetRecipient(
@@ -1047,9 +982,10 @@ class _DietPlansWorkspaceState extends State<DietPlansWorkspace> {
                             if (!_isPlatform &&
                                 record == null &&
                                 selectedMemberIds.isEmpty) {
-                              setSheetState(
-                                () => sheetError = 'Select at least one member.',
-                              );
+                              setSheetState(() {
+                                memberError = 'Select at least one member.';
+                                sheetError = 'Select at least one member.';
+                              });
                               return;
                             }
                             if (!_isPlatform &&
@@ -1869,63 +1805,6 @@ class _SelectablePill extends StatelessWidget {
               color: selected ? AppColors.primary : AppColors.textPrimary,
               fontWeight: FontWeight.w700,
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SelectableMemberChip extends StatelessWidget {
-  const _SelectableMemberChip({
-    required this.name,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String name;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: selected
-          ? AppColors.primary.withValues(alpha: 0.10)
-          : AppColors.surfaceSoft,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: selected ? AppColors.primary : AppColors.stroke,
-        ),
-      ),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                selected
-                    ? Icons.check_circle_rounded
-                    : Icons.radio_button_unchecked_rounded,
-                size: 16,
-                color: selected ? AppColors.primary : AppColors.textMuted,
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  name,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: selected ? AppColors.primary : AppColors.textPrimary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
           ),
         ),
       ),

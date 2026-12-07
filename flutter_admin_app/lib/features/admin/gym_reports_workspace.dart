@@ -10,7 +10,9 @@ import '../../core/user_facing_error.dart';
 import '../../core/widgets/common_widgets.dart';
 import 'admin_file_export.dart';
 import 'admin_repository.dart';
+import 'attendance_entry_card.dart';
 import 'member_task_sheet.dart';
+import 'team_roster_summary.dart';
 
 class GymReportsWorkspace extends StatefulWidget {
   const GymReportsWorkspace({
@@ -589,6 +591,51 @@ class _GymReportsWorkspaceState extends State<GymReportsWorkspace> {
     }).toList();
   }
 
+  String? _filterBranchName() => _branchId == null
+      ? null
+      : _rText(_branches.where((b) => _rInt(b['id']) == _branchId).firstOrNull?['name']);
+
+  String? _filterTrainerName() => _trainerId == null
+      ? null
+      : _rText(_trainers.where((t) => _rInt(t['id']) == _trainerId).firstOrNull?['name']);
+
+  String? _filterPlanName() => _planId == null
+      ? null
+      : _rText(_plans.where((p) => _rInt(p['id']) == _planId).firstOrNull?['name']);
+
+  Future<void> _openRowDetailSheet(
+    List<String> columns,
+    List<String> row,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (_) => MemberTaskSheet(
+        title: 'Row details',
+        sections: [
+          MemberSheetPanel(
+            title: row.isNotEmpty ? row[0] : 'Summary',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 10,
+              children: [
+                for (var i = 0; i < row.length; i++) ...[
+                  if (i > 0) const Divider(height: 1, color: AppColors.stroke),
+                  _ReportDetailRow(
+                    label: i < columns.length ? columns[i] : 'Field ${i + 1}',
+                    value: row[i],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final serverOptions = _rMap(_report['report_options']).map(
@@ -683,344 +730,425 @@ class _GymReportsWorkspaceState extends State<GymReportsWorkspace> {
     final showTable = _preferTableOverride ?? screenWidth >= 560;
     final theme = Theme.of(context).textTheme;
 
-    return RefreshIndicator(
-      onRefresh: _loadReport,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        children: [
-          PremiumCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
+    final primaryKpis = summaryCards.take(3).toList();
+    final extraKpis = summaryCards.skip(3).toList();
+    final activeDimensionChips = <({String label, VoidCallback onClear})>[
+      if (_filterBranchName() case final name?)
+        (
+          label: 'Branch: $name',
+          onClear: () {
+            setState(() => _branchId = null);
+            _loadReport();
+          },
+        ),
+      if (_filterTrainerName() case final name?)
+        (
+          label: 'Trainer: $name',
+          onClear: () {
+            setState(() => _trainerId = null);
+            _loadReport();
+          },
+        ),
+      if (_filterPlanName() case final name?)
+        (
+          label: 'Plan: $name',
+          onClear: () {
+            setState(() => _planId = null);
+            _loadReport();
+          },
+        ),
+      if (_status != null && _statuses.containsKey(_status))
+        (
+          label: 'Status: ${_statuses[_status]!}',
+          onClear: () {
+            setState(() => _status = null);
+            _loadReport();
+          },
+        ),
+    ];
+
+    return SafeArea(
+      top: false,
+      child: RefreshIndicator(
+        onRefresh: _loadReport,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        spacing: 4,
-                        children: [
-                          Text('Gym Reports', style: theme.headlineSmall),
-                          Text(
-                            _rText(_report['description']) ??
-                                'Track collections, dues, attendance, and staff performance.',
-                            style: theme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    AdminHeaderActionButton(
-                      icon: Icons.tune_rounded,
-                      tooltip: 'Filter report',
-                      count: _activeFilterCount,
-                      onTap: _openFilterSheet,
-                    ),
-                  ],
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    StatusBadge(
-                      label: dateRangeText,
-                      color: AppColors.primary,
-                      icon: Icons.date_range_rounded,
-                    ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      onPressed: _loading || _exporting ? null : _exportReport,
-                      icon: _exporting
-                          ? const SizedBox.square(
-                              dimension: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.file_download_outlined, size: 16),
-                      label: Text(_exporting ? 'Preparing CSV' : 'Export CSV'),
-                    ),
-                  ],
-                ),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 4,
                     children: [
-                      for (final entry in reportOptions.entries) ...[
-                        _ReportPill(
-                          label: entry.value,
-                          selected: _reportKey == entry.key,
-                          onTap: () {
-                            if (_reportKey == entry.key) return;
-                            setState(() {
-                              _reportKey = entry.key;
-                              _rowSearchController.clear();
-                            });
-                            _loadReport();
-                          },
-                        ),
-                        const SizedBox(width: 8),
-                      ],
+                      Text('Gym Reports', style: theme.headlineSmall),
+                      Text(
+                        '$dateRangeText · ${_rText(_report['description']) ?? 'Analytics across collections, dues, and visits.'}',
+                        style: theme.bodySmall,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ],
                   ),
                 ),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final preset in const [
-                      ('7d', '7D'),
-                      ('30d', '30D'),
-                      ('month', 'This month'),
-                      ('90d', '90D'),
-                    ])
-                      _ReportPill(
-                        label: preset.$2,
-                        compact: true,
-                        selected: _datePreset == preset.$1,
-                        onTap: () => _applyDatePreset(preset.$1),
-                      ),
-                  ],
+                const SizedBox(width: 8),
+                AdminHeaderActionButton(
+                  icon: Icons.tune_rounded,
+                  tooltip: 'Filter report',
+                  count: _activeFilterCount,
+                  onTap: _openFilterSheet,
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
-          if (_loading)
-            const LoadingState(label: 'Loading report analytics...')
-          else if (_error != null)
-            ErrorState(message: _error!, onRetry: _loadReport)
-          else ...[
-            if (summaryCards.isNotEmpty) ...[
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final columnsCount = constraints.maxWidth < 320 ? 1 : 2;
-                  const gap = 10.0;
-                  final tileWidth =
-                      (constraints.maxWidth - (gap * (columnsCount - 1))) /
-                      columnsCount;
-                  return Wrap(
-                    spacing: gap,
-                    runSpacing: gap,
-                    children: [
-                      for (final card in summaryCards)
-                        SizedBox(
-                          width: tileWidth,
-                          child: _SummaryMetricTile(
-                            label: _rText(card['label']) ?? 'Metric',
-                            value: _rText(card['value']) ?? '--',
-                            caption: _rText(card['hint']),
-                          ),
-                        ),
-                    ],
-                  );
+            if (!_loading && _error == null && primaryKpis.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              TeamRosterSummary(
+                valueStyle: theme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                metrics: {
+                  for (final card in primaryKpis)
+                    (_rText(card['label']) ?? 'Metric'):
+                        _rText(card['value']) ?? '--',
                 },
               ),
-              const SizedBox(height: 16),
+              const Divider(height: 1, color: AppColors.stroke),
             ],
-            if (singleSeriesPoints.isNotEmpty) ...[
-              MetricTrendChart(
-                title: _rText(_report['chart_title']) ?? 'Daily Trend',
-                subtitle:
-                    _rText(_report['report_description']) ??
-                    _rText(_report['description']),
-                points: singleSeriesPoints,
-                accentColor: _reportKey == 'revenue'
-                    ? AppColors.success
-                    : AppColors.primaryBright,
-                unitPrefix: _reportKey == 'revenue' ? '₹' : '',
-                unit: _reportKey == 'revenue'
-                    ? ''
-                    : (_rText(_report['chart_unit']) != null
-                          ? ' ${_rText(_report['chart_unit'])}'
-                          : ''),
-              ),
-              const SizedBox(height: 16),
-            ],
-            if (overviewSeries.isNotEmpty) ...[
-              _ReportTabbedTrendCard(
-                key: const ValueKey('admin-reports-trend-card'),
-                periodLabel: 'Selected period total',
-                series: overviewSeries,
-              ),
-              const SizedBox(height: 16),
-            ],
-            if (chartCards.isNotEmpty) ...[
-              PremiumCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 12,
-                  children: [
-                    Text('Period Highlights', style: theme.titleLarge),
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final cols = constraints.maxWidth < 340 ? 1 : 2;
-                        const gap = 10.0;
-                        final width =
-                            (constraints.maxWidth - (gap * (cols - 1))) / cols;
-                        return Wrap(
-                          spacing: gap,
-                          runSpacing: gap,
-                          children: [
-                            for (final card in chartCards)
-                              SizedBox(
-                                width: width,
-                                child: _SummaryMetricTile(
-                                  label: _rText(card['label']) ?? 'Trend',
-                                  value: _rText(card['value']) ?? '--',
-                                  caption: _rText(card['hint']),
-                                  accent: AppColors.accentPurple,
-                                ),
-                              ),
-                          ],
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-            ],
-            PremiumCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 12,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          columns.isNotEmpty ? 'Report Table' : 'Report Output',
-                          style: theme.titleLarge,
-                        ),
-                      ),
-                      StatusBadge(
-                        label: '${filteredRows.length} rows',
-                        color: AppColors.primary,
-                      ),
-                      if (rows.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        IconButton(
-                          tooltip: showTable
-                              ? 'Switch to card view'
-                              : 'Switch to table view',
-                          onPressed: () =>
-                              setState(() => _preferTableOverride = !showTable),
-                          icon: Icon(
-                            showTable
-                                ? Icons.view_agenda_outlined
-                                : Icons.table_chart_outlined,
-                            size: 20,
-                          ),
-                        ),
-                      ],
-                    ],
+            const SizedBox(height: 12),
+            GradientButton(
+              label: _exporting ? 'Preparing CSV...' : 'Export CSV report',
+              icon: Icons.file_download_outlined,
+              loading: _exporting,
+              expanded: true,
+              onPressed: _loading || _exporting ? null : _exportReport,
+            ),
+            const SizedBox(height: 12),
+            AtlasPillTabBar(
+              surface: AppColors.surfaceOverlay,
+              borderColor: AppColors.stroke,
+              expand: false,
+              children: [
+                for (final entry in reportOptions.entries)
+                  AtlasPillTab(
+                    label: entry.value,
+                    icon: _reportIcon(entry.key),
+                    active: _reportKey == entry.key,
+                    activeColor: AppColors.primary,
+                    activeBorderColor: AppColors.primaryBright,
+                    inactiveColor: AppColors.textSecondary,
+                    onTap: () {
+                      if (_reportKey == entry.key) return;
+                      setState(() {
+                        _reportKey = entry.key;
+                        _rowSearchController.clear();
+                      });
+                      _loadReport();
+                    },
                   ),
-                  if (rows.isNotEmpty)
-                    TextField(
-                      controller: _rowSearchController,
-                      onChanged: (_) => setState(() {}),
-                      decoration: InputDecoration(
-                        hintText: 'Filter report rows…',
-                        isDense: true,
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        suffixIcon: _rowSearchController.text.isEmpty
-                            ? null
-                            : IconButton(
-                                tooltip: 'Clear row search',
-                                onPressed: () {
-                                  _rowSearchController.clear();
-                                  setState(() {});
-                                },
-                                icon: const Icon(Icons.close_rounded, size: 18),
-                              ),
-                      ),
-                    ),
-                  if (filteredRows.isEmpty)
-                    EmptyState(
-                      title: _rText(emptyState['title']) ?? 'No report data',
-                      message: rowSearch.isNotEmpty
-                          ? 'No rows match "$rowSearch".'
-                          : _rText(emptyState['message']) ??
-                                'The selected filters returned no rows.',
-                      icon: Icons.inbox_rounded,
-                    )
-                  else if (!showTable)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 10,
-                      children: [
-                        for (final row in filteredRows)
-                          Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceSoft,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: AppColors.stroke),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              spacing: 6,
-                              children: [
-                                for (var i = 0; i < row.length; i++)
-                                  Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      SizedBox(
-                                        width: 112,
-                                        child: Text(
-                                          i < columns.length
-                                              ? columns[i]
-                                              : 'Field ${i + 1}',
-                                          style: theme.bodySmall?.copyWith(
-                                            color: AppColors.textMuted,
-                                          ),
-                                        ),
-                                      ),
-                                      Expanded(
-                                        child: Text(
-                                          row[i],
-                                          style: i == 0
-                                              ? theme.titleSmall
-                                              : theme.bodyMedium,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                              ],
-                            ),
-                          ),
-                      ],
-                    )
-                  else
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: DataTable(
-                        columns: columns
-                            .map((column) => DataColumn(label: Text(column)))
-                            .toList(),
-                        rows: filteredRows
-                            .map(
-                              (row) => DataRow(
-                                cells: row
-                                    .map((cell) => DataCell(Text(cell)))
-                                    .toList(),
-                              ),
-                            )
-                            .toList(),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final preset in const [
+                    ('7d', '7D'),
+                    ('30d', '30D'),
+                    ('month', 'This month'),
+                    ('90d', '90D'),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(preset.$2),
+                        selected: _datePreset == preset.$1,
+                        onSelected: (_) => _applyDatePreset(preset.$1),
                       ),
                     ),
                 ],
               ),
             ),
-            const SizedBox(height: 24),
+            if (activeDimensionChips.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final chip in activeDimensionChips)
+                    InputChip(
+                      label: Text(chip.label),
+                      onDeleted: chip.onClear,
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 16),
+            if (_loading)
+              const LoadingState(label: 'Loading report analytics...')
+            else if (_error != null)
+              ErrorState(message: _error!, onRetry: _loadReport)
+            else ...[
+              if (extraKpis.isNotEmpty) ...[
+                _buildHighlightGrid(extraKpis, AppColors.primary),
+                const SizedBox(height: 16),
+              ],
+              if (singleSeriesPoints.isNotEmpty) ...[
+                MemberSheetPanel(
+                  child: MetricTrendChart(
+                    embedded: true,
+                    title: _rText(_report['chart_title']) ?? 'Daily Trend',
+                    subtitle:
+                        _rText(_report['report_description']) ??
+                        _rText(_report['description']),
+                    points: singleSeriesPoints,
+                    accentColor: _reportKey == 'revenue'
+                        ? AppColors.success
+                        : AppColors.primaryBright,
+                    unitPrefix: _reportKey == 'revenue' ? '₹' : '',
+                    unit: _reportKey == 'revenue'
+                        ? ''
+                        : (_rText(_report['chart_unit']) != null
+                              ? ' ${_rText(_report['chart_unit'])}'
+                              : ''),
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (overviewSeries.isNotEmpty) ...[
+                _ReportTabbedTrendCard(
+                  key: const ValueKey('admin-reports-trend-card'),
+                  periodLabel: 'Selected period total',
+                  series: overviewSeries,
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (chartCards.isNotEmpty) ...[
+                MemberSheetPanel(
+                  title: 'Period Highlights',
+                  child: _buildHighlightGrid(
+                    chartCards,
+                    AppColors.accentPurple,
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Breakdown (${filteredRows.length})',
+                      style: theme.titleMedium,
+                    ),
+                  ),
+                  if (rows.isNotEmpty)
+                    IconButton(
+                      tooltip: showTable
+                          ? 'Switch to card view'
+                          : 'Switch to table view',
+                      onPressed: () =>
+                          setState(() => _preferTableOverride = !showTable),
+                      icon: Icon(
+                        showTable
+                            ? Icons.view_agenda_outlined
+                            : Icons.table_chart_outlined,
+                        size: 20,
+                      ),
+                    ),
+                ],
+              ),
+              if (rows.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _rowSearchController,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: 'Search report rows…',
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _rowSearchController.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear row search',
+                            onPressed: () {
+                              _rowSearchController.clear();
+                              setState(() {});
+                            },
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (filteredRows.isEmpty)
+                EmptyState(
+                  title: _rText(emptyState['title']) ?? 'No report data',
+                  message: rowSearch.isNotEmpty
+                      ? 'No rows match "$rowSearch".'
+                      : _rText(emptyState['message']) ??
+                            'The selected filters returned no rows.',
+                  icon: Icons.inbox_rounded,
+                )
+              else if (!showTable)
+                for (final row in filteredRows)
+                  _buildRowCard(theme, columns, row)
+              else
+                MemberSheetPanel(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      columns: columns
+                          .map((column) => DataColumn(label: Text(column)))
+                          .toList(),
+                      rows: filteredRows
+                          .map(
+                            (row) => DataRow(
+                              cells: row
+                                  .map((cell) => DataCell(Text(cell)))
+                                  .toList(),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ),
+                ),
+            ],
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHighlightGrid(
+    List<Map<String, dynamic>> cards,
+    Color accent,
+  ) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = constraints.maxWidth < 320 ? 1 : 2;
+        const gap = 10.0;
+        final width = (constraints.maxWidth - (gap * (cols - 1))) / cols;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final card in cards)
+              SizedBox(
+                width: width,
+                child: _HighlightTile(
+                  label: _rText(card['label']) ?? 'Metric',
+                  value: _rText(card['value']) ?? '--',
+                  caption: _rText(card['hint']),
+                  accent: accent,
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildRowCard(
+    TextTheme theme,
+    List<String> columns,
+    List<String> row,
+  ) {
+    String colLabel(int index) =>
+        index < columns.length ? columns[index] : 'Field ${index + 1}';
+
+    final primaryValue = row.isNotEmpty ? row[0] : 'Row';
+    final badgeValue = row.length >= 2 ? row.last : null;
+    final detailIndices = <int>[
+      for (var i = 1; i < row.length; i++) i,
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AttendanceEntryCard(
+        title: primaryValue,
+        subtitle: columns.isNotEmpty ? columns[0] : null,
+        icon: _reportIcon(_reportKey),
+        badge: StatusBadge(
+          label: badgeValue ?? 'Entry',
+          color: badgeValue == null
+              ? AppColors.primary
+              : _rowBadgeColor(badgeValue),
+        ),
+        onTap: () => _openRowDetailSheet(columns, row),
+        details: detailIndices.isEmpty
+            ? Text(primaryValue, style: theme.bodyMedium)
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 10,
+                children: [
+                  for (var idx = 0; idx < detailIndices.length; idx += 2) ...[
+                    if (idx > 0)
+                      const Divider(height: 1, color: AppColors.stroke),
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _rowMetric(
+                            theme,
+                            colLabel(detailIndices[idx]),
+                            row[detailIndices[idx]],
+                          ),
+                          if (idx + 1 < detailIndices.length) ...[
+                            const VerticalDivider(
+                              width: 1,
+                              color: AppColors.stroke,
+                            ),
+                            const SizedBox(width: 12),
+                            _rowMetric(
+                              theme,
+                              colLabel(detailIndices[idx + 1]),
+                              row[detailIndices[idx + 1]],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _rowMetric(TextTheme theme, String label, String value) {
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: theme.bodySmall),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: theme.titleSmall?.copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
         ],
       ),
     );
+  }
+
+  Color _rowBadgeColor(String raw) {
+    final lower = raw.toLowerCase();
+    if (lower == 'active' || lower == 'paid' || lower == 'completed' || lower == 'converted') {
+      return AppColors.success;
+    }
+    if (lower == 'overdue' || lower == 'expired' || lower == 'inactive' || lower == 'failed') {
+      return AppColors.error;
+    }
+    if (lower == 'pending' || lower == 'partial' || lower == 'expiring soon') {
+      return AppColors.warning;
+    }
+    return AppColors.primary;
   }
 }
 
@@ -1085,7 +1213,7 @@ class _ReportTabbedTrendCardState extends State<_ReportTabbedTrendCard> {
     final safeIndex = _selectedIndex.clamp(0, widget.series.length - 1);
     final activeSeries = widget.series[safeIndex];
 
-    return PremiumCard(
+    return MemberSheetPanel(
       child: Material(
         type: MaterialType.transparency,
         child: Column(
@@ -1156,8 +1284,8 @@ class _ReportTabbedTrendCardState extends State<_ReportTabbedTrendCard> {
   }
 }
 
-class _SummaryMetricTile extends StatelessWidget {
-  const _SummaryMetricTile({
+class _HighlightTile extends StatelessWidget {
+  const _HighlightTile({
     required this.label,
     required this.value,
     this.caption,
@@ -1186,11 +1314,11 @@ class _SummaryMetricTile extends StatelessWidget {
           Row(
             children: [
               Container(
-                width: 8,
-                height: 8,
+                width: 3,
+                height: 12,
                 decoration: BoxDecoration(
                   color: accent,
-                  shape: BoxShape.circle,
+                  borderRadius: BorderRadius.circular(2),
                 ),
               ),
               const SizedBox(width: 6),
@@ -1224,51 +1352,47 @@ class _SummaryMetricTile extends StatelessWidget {
   }
 }
 
-class _ReportPill extends StatelessWidget {
-  const _ReportPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.compact = false,
-  });
+class _ReportDetailRow extends StatelessWidget {
+  const _ReportDetailRow({required this.label, required this.value});
 
   final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  final bool compact;
+  final String value;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: selected
-          ? AppColors.primary.withValues(alpha: 0.12)
-          : AppColors.surfaceSoft,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(999),
-        side: BorderSide(
-          color: selected ? AppColors.primary : AppColors.stroke,
-        ),
-      ),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 10 : 12,
-            vertical: compact ? 6 : 8,
-          ),
+    final theme = Theme.of(context).textTheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(flex: 2, child: Text(label, style: theme.bodySmall)),
+        const SizedBox(width: 12),
+        Expanded(
+          flex: 3,
           child: Text(
-            label,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: selected ? AppColors.primary : AppColors.textPrimary,
-              fontWeight: FontWeight.w700,
+            value,
+            textAlign: TextAlign.right,
+            style: theme.titleSmall?.copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ),
-      ),
+      ],
     );
   }
 }
+
+IconData _reportIcon(String key) => switch (key) {
+  'revenue' => Icons.payments_outlined,
+  'dues' => Icons.receipt_long_outlined,
+  'memberships' => Icons.card_membership_outlined,
+  'attendance' => Icons.how_to_reg_outlined,
+  'trainers' => Icons.fitness_center_rounded,
+  'custom-fees' => Icons.price_change_outlined,
+  'leads' => Icons.person_search_outlined,
+  'inactive-members' => Icons.person_off_outlined,
+  'branch-comparison' => Icons.storefront_outlined,
+  _ => Icons.analytics_outlined,
+};
 
 Map<String, dynamic> _rMap(Object? value) =>
     value is Map ? Map<String, dynamic>.from(value) : const {};

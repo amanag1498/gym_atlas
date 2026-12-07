@@ -393,8 +393,18 @@ void main() {
       await tester.tap(find.text('Assign').first);
       await tester.pumpAndSettle();
       expect(find.text('Choose global template'), findsOneWidget);
+      expect(find.text('Select members'), findsOneWidget);
+
+      await tester.tap(find.text('Select members'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, 'Search members'), findsOneWidget);
+
       await tester.tap(find.text('Aarav Sharma').first);
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Use 1 member'));
+      await tester.pumpAndSettle();
+      expect(find.text('Aarav Sharma'), findsOneWidget);
+
       await tester.tap(find.text('Assign plan').hitTestable());
       await tester.pumpAndSettle();
 

@@ -5,6 +5,28 @@ import 'package:dio/dio.dart';
 import '../../core/models/session_models.dart';
 import '../../core/network/api_client.dart';
 
+class ScheduledRemindersPage {
+  const ScheduledRemindersPage({
+    required this.items,
+    required this.currentPage,
+    required this.lastPage,
+    required this.total,
+    this.pendingCount,
+    this.sentCount,
+    this.types = const {},
+  });
+
+  final List<Map<String, dynamic>> items;
+  final int currentPage;
+  final int lastPage;
+  final int total;
+  final int? pendingCount;
+  final int? sentCount;
+  final Map<String, String> types;
+
+  bool get hasMore => currentPage < lastPage;
+}
+
 class AdminRepository {
   AdminRepository(this._apiClient);
 
@@ -2169,6 +2191,51 @@ class AdminRepository {
     '/gym/events/$eventId/qr.svg',
     queryParameters: {if (download) 'download': 1},
   );
+
+  Future<ScheduledRemindersPage> fetchScheduledReminders({
+    int page = 1,
+    int perPage = 20,
+    String? status,
+    String? type,
+    String? search,
+  }) async {
+    final response = await _apiClient.get(
+      '/gym/scheduled-reminders',
+      queryParameters: {
+        'page': page,
+        'per_page': perPage,
+        if (status != null && status.isNotEmpty) 'status': status,
+        if (type != null && type.isNotEmpty) 'type': type,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+      },
+    );
+    final items = (response['data'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+    final meta = Map<String, dynamic>.from(response['meta'] as Map? ?? const {});
+    final pagination = Map<String, dynamic>.from(
+      meta['pagination'] as Map? ?? const {},
+    );
+    final summary = Map<String, dynamic>.from(
+      meta['summary'] as Map? ?? const {},
+    );
+    final rawTypes = summary['types'] as Map? ?? const {};
+    final types = <String, String>{
+      for (final entry in rawTypes.entries)
+        if (entry.key != null && entry.value != null)
+          entry.key.toString(): entry.value.toString(),
+    };
+    return ScheduledRemindersPage(
+      items: items,
+      currentPage: _paginationInt(pagination['current_page']) ?? page,
+      lastPage: _paginationInt(pagination['last_page']) ?? page,
+      total: _paginationInt(pagination['total']) ?? items.length,
+      pendingCount: _paginationInt(summary['pending_count']),
+      sentCount: _paginationInt(summary['sent_count']),
+      types: types,
+    );
+  }
 
   Future<int> runReminderEngine(Map<String, dynamic> payload) async {
     final response = await _apiClient.post(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/common_widgets.dart';
 
 typedef AttendanceMember = Map<String, dynamic>;
 
@@ -29,6 +30,74 @@ Future<AttendanceMember?> showAttendanceMemberPicker(
     ),
   ),
 );
+
+Future<Set<int>?> showAttendanceMultiMemberPicker(
+  BuildContext context, {
+  required List<AttendanceMember> members,
+  Set<int> selectedIds = const {},
+  String title = 'Select members',
+}) {
+  final draft = Set<int>.from(selectedIds);
+  return showModalBottomSheet<Set<int>>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (context, setSheetState) => AttendanceSheetFrame(
+        title: title,
+        child: LayoutBuilder(
+          builder: (context, constraints) => Column(
+            children: [
+              Expanded(
+                child: AttendanceMemberList(
+                  members: members,
+                  selectedIds: draft,
+                  onSelected: (member) {
+                    final id = attendanceRecordId(member['id']);
+                    if (id == null) return;
+                    setSheetState(() {
+                      if (!draft.add(id)) draft.remove(id);
+                    });
+                  },
+                ),
+              ),
+              if (constraints.maxHeight >= 140) ...[
+                const Divider(height: 1, color: AppColors.stroke),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                  child: Row(
+                    children: [
+                      if (draft.isNotEmpty) ...[
+                        TextButton(
+                          onPressed: () => setSheetState(draft.clear),
+                          child: const Text('Clear'),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: GradientButton(
+                          label: draft.isEmpty
+                              ? 'Done'
+                              : (draft.length == 1
+                                    ? 'Use 1 member'
+                                    : 'Use ${draft.length} members'),
+                          icon: Icons.check_rounded,
+                          expanded: true,
+                          onPressed: () => Navigator.pop(sheetContext, draft),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
 
 class AttendanceSheetFrame extends StatelessWidget {
   const AttendanceSheetFrame({
@@ -450,4 +519,73 @@ class AttendanceMemberField extends StatelessWidget {
           : AttendanceMemberTile(member: member!, onTap: onTap),
     ),
   );
+}
+
+class AttendanceMultiMemberField extends StatelessWidget {
+  const AttendanceMultiMemberField({
+    super.key,
+    required this.selectedMembers,
+    required this.onTap,
+    this.label = 'Members',
+    this.placeholder = 'Select members',
+    this.errorText,
+  });
+
+  final List<AttendanceMember> selectedMembers;
+  final VoidCallback? onTap;
+  final String label;
+  final String placeholder;
+  final String? errorText;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return InputDecorator(
+      decoration: InputDecoration(
+        labelText: label,
+        errorText: errorText,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: selectedMembers.isEmpty
+            ? ListTile(
+                enabled: onTap != null,
+                onTap: onTap,
+                leading: const Icon(Icons.person_outline_rounded),
+                title: Text(placeholder),
+                trailing: const Icon(Icons.chevron_right_rounded),
+              )
+            : selectedMembers.length == 1
+            ? AttendanceMemberTile(member: selectedMembers.first, onTap: onTap)
+            : ListTile(
+                enabled: onTap != null,
+                onTap: onTap,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                leading: CircleAvatar(
+                  radius: 20,
+                  backgroundColor: colors.secondaryContainer,
+                  foregroundColor: colors.onSecondaryContainer,
+                  child: Text(
+                    '${selectedMembers.length}',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: colors.onSecondaryContainer,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                title: Text('${selectedMembers.length} members selected'),
+                subtitle: Text(
+                  selectedMembers.map(_name).join(', '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+              ),
+      ),
+    );
+  }
 }

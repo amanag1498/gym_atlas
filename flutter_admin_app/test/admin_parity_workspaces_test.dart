@@ -1776,7 +1776,7 @@ void main() {
   });
 
   testWidgets(
-    'GymRewardsWorkspace renders summary gym_points, leaderboard, referrals invitee_name, and ledger',
+    'Rewards keeps standings and management workflows accessible through one section menu',
     (tester) async {
       _setPhoneViewport(tester);
 
@@ -1791,7 +1791,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('1290'), findsWidgets);
+      expect(find.text('1,290'), findsOneWidget);
+      expect(find.text('Neha Kapoor'), findsOneWidget);
+      expect(find.text('Last 30 days'), findsOneWidget);
       await tester.tap(find.byTooltip('Rewards settings'));
       await tester.pumpAndSettle();
       expect(find.text('Enable rewards for this gym'), findsOneWidget);
@@ -1803,52 +1805,28 @@ void main() {
       await tester.tap(find.byTooltip('Close award points'));
       await tester.pumpAndSettle();
 
-      await tester.scrollUntilVisible(
-        find.text('Leaderboard'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('Leaderboard'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Leaderboard'));
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Neha Kapoor'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('Neha Kapoor'), findsOneWidget);
+      Future<void> openSection(String label) async {
+        await tester.tap(find.byTooltip('Switch rewards section'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).hitTestable());
+        await tester.pumpAndSettle();
+      }
 
-      await tester.ensureVisible(find.text('Referrals'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Referrals'));
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.textContaining('Rohan Das'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await openSection('Referrals');
       expect(find.textContaining('Rohan Das'), findsOneWidget);
+      expect(find.text('1,290'), findsNothing);
 
-      await tester.tap(find.bySemanticsLabel('Points tab').hitTestable());
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Points Ledger'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Points Ledger'));
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.textContaining('Neha Kapoor'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await openSection('Points ledger');
       expect(find.textContaining('Neha Kapoor'), findsOneWidget);
 
-      await tester.ensureVisible(find.bySemanticsLabel('Closures tab'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel('Closures tab').hitTestable());
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Edit closed days'));
-      await tester.pumpAndSettle();
+      await openSection('Award history');
+      expect(find.text('Achievement awards'), findsOneWidget);
+
+      await openSection('Perks');
+      expect(find.text('Add perk'), findsOneWidget);
+      expect(find.text('Member claims'), findsOneWidget);
+
+      await openSection('Closures');
       await tester.tap(find.text('Edit closed days').hitTestable());
       await tester.pumpAndSettle();
       expect(find.text('Monday'), findsOneWidget);
@@ -2104,7 +2082,6 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('Period Highlights'), findsOneWidget);
 
-      // Open Side Navigation Drawer and trigger Data & account deletion and Privacy & consent dialogs
       await tester.tap(find.byTooltip('Open navigation menu'));
       await tester.pumpAndSettle();
       final sideNavScroll = find
@@ -2114,39 +2091,28 @@ void main() {
           )
           .first;
       await tester.scrollUntilVisible(
-        find.text('Data & account deletion'),
+        find.text('Account & privacy'),
         220,
         scrollable: sideNavScroll,
       );
       await tester.pumpAndSettle();
-      expect(find.text('Privacy & consent'), findsOneWidget);
-      expect(find.text('Data & account deletion'), findsOneWidget);
+      await tester.tap(find.text('Account & privacy'));
+      await tester.pumpAndSettle();
 
+      expect(find.text('Alert preferences'), findsOneWidget);
+      expect(find.text('Privacy & consent'), findsOneWidget);
       await tester.tap(find.text('Data & account deletion'));
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
       expect(find.text('Your privacy requests'), findsOneWidget);
+      expect(find.text('New request'), findsOneWidget);
       await tester.tap(find.byTooltip('Close privacy requests'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('Open navigation menu'));
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Privacy & consent'),
-        220,
-        scrollable: find
-            .descendant(
-              of: find.byKey(const ValueKey('admin-side-nav-scroll')),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      await tester.pumpAndSettle();
       await tester.tap(find.text('Privacy & consent'));
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
       expect(find.text('Optional features'), findsOneWidget);
-      expect(find.text('1 of 1 on'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -2233,8 +2199,11 @@ void main() {
       expect(tester.takeException(), isNull);
 
       expect(find.text('Announcements'), findsOneWidget);
+      expect(find.text('Search announcements'), findsNothing);
+      expect(find.text('All accessible branches'), findsNothing);
       expect(find.text('History (1)'), findsOneWidget);
       expect(find.text('Sunday recovery stretch session'), findsOneWidget);
+      expect(find.text('118 members'), findsOneWidget);
       await tester.tap(find.text('New announcement'));
       await tester.pumpAndSettle();
 
@@ -3669,16 +3638,10 @@ void main() {
       expect(find.descendant(of: drawer, matching: find.text('Rs 2k overdue')), findsOneWidget);
       expect(find.descendant(of: drawer, matching: find.text('4 in gym')), findsOneWidget);
 
-      // Scroll to Account & Privacy and check chips there too.
-      await tester.scrollUntilVisible(
-        find.descendant(of: drawer, matching: find.text('Alerts')),
-        240,
-        scrollable: drawerScroll,
-      );
+      final account = find.descendant(of: drawer, matching: find.text('Account & privacy'));
+      await tester.scrollUntilVisible(account, 240, scrollable: drawerScroll);
       await tester.pumpAndSettle();
-      expect(find.descendant(of: drawer, matching: find.text('Alerts')), findsOneWidget);
-      expect(find.descendant(of: drawer, matching: find.text('Consent')), findsOneWidget);
-      expect(find.descendant(of: drawer, matching: find.text('Data')), findsOneWidget);
+      expect(account, findsOneWidget);
       expect(find.descendant(of: drawer, matching: find.text('KPIs')), findsOneWidget);
       expect(find.descendant(of: drawer, matching: find.text('Audit Logs')), findsNothing);
       expect(tester.takeException(), isNull);

@@ -8,7 +8,14 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:go_router/go_router.dart';
 import 'package:gym_flutter_core/atlas_pill_tabs.dart';
 import 'package:gym_flutter_core/gym_flutter_core.dart'
-    show PrivacyConsentDialog, PrivacyRequestsDialog;
+    show
+        AccountIdentity,
+        AccountPageScaffold,
+        AccountRow,
+        AccountSection,
+        PrivacyConsentPage,
+        PrivacyRequestsPage,
+        confirmAccountAction;
 import 'package:gym_flutter_core/metric_trend_chart.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -23,7 +30,7 @@ import 'team_roster_summary.dart';
 import 'admin_repository.dart';
 import 'diet_plans_workspace.dart';
 import 'communications_workspace.dart';
-import 'notification_preferences_sheet.dart';
+import 'notification_preferences_page.dart';
 import 'gym_media_manager.dart';
 import 'gym_operations_workspace.dart';
 import 'gym_profile_workspace.dart';
@@ -31,6 +38,7 @@ import 'gym_reports_workspace.dart';
 import 'gym_rewards_workspace.dart';
 import 'gym_settings_workspace.dart';
 import 'public_listing_workspace.dart';
+import 'scheduled_reminders_workspace.dart';
 import 'smart_attendance_workspace.dart';
 import 'billing_workspace.dart';
 import 'compensation_workspace.dart';
@@ -422,17 +430,76 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
     }
   }
 
+  Future<void> _openAccountPrivacy() async {
+    final session = context.read<SessionController>();
+    final user = session.user;
+    if (user == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (accountContext) => AccountPageScaffold(
+          title: 'Account & privacy',
+          children: [
+            AccountIdentity(name: user.name, email: user.email, avatarUrl: user.avatar),
+            AccountSection(
+              title: 'Preferences',
+              children: [
+                AccountRow(
+                  icon: Icons.notifications_active_outlined,
+                  title: 'Alert preferences',
+                  onTap: _openNotificationPreferences,
+                ),
+                if (session.hasMultipleRoles)
+                  AccountRow(
+                    icon: Icons.swap_horiz_rounded,
+                    title: 'Switch role',
+                    subtitle: _dashboardTitleCase(user.activeRole),
+                    onTap: () {
+                      Navigator.pop(accountContext);
+                      if (mounted) context.go('/roles');
+                    },
+                  ),
+              ],
+            ),
+            AccountSection(
+              title: 'Privacy',
+              children: [
+                AccountRow(
+                  icon: Icons.shield_outlined,
+                  title: 'Privacy & consent',
+                  subtitle: 'Manage what you share',
+                  onTap: _openPrivacyConsents,
+                ),
+                AccountRow(
+                  icon: Icons.manage_accounts_outlined,
+                  title: 'Data & account deletion',
+                  subtitle: 'Send a request or track its status',
+                  onTap: _openPrivacyRequests,
+                ),
+              ],
+            ),
+            AccountSection(
+              title: 'Account Controls',
+              children: [
+                AccountRow(
+                  icon: Icons.logout_rounded,
+                  title: 'Logout',
+                  onTap: _confirmAndLogout,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openNotificationPreferences() async {
-    final changed = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => AdminNotificationPreferencesSheet(
-        title: 'Gym operations alert preferences',
-        subtitle:
-            'Control renewal, dues, lead, and retention alerts for your current operating role.',
-        onLoad: _repository.fetchNotificationPreferences,
-        onSave: _repository.updateNotificationPreferences,
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => AdminNotificationPreferencesPage(
+          onLoad: _repository.fetchNotificationPreferences,
+          onSave: _repository.updateNotificationPreferences,
+        ),
       ),
     );
 
@@ -459,26 +526,27 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
           )
           .toList();
       final session = context.read<SessionController>();
-      await showDialog<void>(
-        context: context,
-        builder: (_) => PrivacyConsentDialog(
-          appName: 'Gym Atlas Admin',
-          items: items,
-          onGrant: (purpose) async {
-            await _repository.grantPrivacyConsent(purpose);
-          },
-          onWithdraw: (purpose) async {
-            final updated = await _repository.withdrawPrivacyConsent(purpose);
-            final remaining = (updated['items'] as List<dynamic>? ?? const [])
-                .whereType<Map>()
-                .toList();
-            final missingRequired = remaining.any(
-              (entry) => entry['required'] == true && entry['granted'] != true,
-            );
-            if (missingRequired) {
-              await session.logout();
-            }
-          },
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => PrivacyConsentPage(
+            appName: 'Gym Atlas Admin',
+            items: items,
+            onGrant: (purpose) async {
+              await _repository.grantPrivacyConsent(purpose);
+            },
+            onWithdraw: (purpose) async {
+              final updated = await _repository.withdrawPrivacyConsent(purpose);
+              final remaining = (updated['items'] as List<dynamic>? ?? const [])
+                  .whereType<Map>()
+                  .toList();
+              final missingRequired = remaining.any(
+                (entry) => entry['required'] == true && entry['granted'] != true,
+              );
+              if (missingRequired) {
+                await session.logout();
+              }
+            },
+          ),
         ),
       );
     } catch (exception) {
@@ -490,11 +558,12 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
   }
 
   Future<void> _openPrivacyRequests() async {
-    await showDialog<void>(
-      context: context,
-      builder: (_) => PrivacyRequestsDialog(
-        fetchRequests: _repository.fetchMyPrivacyRequests,
-        submitRequest: _repository.submitMyPrivacyRequest,
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PrivacyRequestsPage(
+          fetchRequests: _repository.fetchMyPrivacyRequests,
+          submitRequest: _repository.submitMyPrivacyRequest,
+        ),
       ),
     );
   }
@@ -824,12 +893,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                 ? _openWorkspaceScopeSheet
                 : null,
             onOpenSection: _openDashboardSection,
-            onPreferences: _openNotificationPreferences,
-            onPrivacyConsents: _openPrivacyConsents,
-            onPrivacyRequests: _openPrivacyRequests,
-            onRoles: session.hasMultipleRoles
-                ? () => context.go('/roles')
-                : null,
+            onAccountPrivacy: _openAccountPrivacy,
             onLogout: _confirmAndLogout,
           )
         : null;
@@ -1047,6 +1111,13 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         appUser: user,
                         repository: _repository,
                       )
+                    : selected.title == 'Scheduled Reminders'
+                    ? ScheduledRemindersWorkspace(
+                        key: scopeKey,
+                        appUser: user,
+                        repository: _repository,
+                        onOpenMemberDetail: _openMemberDetail,
+                      )
                     : selected.title == 'Diet Plans'
                     ? DietPlansWorkspace(
                         key: scopeKey,
@@ -1064,14 +1135,6 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         key: scopeKey,
                         appUser: user,
                         repository: _repository,
-                        visibleDestinationTitles: destinations
-                            .map((d) => d.title)
-                            .toSet(),
-                        onOpenNotificationPreferences:
-                            _openNotificationPreferences,
-                        onOpenPrivacyConsents: _openPrivacyConsents,
-                        onOpenPrivacyRequests: _openPrivacyRequests,
-                        onOpenSection: _openDashboardSection,
                       )
                     : selected.endpoint == null
                     ? _buildDashboardOrForm(
@@ -1569,26 +1632,13 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
   }
 
   Future<void> _confirmAndLogout() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Log out?'),
-        content: const Text(
-          'You will be signed out of your admin workspace on this device.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Logout'),
-          ),
-        ],
-      ),
+    final confirmed = await confirmAccountAction(
+      context,
+      title: 'Log out?',
+      message: 'You will be signed out of your admin workspace on this device.',
+      confirm: 'Logout',
     );
-    if (confirmed == true && mounted) {
+    if (confirmed && mounted) {
       await context.read<SessionController>().logout();
     }
   }
@@ -2518,15 +2568,12 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
     required this.destinations,
     required this.selected,
     required this.onOpenSection,
-    required this.onPreferences,
+    required this.onAccountPrivacy,
     required this.onLogout,
     this.navChips = const {},
     this.isModalDrawer = true,
     this.scopeSummary,
     this.onOpenScopeSettings,
-    this.onPrivacyConsents,
-    this.onPrivacyRequests,
-    this.onRoles,
   });
 
   final AppUser appUser;
@@ -2537,10 +2584,7 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
   final String? scopeSummary;
   final Future<void> Function()? onOpenScopeSettings;
   final ValueChanged<String> onOpenSection;
-  final Future<void> Function() onPreferences;
-  final Future<void> Function()? onPrivacyConsents;
-  final Future<void> Function()? onPrivacyRequests;
-  final VoidCallback? onRoles;
+  final Future<void> Function() onAccountPrivacy;
   final Future<void> Function() onLogout;
 
   static const _groups = <_AdminNavGroupSpec>[
@@ -2655,47 +2699,6 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
               .toList(),
         ),
     ].where((group) => group.items.isNotEmpty).toList();
-
-    final accountEntries = <({
-      IconData icon,
-      String title,
-      _AdminNavChipInfo chip,
-      VoidCallback onTap,
-    })>[
-      (
-        icon: Icons.notifications_active_outlined,
-        title: 'Alert preferences',
-        chip: const _AdminNavChipInfo('Alerts'),
-        onTap: () => _runDrawerAction(context, () => unawaited(onPreferences())),
-      ),
-      if (onPrivacyConsents != null)
-        (
-          icon: Icons.tune_rounded,
-          title: 'Privacy & consent',
-          chip: const _AdminNavChipInfo('Consent'),
-          onTap: () => _runDrawerAction(
-            context,
-            () => unawaited(onPrivacyConsents!()),
-          ),
-        ),
-      if (onPrivacyRequests != null)
-        (
-          icon: Icons.manage_accounts_outlined,
-          title: 'Data & account deletion',
-          chip: const _AdminNavChipInfo('Data'),
-          onTap: () => _runDrawerAction(
-            context,
-            () => unawaited(onPrivacyRequests!()),
-          ),
-        ),
-      if (onRoles != null)
-        (
-          icon: Icons.swap_horiz_rounded,
-          title: 'Switch role',
-          chip: _AdminNavChipInfo(roleLabel, tone: _AdminNavChipTone.primary),
-          onTap: () => _runDrawerAction(context, onRoles!),
-        ),
-    ];
 
     final panelContent = DecoratedBox(
       decoration: BoxDecoration(
@@ -3251,21 +3254,18 @@ class _AdminSideNavigationDrawer extends StatelessWidget {
                           ),
                         ],
                         const SizedBox(height: 16),
-                        const _AdminSideNavSectionLabel(
-                          title: 'Account & Privacy',
-                        ),
-                        const SizedBox(height: 6),
                         _AdminSideNavCardGroup(
                           children: [
-                            for (var k = 0; k < accountEntries.length; k++)
-                              _AdminSideNavTile(
-                                icon: accountEntries[k].icon,
-                                title: accountEntries[k].title,
-                                chip: accountEntries[k].chip,
-                                active: false,
-                                showDivider: k < accountEntries.length - 1,
-                                onTap: accountEntries[k].onTap,
+                            _AdminSideNavTile(
+                              icon: Icons.manage_accounts_outlined,
+                              title: 'Account & privacy',
+                              active: false,
+                              showDivider: false,
+                              onTap: () => _runDrawerAction(
+                                context,
+                                () => unawaited(onAccountPrivacy()),
                               ),
+                            ),
                           ],
                         ),
                       ],
@@ -3733,31 +3733,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
       if (mounted) {
         setState(() => _state.loading = false);
       }
-    }
-  }
-
-  Future<void> _runDueReminders() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => const ConfirmationDialog(
-        title: 'Run due reminders',
-        message: 'Process reminders that are due for this gym now?',
-        confirmLabel: 'Run reminders',
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    try {
-      final count = await widget.repository.runReminderEngine(const {});
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Processed $count due reminders.')),
-      );
-      await _load(reset: true);
-    } catch (exception) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(userFacingError(exception))));
     }
   }
 
@@ -5889,15 +5864,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
                         label: 'New',
                       ),
                     ),
-                  if (widget.destination.title == 'Scheduled Reminders')
-                    SizedBox(
-                      width: 190,
-                      child: OutlinedButton.icon(
-                        onPressed: _state.loading ? null : _runDueReminders,
-                        icon: const Icon(Icons.play_arrow_rounded),
-                        label: const Text('Run due reminders'),
-                      ),
-                    ),
                 ],
               ),
               if (_filterOptions().isNotEmpty) ...[
@@ -6367,11 +6333,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
           _QuickFilterOption('catalog_active', 'Active'),
           _QuickFilterOption('catalog_inactive', 'Inactive'),
         ];
-      case 'Scheduled Reminders':
-        return const [
-          _QuickFilterOption('reminders_pending', 'Pending'),
-          _QuickFilterOption('reminders_sent', 'Sent'),
-        ];
       case 'Exercises':
         return const [
           _QuickFilterOption('exercises_imported', 'Imported'),
@@ -6583,7 +6544,6 @@ class __CollectionSectionState extends State<_CollectionSection> {
         'Search specializations by name or description',
       'Banners' => 'Search banners by title or link',
       'Exercises' => 'Search exercises by name, muscle group, or equipment',
-      'Scheduled Reminders' => 'Search reminder jobs or notification type',
       'Branches' => 'Search branches by name, city, or pincode',
       _ => 'Search records in this section',
     };
@@ -19173,10 +19133,6 @@ class _CollectionRecordCard extends StatelessWidget {
       );
     }
 
-    if (destinationTitle == 'Scheduled Reminders') {
-      return _ScheduledReminderSmartCard(item: item, title: title);
-    }
-
     if (destinationTitle == 'Payments' ||
         destinationTitle == 'Dues' ||
         destinationTitle == 'Memberships') {
@@ -19422,85 +19378,6 @@ class _CollectionRecordCard extends StatelessWidget {
       default:
         return const <Widget>[];
     }
-  }
-}
-
-class _ScheduledReminderSmartCard extends StatelessWidget {
-  const _ScheduledReminderSmartCard({
-    required this.item,
-    required this.title,
-  });
-
-  final Map<String, dynamic> item;
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    final user = _recordMap(item['user']);
-    final branch = _recordMap(item['branch']);
-    final status = item['status']?.toString() ?? 'pending';
-    final isSent = status.toLowerCase() == 'sent';
-    final typeLabel = _dashboardTitleCase(item['type']?.toString() ?? 'reminder');
-    final body =
-        item['body']?.toString() ?? item['message']?.toString() ?? '';
-    final recipientName = user['name']?.toString() ?? 'Member';
-    final recipientEmail = user['email']?.toString();
-
-    return PremiumCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item['title']?.toString() ?? title,
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      recipientEmail != null && recipientEmail.isNotEmpty
-                          ? '$recipientName • $recipientEmail'
-                          : recipientName,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ],
-                ),
-              ),
-              StatusBadge(
-                label: isSent ? 'Sent' : 'Pending',
-                color: isSent ? AppColors.success : AppColors.warning,
-              ),
-            ],
-          ),
-          if (body.trim().isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(body, style: Theme.of(context).textTheme.bodyMedium),
-          ],
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _InlineBadge(label: typeLabel),
-              if (branch['name']?.toString().isNotEmpty == true)
-                _InlineBadge(label: branch['name'].toString()),
-              _InlineBadge(
-                label: 'Scheduled ${_formatDateTime(item['scheduled_for'])}',
-              ),
-              if (item['sent_at'] != null)
-                _InlineBadge(
-                  label: 'Sent ${_formatDateTime(item['sent_at'])}',
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
   }
 }
 

@@ -15,20 +15,10 @@ class GymSettingsWorkspace extends StatefulWidget {
     super.key,
     required this.appUser,
     required this.repository,
-    required this.visibleDestinationTitles,
-    required this.onOpenNotificationPreferences,
-    required this.onOpenSection,
-    this.onOpenPrivacyConsents,
-    this.onOpenPrivacyRequests,
   });
 
   final AppUser appUser;
   final AdminRepository repository;
-  final Set<String> visibleDestinationTitles;
-  final Future<void> Function() onOpenNotificationPreferences;
-  final ValueChanged<String> onOpenSection;
-  final Future<void> Function()? onOpenPrivacyConsents;
-  final Future<void> Function()? onOpenPrivacyRequests;
 
   @override
   State<GymSettingsWorkspace> createState() => _GymSettingsWorkspaceState();
@@ -327,16 +317,6 @@ class _GymSettingsWorkspaceState extends State<GymSettingsWorkspace> {
                           inactiveColor: AppColors.textSecondary,
                           onTap: () => setState(() => _tab = 1),
                         ),
-                        AtlasPillTab(
-                          label: 'Account',
-                          icon: Icons.manage_accounts_outlined,
-                          active: _tab == 2,
-                          compact: true,
-                          activeColor: AppColors.primary,
-                          activeBorderColor: AppColors.primaryBright,
-                          inactiveColor: AppColors.textSecondary,
-                          onTap: () => setState(() => _tab = 2),
-                        ),
                       ],
                     ),
                     const SizedBox(height: 14),
@@ -483,7 +463,7 @@ class _GymSettingsWorkspaceState extends State<GymSettingsWorkspace> {
                     ],
                   ),
                 )
-              else if (_tab == 1)
+              else
                 SliverToBoxAdapter(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -547,106 +527,6 @@ class _GymSettingsWorkspaceState extends State<GymSettingsWorkspace> {
                                             );
                                           }
                                         }),
-                                ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                )
-              else
-                SliverToBoxAdapter(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 12,
-                    children: [
-                      MemberSheetPanel(
-                        title: 'Quick destinations',
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _ShortcutNavRow(
-                              icon: Icons.notifications_active_rounded,
-                              color: AppColors.primary,
-                              title: 'Notification Preferences',
-                              subtitle:
-                                  'Choose which attendance and renewal alerts you receive.',
-                              onTap: widget.onOpenNotificationPreferences,
-                            ),
-                            if (widget.visibleDestinationTitles.contains(
-                              'Gym Profile',
-                            )) ...[
-                              const Divider(height: 1, color: AppColors.stroke),
-                              _ShortcutNavRow(
-                                icon: Icons.store_mall_directory_rounded,
-                                color: AppColors.info,
-                                title: 'Gym Profile',
-                                subtitle:
-                                    'Edit brand identity, location, hours, and photos.',
-                                onTap: () =>
-                                    widget.onOpenSection('Gym Profile'),
-                              ),
-                            ],
-                            if (widget.visibleDestinationTitles.contains(
-                              'Public Listing',
-                            )) ...[
-                              const Divider(height: 1, color: AppColors.stroke),
-                              _ShortcutNavRow(
-                                icon: Icons.travel_explore_rounded,
-                                color: AppColors.success,
-                                title: 'Public Listing',
-                                subtitle:
-                                    'Manage discovery visibility, pricing, and trial CTA.',
-                                onTap: () =>
-                                    widget.onOpenSection('Public Listing'),
-                              ),
-                            ],
-                            if (widget.visibleDestinationTitles.contains(
-                              'Staff',
-                            )) ...[
-                              const Divider(height: 1, color: AppColors.stroke),
-                              _ShortcutNavRow(
-                                icon: Icons.badge_rounded,
-                                color: AppColors.warning,
-                                title: 'Staff & Permissions',
-                                subtitle:
-                                    'Assign roles and custom permissions per staff member.',
-                                onTap: () => widget.onOpenSection('Staff'),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      if (widget.onOpenPrivacyConsents != null ||
-                          widget.onOpenPrivacyRequests != null)
-                        MemberSheetPanel(
-                          title: 'Privacy & account',
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (widget.onOpenPrivacyConsents != null)
-                                _ShortcutNavRow(
-                                  icon: Icons.verified_user_outlined,
-                                  color: AppColors.primary,
-                                  title: 'Privacy & Consent',
-                                  subtitle:
-                                      'Review your active operational and communication consents.',
-                                  onTap: widget.onOpenPrivacyConsents!,
-                                ),
-                              if (widget.onOpenPrivacyConsents != null &&
-                                  widget.onOpenPrivacyRequests != null)
-                                const Divider(
-                                  height: 1,
-                                  color: AppColors.stroke,
-                                ),
-                              if (widget.onOpenPrivacyRequests != null)
-                                _ShortcutNavRow(
-                                  icon: Icons.privacy_tip_outlined,
-                                  color: AppColors.error,
-                                  title: 'Data & Account Deletion',
-                                  subtitle:
-                                      'Submit an export or account deletion privacy request.',
-                                  onTap: widget.onOpenPrivacyRequests!,
                                 ),
                             ],
                           ),
@@ -764,64 +644,6 @@ class _PermissionTile extends StatelessWidget {
                     ? Icons.check_circle_rounded
                     : Icons.radio_button_unchecked_rounded,
                 color: selected ? AppColors.primary : AppColors.textMuted,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ShortcutNavRow extends StatelessWidget {
-  const _ShortcutNavRow({
-    required this.icon,
-    required this.color,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final Color color;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context).textTheme;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, size: 19, color: color),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 2,
-                  children: [
-                    Text(title, style: theme.titleSmall),
-                    Text(subtitle, style: theme.bodySmall),
-                  ],
-                ),
-              ),
-              const Icon(
-                Icons.chevron_right_rounded,
-                color: AppColors.textMuted,
               ),
             ],
           ),

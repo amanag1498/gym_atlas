@@ -1,8 +1,7 @@
-import 'package:gym_flutter_core/india_time.dart';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:gym_flutter_core/atlas_pill_tabs.dart';
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/models/session_models.dart';
@@ -12,9 +11,22 @@ import '../../core/user_facing_error.dart';
 import '../../core/widgets/common_widgets.dart';
 import 'admin_metric_strip.dart';
 import 'admin_repository.dart';
-import 'attendance_entry_card.dart';
 import 'attendance_member_picker.dart';
 import 'member_task_sheet.dart';
+
+enum _RewardsSection {
+  leaderboard('Leaderboard', Icons.leaderboard_outlined),
+  awards('Award history', Icons.history_rounded),
+  ledger('Points ledger', Icons.receipt_long_outlined),
+  referrals('Referrals', Icons.group_add_outlined),
+  perks('Perks', Icons.card_giftcard_outlined),
+  closures('Closures', Icons.event_busy_outlined);
+
+  const _RewardsSection(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
+}
 
 class GymRewardsWorkspace extends StatefulWidget {
   const GymRewardsWorkspace({
@@ -45,8 +57,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
   bool _saving = false;
   bool _ledgerLoading = false;
   String? _error;
-  int _section = 0;
-  int _pointsTab = 0;
+  _RewardsSection _section = _RewardsSection.leaderboard;
   int _overviewRequest = 0;
   int _ledgerRequest = 0;
   int _awardPage = 1;
@@ -822,61 +833,21 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     }
   }
 
-  Widget _programOverview() {
+  Widget _summary() {
     final summary = _overview['summary'] as Map? ?? const {};
-    final status = _overview['enabled'] != true
-        ? 'Platform paused'
-        : (_rewardsActive ? 'Active' : 'Gym paused');
-    return MemberSheetPanel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          Row(
-            children: [
-              const AttendanceEntryIcon(icon: Icons.stars_rounded),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Rewards program',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 4),
-                    StatusBadge(
-                      label: status,
-                      color: _rewardsActive
-                          ? AppColors.success
-                          : AppColors.warning,
-                    ),
-                  ],
-                ),
-              ),
-              AdminHeaderActionButton(
-                tooltip: 'Rewards settings',
-                icon: Icons.settings_outlined,
-                onTap: () {
-                  if (!_saving) _openRewardSettings();
-                },
-              ),
-            ],
-          ),
-          AdminMetricStrip(
-            metrics: [
-              (
-                label: 'Active members',
-                value: '${summary['active_members'] ?? '—'}',
-              ),
-              (label: 'Gym points', value: '${summary['gym_points'] ?? '—'}'),
-              (
-                label: 'Owner awards',
-                value: '${summary['owner_awards'] ?? '—'}',
-              ),
-            ],
-          ),
-        ],
+    return _surface(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: AdminMetricStrip(
+          metrics: [
+            (label: 'Gym points', value: _number(summary['gym_points'])),
+            (
+              label: 'Active members',
+              value: _number(summary['active_members']),
+            ),
+            (label: 'Awards', value: _number(summary['owner_awards'])),
+          ],
+        ),
       ),
     );
   }
@@ -977,93 +948,133 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     }
   }
 
-  Widget _tabs(
-    List<String> labels,
-    int selected,
-    ValueChanged<int> onChanged,
-  ) => AtlasPillTabBar(
-    surface: AppColors.surfaceOverlay,
-    borderColor: AppColors.stroke,
-    expand: true,
+  Widget _navigation() => Row(
     children: [
-      for (var index = 0; index < labels.length; index++)
-        AtlasPillTab(
-          label: labels[index],
-          active: selected == index,
-          compact: true,
-          activeColor: AppColors.primary,
-          activeBorderColor: AppColors.primaryBright,
-          inactiveColor: AppColors.textSecondary,
-          onTap: () => onChanged(index),
-        ),
-    ],
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    final (actionLabel, actionIcon, action) = switch (_section) {
-      0 => ('Award points', Icons.stars_outlined, _awardMember),
-      2 => ('Add perk', Icons.card_giftcard_outlined, _addPerk),
-      3 => ('Mark a date closed', Icons.event_busy_outlined, _addClosure),
-      _ => (null, null, null),
-    };
-    return SafeArea(
-      top: false,
-      child: AsyncStateView(
-        isLoading: _loading,
-        error: _error,
-        onRetry: _load,
-        loadingChild: const LoadingState(label: 'Loading rewards…'),
-        child: RefreshIndicator(
-          onRefresh: _load,
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.only(bottom: 24),
-            children: [
-              _programOverview(),
-              const SizedBox(height: 16),
-              _tabs(
-                const ['Points', 'Referrals', 'Perks', 'Closures'],
-                _section,
-                (index) => setState(() => _section = index),
+      Expanded(
+        child: PopupMenuButton<_RewardsSection>(
+          tooltip: 'Switch rewards section',
+          initialValue: _section,
+          padding: EdgeInsets.zero,
+          onSelected: (section) => setState(() => _section = section),
+          itemBuilder: (_) => [
+            for (final section in _RewardsSection.values)
+              PopupMenuItem(
+                value: section,
+                child: Row(
+                  children: [
+                    Icon(section.icon, size: 20),
+                    const SizedBox(width: 12),
+                    Expanded(child: Text(section.label)),
+                    if (section == _section)
+                      const Icon(Icons.check_rounded, size: 18),
+                  ],
+                ),
               ),
-              if (_section == 0) ...[
-                const SizedBox(height: 12),
-                _tabs(
-                  const ['Leaderboard', 'Award History', 'Points Ledger'],
-                  _pointsTab,
-                  (index) => setState(() => _pointsTab = index),
-                ),
-              ],
-              const SizedBox(height: 16),
-              if (actionLabel != null) ...[
-                GradientButton(
-                  label: actionLabel,
-                  icon: actionIcon,
-                  expanded: true,
-                  onPressed: _saving || (_section == 0 && !_rewardsActive)
-                      ? null
-                      : action,
-                ),
-                const SizedBox(height: 12),
-              ],
-              ...switch (_section) {
-                1 => _referralsContent(context),
-                2 => _perkContent(context),
-                3 => _closureContent(context),
-                _ => switch (_pointsTab) {
-                  1 => _historyContent(context),
-                  2 => _ledgerContent(context),
-                  _ => _leaderboardContent(context),
-                },
-              },
-            ],
+          ],
+          child: _surface(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(_section.icon, size: 20, color: AppColors.primary),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      _section.label,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                  const Icon(Icons.expand_more_rounded, size: 20),
+                ],
+              ),
+            ),
           ),
         ),
       ),
+      const SizedBox(width: 8),
+      IconButton.outlined(
+        tooltip: 'Rewards settings',
+        icon: const Icon(Icons.settings_outlined),
+        onPressed: _saving ? null : _openRewardSettings,
+      ),
+    ],
+  );
+
+  Widget _sectionHeader(
+    String title, {
+    String? subtitle,
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    final theme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 2,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(title, style: theme.titleMedium),
+                ),
+                if (subtitle != null) Text(subtitle, style: theme.bodySmall),
+              ],
+            ),
+          ),
+          if (actionLabel != null) ...[
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 144),
+              child: FilledButton(
+                onPressed: _saving ? null : onAction,
+                child: Text(actionLabel, textAlign: TextAlign.center),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: AsyncStateView(
+      isLoading: _loading,
+      error: _error,
+      onRetry: _load,
+      loadingChild: const LoadingState(label: 'Loading rewards…'),
+      child: Column(
+        children: [
+          _navigation(),
+          const SizedBox(height: 16),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                key: ValueKey(_section),
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.only(bottom: 24),
+                children: switch (_section) {
+                  _RewardsSection.leaderboard => _leaderboardContent(),
+                  _RewardsSection.awards => _historyContent(),
+                  _RewardsSection.ledger => _ledgerContent(),
+                  _RewardsSection.referrals => _referralsContent(),
+                  _RewardsSection.perks => _perkContent(),
+                  _RewardsSection.closures => _closureContent(),
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Future<void> _confirmDisablePerk(Map<dynamic, dynamic> perk) async {
     final confirmed = await showDialog<bool>(
@@ -1105,46 +1116,84 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     );
   }
 
-  Widget _heading(BuildContext context, String label) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Semantics(
-      header: true,
-      child: Text(label, style: Theme.of(context).textTheme.titleLarge),
+  Widget _surface({required Widget child}) => Material(
+    color: Theme.of(context).colorScheme.surface,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: const BorderSide(color: AppColors.stroke),
     ),
+    clipBehavior: Clip.antiAlias,
+    child: child,
   );
+
+  Widget _records(Iterable<Widget> rows, {required String emptyMessage}) =>
+      _surface(
+        child: rows.isEmpty
+            ? Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  emptyMessage,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final (index, row) in rows.indexed) ...[
+                    if (index != 0)
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                    row,
+                  ],
+                ],
+              ),
+      );
 
   Widget _record({
     required String title,
-    required IconData icon,
-    required String badge,
-    required Widget details,
-    String? subtitle,
-    Widget? leading,
-    Color? badgeColor,
+    String? value,
+    Color? valueColor,
+    List<String> details = const [],
     String? actionLabel,
     VoidCallback? action,
-    VoidCallback? onTap,
-  }) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: AttendanceEntryCard(
-      title: title,
-      subtitle: subtitle,
-      icon: icon,
-      leading: leading,
-      onTap: onTap,
-      badge: StatusBadge(label: badge, color: badgeColor),
-      details: details,
-      actions: actionLabel == null
-          ? null
-          : Align(
-              alignment: AlignmentDirectional.centerEnd,
+  }) {
+    final theme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 4,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: Text(title, style: theme.titleSmall)),
+              if (value != null) ...[
+                const SizedBox(width: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 112),
+                  child: Text(
+                    value,
+                    textAlign: TextAlign.end,
+                    style: theme.labelLarge?.copyWith(color: valueColor),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          for (final line in details)
+            if (line.trim().isNotEmpty) Text(line, style: theme.bodySmall),
+          if (actionLabel != null)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
               child: TextButton(
                 onPressed: _saving ? null : action,
                 child: Text(actionLabel),
               ),
             ),
-    ),
-  );
+        ],
+      ),
+    );
+  }
 
   Widget _pager(
     int page,
@@ -1168,150 +1217,135 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     ],
   );
 
-  List<Widget> _perkContent(BuildContext context) {
+  List<Widget> _perkContent() {
     final perks = (_perks['perks'] as List? ?? const []).whereType<Map>();
     final claims = (_perks['claims'] as List? ?? const []).whereType<Map>();
     return [
-      _heading(context, 'Gym-funded perks'),
-      if (perks.isEmpty)
-        const EmptyState(
-          title: 'No perks yet',
-          message: 'Add a perk for members to unlock with their gym points.',
-          icon: Icons.card_giftcard_outlined,
-        ),
-      for (final perk in perks)
-        _record(
-          title: perk['title']?.toString() ?? 'Perk',
-          icon: Icons.card_giftcard_outlined,
-          badge: (perk['is_active'] == true || perk['is_active'] == 1)
-              ? 'Active'
-              : 'Inactive',
-          details: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 8,
-            children: [
-              AdminMetricStrip(
-                metrics: [
-                  if (perk['required_points'] case final points?)
-                    (label: 'Points to unlock', value: '$points'),
-                  if (perk['claim_limit'] case final limit?)
-                    (label: 'Claim limit', value: '$limit'),
-                ],
-              ),
-              if (perk['description']?.toString().trim().isNotEmpty ?? false)
-                Text(perk['description'].toString()),
+      _sectionHeader(
+        'Gym-funded perks',
+        actionLabel: 'Add perk',
+        onAction: _addPerk,
+      ),
+      _records(
+        perks.map((perk) {
+          final active = perk['is_active'] == true || perk['is_active'] == 1;
+          return _record(
+            title: perk['title']?.toString() ?? 'Perk',
+            value: active ? 'Active' : 'Inactive',
+            valueColor: active ? AppColors.success : AppColors.textSecondary,
+            details: [
+              [
+                if (perk['required_points'] case final points?)
+                  '${_number(points)} points',
+                if (perk['claim_limit'] case final limit?)
+                  'Claim limit ${_number(limit)}',
+              ].join(' · '),
+              if (perk['description'] case final description?)
+                description.toString(),
             ],
+            actionLabel: active ? 'Disable perk' : null,
+            action: () => _confirmDisablePerk(perk),
+          );
+        }),
+        emptyMessage: 'No perks yet.',
+      ),
+      const SizedBox(height: 24),
+      _sectionHeader('Member claims'),
+      _records(
+        claims.map(
+          (claim) => _record(
+            title: claim['member_name']?.toString() ?? 'Member',
+            value: _title(claim['status']?.toString() ?? 'Unknown'),
+            details: [claim['perk_title']?.toString() ?? 'Gym perk'],
+            actionLabel: claim['status'] == 'pending' ? 'Fulfill claim' : null,
+            action: () => _confirmFulfillClaim(claim),
           ),
-          actionLabel: (perk['is_active'] == true || perk['is_active'] == 1)
-              ? 'Disable perk'
-              : null,
-          action: () => _confirmDisablePerk(perk),
         ),
-      const SizedBox(height: 12),
-      _heading(context, 'Member claims'),
-      if (claims.isEmpty)
-        const EmptyState(
-          title: 'No claims yet',
-          message: 'Perks claimed by members appear here.',
-          icon: Icons.redeem_outlined,
-        ),
-      for (final claim in claims)
-        _record(
-          title: claim['member_name']?.toString() ?? 'Member',
-          icon: Icons.redeem_outlined,
-          badge: _title(claim['status']?.toString() ?? 'Unknown'),
-          details: Text(claim['perk_title']?.toString() ?? 'Gym perk'),
-          actionLabel: claim['status'] == 'pending' ? 'Fulfill claim' : null,
-          action: () => _confirmFulfillClaim(claim),
-        ),
+        emptyMessage: 'No member claims yet.',
+      ),
     ];
   }
 
-  List<Widget> _closureContent(BuildContext context) => [
-    _heading(context, 'Weekly closed days'),
-    if (_branches.isEmpty)
-      const EmptyState(
-        title: 'No branches available',
-        message: 'Weekly schedules appear once a gym branch is available.',
-        icon: Icons.storefront_outlined,
-      ),
-    for (final branch in _branches)
-      _record(
-        title: branch['name']?.toString() ?? 'Branch',
-        icon: Icons.storefront_outlined,
-        badge: 'Weekly',
-        details: Text(
-          (branch['weekly_off'] as List? ?? const []).isEmpty
-              ? 'No weekly closed days'
-              : (branch['weekly_off'] as List)
-                    .map((day) => _title(day.toString()))
-                    .join(', '),
-        ),
-        actionLabel: 'Edit closed days',
-        action: () => _editWeeklyOff(branch),
-        onTap: _saving ? null : () => _editWeeklyOff(branch),
-      ),
-    const SizedBox(height: 12),
-    _heading(context, 'Special closures'),
-    if (_closures.isEmpty)
-      const EmptyState(
-        title: 'No upcoming closures',
-        message: 'Mark a holiday or other closed date when needed.',
-        icon: Icons.event_busy_outlined,
-      ),
-    for (final closure in _closures)
-      _record(
-        title: prettyDate(closure['closed_on']),
-        subtitle:
+  List<Widget> _closureContent() => [
+    _sectionHeader('Weekly closed days'),
+    _records(
+      _branches.map((branch) {
+        final days = branch['weekly_off'] as List? ?? const [];
+        return _record(
+          title: branch['name']?.toString() ?? 'Branch',
+          details: [
+            if (days.isEmpty)
+              'Open every day'
+            else
+              days.map((day) => _title(day.toString())).join(', '),
+          ],
+          actionLabel: 'Edit closed days',
+          action: () => _editWeeklyOff(branch),
+        );
+      }),
+      emptyMessage: 'No branches available.',
+    ),
+    const SizedBox(height: 24),
+    _sectionHeader(
+      'Special closures',
+      actionLabel: 'Add closure',
+      onAction: _addClosure,
+    ),
+    _records(
+      _closures.map(
+        (closure) => _record(
+          title: prettyDate(closure['closed_on']),
+          details: [
             _branches
-                .where((b) => b['id'] == closure['branch_id'])
-                .firstOrNull?['name']
-                ?.toString() ??
-            'All branches',
-        icon: Icons.event_busy_outlined,
-        badge: 'Closed',
-        details: Text(closure['reason']?.toString() ?? 'Special closure'),
-        actionLabel: 'Remove closure',
-        action: () => _removeClosure(closure),
+                    .where((b) => b['id'] == closure['branch_id'])
+                    .firstOrNull?['name']
+                    ?.toString() ??
+                'All branches',
+            if (closure['reason'] case final reason?) reason.toString(),
+          ],
+          actionLabel: 'Remove closure',
+          action: () => _removeClosure(closure),
+        ),
       ),
+      emptyMessage: 'No upcoming closures.',
+    ),
   ];
 
-  List<Widget> _historyContent(BuildContext context) => [
-    _heading(context, 'Achievement awards'),
-    if (_awards.isEmpty)
-      const EmptyState(
-        title: 'No achievement awards yet',
-        message: 'Member achievements and milestones appear here.',
-        icon: Icons.history_rounded,
-      ),
-    for (final award in _awards)
-      _record(
-        title: award['member_name']?.toString() ?? 'Member',
-        subtitle: [
-          if (award['awarded_by_name'] case final name?) 'By $name',
-          if (award['local_date'] != null) prettyDate(award['local_date']),
-        ].join(' · '),
-        icon: Icons.stars_outlined,
-        badge: award['reversed'] == true
-            ? 'Reversed'
-            : '${award['gym_points'] ?? '—'} pts',
-        details: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 4,
-          children: [
-            Text(award['description']?.toString() ?? 'Achievement award'),
+  List<Widget> _historyContent() => [
+    _sectionHeader(
+      'Achievement awards',
+      actionLabel: _rewardsActive ? 'Award points' : null,
+      onAction: _awardMember,
+    ),
+    _records(
+      _awards.map(
+        (award) => _record(
+          title: award['member_name']?.toString() ?? 'Member',
+          value: award['reversed'] == true
+              ? 'Reversed'
+              : '${_number(award['gym_points'])} pts',
+          valueColor: award['reversed'] == true
+              ? AppColors.textSecondary
+              : AppColors.primary,
+          details: [
+            award['description']?.toString() ?? 'Achievement award',
+            [
+              if (award['awarded_by_name'] case final name?) 'By $name',
+              if (award['local_date'] != null) prettyDate(award['local_date']),
+            ].join(' · '),
             if (award['reversed'] == true)
-              Text(
-                [
-                  award['reversal_reason'] ?? 'Reversed',
-                  if (award['reversed_by_name'] case final name?) 'By $name',
-                ].join(' · '),
-              ),
+              [
+                if (award['reversal_reason'] case final reason?) reason,
+                if (award['reversed_by_name'] case final name?)
+                  'Reversed by $name',
+              ].join(' · '),
           ],
+          actionLabel: award['reversed'] == true ? null : 'Reverse award',
+          action: () => _reverseAward(award),
         ),
-        actionLabel: award['reversed'] == true ? null : 'Reverse award',
-        action: () => _reverseAward(award),
       ),
+      emptyMessage: 'No achievement awards yet.',
+    ),
     if (_lastAwardPage > 1)
       _pager(_awardPage, _lastAwardPage, (page) {
         setState(() => _awardPage = page);
@@ -1319,83 +1353,79 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
       }),
   ];
 
-  List<Widget> _leaderboardContent(BuildContext context) {
+  List<Widget> _leaderboardContent() {
     final standings = (_overview['leaderboard'] as List? ?? const [])
         .whereType<Map>()
-        .map((entry) => Map<String, dynamic>.from(entry))
-        .toList();
+        .map((entry) => Map<String, dynamic>.from(entry));
     return [
-      _heading(context, '30-day standings'),
-      if (standings.isEmpty)
-        EmptyState(
-          title: 'No ranked members',
-          message: _rewardsActive
-              ? 'Active members appear here when they earn gym points in the last 30 days.'
-              : 'Rewards are paused. Standings show any points earned by active members in the last 30 days.',
-          icon: Icons.leaderboard_outlined,
-        )
-      else
-        MemberSheetPanel(
-          child: Column(
-            children: [
-              for (final (index, member) in standings.indexed) ...[
-                if (index != 0)
-                  const Divider(height: 16, color: AppColors.stroke),
-                _standingRow(context, member, index),
-              ],
-            ],
-          ),
+      _summary(),
+      const SizedBox(height: 20),
+      _sectionHeader(
+        'Standings',
+        subtitle: 'Last 30 days',
+        actionLabel: _rewardsActive ? 'Award points' : null,
+        onAction: _awardMember,
+      ),
+      if (!_rewardsActive) ...[
+        Text(
+          _overview['enabled'] == true
+              ? 'Gym rewards are paused.'
+              : 'Platform rewards are paused.',
+          style: Theme.of(context).textTheme.bodySmall,
         ),
+        const SizedBox(height: 8),
+      ],
+      _records(
+        standings.indexed.map((entry) => _standingRow(entry.$2, entry.$1)),
+        emptyMessage: 'No members have earned points in this period.',
+      ),
     ];
   }
 
-  Widget _standingRow(
-    BuildContext context,
-    Map<String, dynamic> member,
-    int index,
-  ) {
+  Widget _standingRow(Map<String, dynamic> member, int index) {
+    final theme = Theme.of(context).textTheme;
     final name = member['display_name']?.toString() ?? 'Member';
-    final score = (member['points'] as num?)?.toInt();
-    final text = Theme.of(context).textTheme;
-    final lead = index == 0;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-      decoration: lead
-          ? BoxDecoration(
-              color: AppColors.primary.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(12),
-            )
-          : null,
+    final rank = member['rank'] ?? index + 1;
+    final score = _number(member['points']);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       child: Row(
         children: [
           SizedBox(
-            width: 30,
+            width: 28,
             child: Text(
-              '${member['rank'] ?? index + 1}',
-              style: text.labelLarge,
+              '$rank',
               textAlign: TextAlign.center,
+              style: theme.labelLarge?.copyWith(
+                color: index == 0 ? AppColors.primary : AppColors.textSecondary,
+              ),
+              semanticsLabel: 'Rank $rank',
             ),
           ),
+          const SizedBox(width: 4),
           AttendanceMemberAvatar(member: member, name: name),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 2,
               children: [
-                Text(name, style: text.titleSmall),
+                Text(name, style: theme.titleSmall),
                 if (member['visit_days'] case final days?)
-                  Text('$days visit days', style: text.bodySmall),
+                  Text(
+                    '$days visit ${days == 1 ? 'day' : 'days'}',
+                    style: theme.bodySmall,
+                  ),
               ],
             ),
           ),
           const SizedBox(width: 8),
-          Flexible(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 84),
             child: Text(
-              score == null
-                  ? '—'
-                  : '${NumberFormat.decimalPattern().format(score)} pts',
+              score == '—' ? score : '$score pts',
               textAlign: TextAlign.end,
-              style: text.labelLarge,
+              style: theme.labelLarge,
             ),
           ),
         ],
@@ -1403,7 +1433,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     );
   }
 
-  List<Widget> _referralsContent(BuildContext context) {
+  List<Widget> _referralsContent() {
     final conversions =
         ((_overview['conversions'] ?? _overview['referrals']) as List? ??
                 const [])
@@ -1414,46 +1444,37 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
         summary['referral_conversions'] ??
         summary['conversions_count'];
     return [
-      _heading(
-        context,
-        total == null
-            ? 'Referral conversions'
-            : 'Referral conversions ($total)',
+      _sectionHeader(
+        'Converted referrals',
+        subtitle: total == null ? null : '${_number(total)} total',
       ),
-      if (conversions.isEmpty)
-        const EmptyState(
-          title: 'No referral conversions yet',
-          message: 'Converted referrals and bonus points appear here.',
-          icon: Icons.group_add_outlined,
-        ),
-      for (final item in conversions) ...[
-        _record(
-          title:
-              (item['invitee_name'] ??
-                      item['referee_name'] ??
-                      ((item['invitee'] ?? item['referee']) as Map?)?['name'] ??
-                      'Referred member')
-                  .toString(),
-          subtitle:
-              'Invited by ${item['inviter_name'] ?? (item['inviter'] as Map?)?['name'] ?? 'Unknown'}',
-          icon: Icons.group_add_outlined,
-          badge: _title(item['status']?.toString() ?? 'Converted'),
-          details: AdminMetricStrip(
-            metrics: [
-              if ((item['points_awarded'] ??
-                      item['gym_points'] ??
-                      item['points'])
-                  case final points?)
-                (label: 'Bonus points', value: '$points'),
-              if ((item['awarded_at'] ??
-                      item['converted_at'] ??
-                      item['created_at'])
-                  case final date?)
-                (label: 'Converted', value: prettyDate(date)),
+      _records(
+        conversions.map((item) {
+          final points =
+              item['points_awarded'] ?? item['gym_points'] ?? item['points'];
+          final date =
+              item['awarded_at'] ?? item['converted_at'] ?? item['created_at'];
+          return _record(
+            title:
+                (item['invitee_name'] ??
+                        item['referee_name'] ??
+                        ((item['invitee'] ?? item['referee'])
+                            as Map?)?['name'] ??
+                        'Referred member')
+                    .toString(),
+            value: points == null ? null : '+${_number(points)} pts',
+            details: [
+              [
+                if ((item['inviter_name'] ?? (item['inviter'] as Map?)?['name'])
+                    case final inviter?)
+                  'Invited by $inviter',
+                if (date != null) prettyDate(date),
+              ].join(' · '),
             ],
-          ),
-        ),
-      ],
+          );
+        }),
+        emptyMessage: 'No converted referrals yet.',
+      ),
     ];
   }
 
@@ -1465,49 +1486,38 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     _loadLedger();
   }
 
-  List<Widget> _ledgerContent(BuildContext context) => [
-    _heading(context, 'Gym points ledger'),
-    Row(
-      children: [
-        Expanded(
-          child: TextField(
-            controller: _ledgerSearchController,
-            textInputAction: TextInputAction.search,
-            onChanged: (_) => setState(() {}),
-            onSubmitted: _searchLedger,
-            decoration: InputDecoration(
-              labelText: 'Search ledger',
-              prefixIcon: const Icon(Icons.search_rounded),
-              suffixIcon: _ledgerSearchController.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: 'Clear ledger search',
-                      onPressed: () {
-                        _ledgerSearchController.clear();
-                        _searchLedger('');
-                      },
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        AdminHeaderActionButton(
+  List<Widget> _ledgerContent() => [
+    TextField(
+      controller: _ledgerSearchController,
+      textInputAction: TextInputAction.search,
+      onChanged: (_) => setState(() {}),
+      onSubmitted: _searchLedger,
+      decoration: InputDecoration(
+        labelText: 'Search ledger',
+        prefixIcon: IconButton(
           tooltip: 'Apply ledger search',
-          icon: Icons.arrow_forward_rounded,
-          onTap: _searchLedger,
+          icon: const Icon(Icons.search_rounded),
+          onPressed: _searchLedger,
         ),
-      ],
+        suffixIcon: _ledgerSearchController.text.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Clear ledger search',
+                onPressed: () {
+                  _ledgerSearchController.clear();
+                  _searchLedger('');
+                },
+                icon: const Icon(Icons.close_rounded),
+              ),
+      ),
     ),
     const SizedBox(height: 12),
     if (_ledgerLoading) const LinearProgressIndicator(minHeight: 2),
-    if (_ledger.isEmpty && !_ledgerLoading)
-      const EmptyState(
-        title: 'No ledger events found',
-        message: 'Point credits and reversals appear here.',
-        icon: Icons.receipt_long_outlined,
+    if (!_ledgerLoading || _ledger.isNotEmpty)
+      _records(
+        _ledger.map(_ledgerRecord),
+        emptyMessage: 'No matching point transactions.',
       ),
-    for (final entry in _ledger) _ledgerRecord(entry),
     if (_lastLedgerPage > 1)
       _pager(_ledgerPage, _lastLedgerPage, (page) {
         setState(() => _ledgerPage = page);
@@ -1542,30 +1552,30 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
         entry['local_date'];
     return _record(
       title: name,
-      subtitle: _title(kind.replaceAll('_', ' ')),
-      icon: Icons.receipt_long_outlined,
-      badge: reversed
+      value: reversed
           ? 'Reversed'
           : points == null
-          ? 'Unknown'
-          : '${points > 0 ? '+' : ''}$points pts',
-      details: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 8,
-        children: [
-          AdminMetricStrip(
-            metrics: [
-              if (points != null) (label: 'Points', value: '$points'),
-              if (actor != null) (label: 'Recorded by', value: '$actor'),
-              if (date != null)
-                (label: 'Recorded on', value: prettyDateTime(date)),
-            ],
-          ),
-          if (entry['description']?.toString().trim().isNotEmpty ?? false)
-            Text(entry['description'].toString()),
-        ],
-      ),
+          ? null
+          : '${points > 0 ? '+' : ''}${_number(points)} pts',
+      valueColor: points != null && points > 0 && !reversed
+          ? AppColors.primary
+          : AppColors.textSecondary,
+      details: [
+        [
+          _title(kind.replaceAll('_', ' ')),
+          if (date != null) prettyDateTime(date),
+        ].join(' · '),
+        if (entry['description'] case final description?)
+          description.toString(),
+        if (actor != null) 'Recorded by $actor',
+        if (reversed && points != null) '${_number(points)} pts',
+      ],
     );
+  }
+
+  String _number(Object? value) {
+    final number = value is num ? value : num.tryParse(value?.toString() ?? '');
+    return number == null ? '—' : NumberFormat.decimalPattern().format(number);
   }
 
   String _title(String value) =>

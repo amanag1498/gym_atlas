@@ -144,6 +144,7 @@ class _AdminPagesTestRepository extends AdminRepository {
         ],
       },
     ],
+    ...?updatedProfilePayload,
   };
 
   @override
@@ -304,6 +305,7 @@ void main() {
       expect(repo.updatedProfilePayload?['city'], 'Pune');
       expect(repo.updatedProfilePayload?['latitude'], 18.5204);
       expect(repo.updatedProfilePayload?['longitude'], 73.8567);
+      expect(repo.updatedProfilePayload, isNot(contains('timings')));
 
       await tester.tap(find.text('Branches').last);
       await tester.pumpAndSettle();
@@ -311,6 +313,99 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Gym Profile edits and saves split and overnight hours', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+    final repo = _AdminPagesTestRepository()
+      ..updatedProfilePayload = {
+        'timings': {
+          'monday': [
+            {'open': '06:00', 'close': '10:00'},
+            {'open': '16:00', 'close': '20:00'},
+          ],
+          'tuesday': {'open': '08:00', 'close': '18:00'},
+        },
+      };
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: GymProfileWorkspace(appUser: _ownerUser(), repository: repo),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Edit gym profile'));
+    await tester.pumpAndSettle();
+
+    Future<void> editDay(String label) async {
+      final day = find.descendant(
+        of: find.byType(BottomSheet).last,
+        matching: find.text(label),
+      );
+      await tester.ensureVisible(day);
+      await tester.pumpAndSettle();
+      await tester.tap(day.hitTestable());
+      await tester.pumpAndSettle();
+    }
+
+    await editDay('Monday');
+    expect(find.text('Monday hours'), findsOneWidget);
+    expect(find.text('16:00'), findsOneWidget);
+    await tester.tap(find.text('Add time slot'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Opens').last,
+      '22:00',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Closes').last,
+      '22:00',
+    );
+    await tester.tap(find.text('Apply hours'));
+    await tester.pumpAndSettle();
+    expect(find.text('Use a different time'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Closes').last,
+      '01:00',
+    );
+    await tester.tap(find.text('Copy to other days'));
+    await tester.pumpAndSettle();
+    final copyDay = find.descendant(
+      of: find.byType(BottomSheet).last,
+      matching: find.widgetWithText(FilterChip, 'Wednesday'),
+    );
+    await tester.ensureVisible(copyDay);
+    await tester.tap(copyDay.hitTestable());
+    await tester.tap(find.text('Apply hours'));
+    await tester.pumpAndSettle();
+
+    await editDay('Tuesday');
+    await tester.tap(find.byTooltip('Remove time slot 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply hours'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save gym profile'));
+    await tester.pumpAndSettle();
+
+    final payload = repo.updatedProfilePayload!;
+    final timings = payload['timings'] as Map;
+    expect(timings['monday'], [
+      {'open': '06:00', 'close': '10:00'},
+      {'open': '16:00', 'close': '20:00'},
+      {'open': '22:00', 'close': '01:00'},
+    ]);
+    expect(timings['wednesday'], timings['monday']);
+    expect(timings['tuesday'], isEmpty);
+    expect(timings.keys, hasLength(7));
+    expect(payload['weekly_off'], containsAll(['tuesday', 'sunday']));
+    expect(payload['timezone'], 'Asia/Kolkata');
+    expect(find.text('22:00–01:00 next day'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'PublicListingWorkspace shows readiness warning and saves visibility toggles on 360px',
@@ -443,8 +538,21 @@ void main() {
       );
       expect(find.text('Aarav Sharma'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Aarav Sharma'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Aarav Sharma'));
+      await tester.pumpAndSettle();
+      expect(find.text('Row details'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close row details'));
+      await tester.pumpAndSettle();
+
       await tester.drag(verticalScroll, const Offset(0, 1200));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('7D'));
+      await tester.pumpAndSettle();
+      expect(repo.lastReportQuery?['start_date'], isNotNull);
+      expect(repo.lastReportQuery?['end_date'], isNotNull);
+
       await tester.tap(find.text('Revenue').first);
       await tester.pumpAndSettle();
       expect(repo.lastReportKey, 'revenue');
@@ -471,15 +579,6 @@ void main() {
             body: GymSettingsWorkspace(
               appUser: _ownerUser(),
               repository: repo,
-              visibleDestinationTitles: const {
-                'Gym Profile',
-                'Public Listing',
-                'Staff',
-              },
-              onOpenNotificationPreferences: () async {},
-              onOpenSection: (_) {},
-              onOpenPrivacyConsents: () async {},
-              onOpenPrivacyRequests: () async {},
             ),
           ),
         ),
@@ -552,17 +651,7 @@ void main() {
       await tester.tap(find.text('View reports'));
       await tester.pumpAndSettle();
 
-      await tester.scrollUntilVisible(
-        find.text('Account'),
-        -300,
-        scrollable: outerScroll,
-      );
-      await tester.ensureVisible(find.text('Account'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Account'));
-      await tester.pumpAndSettle();
-      expect(find.text('Privacy & Consent'), findsOneWidget);
-      expect(find.text('Data & Account Deletion'), findsOneWidget);
+      expect(find.text('Account'), findsNothing);
 
       await tester.scrollUntilVisible(
         find.text('Save settings'),

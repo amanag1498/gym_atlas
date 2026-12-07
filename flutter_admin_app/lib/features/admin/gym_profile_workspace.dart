@@ -93,8 +93,7 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
     final city = _pText(_profile['city']);
     final addr =
         _pText(_profile['address_line']) ?? _pText(_profile['address']);
-    final open = _normalizeTime(_profile['opening_time']);
-    final close = _normalizeTime(_profile['closing_time']);
+    final hours = _hoursFromProfile(_profile);
     final hasMedia =
         _pText(_profile['logo_url']) != null ||
         _pText(_profile['cover_image_url']) != null;
@@ -124,7 +123,7 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
       ),
       _ProfileChecklistItem(
         label: 'Set opening & closing hours',
-        done: open.isNotEmpty && close.isNotEmpty,
+        done: hours.values.any((slots) => slots.isNotEmpty),
         actionTab: null,
       ),
       _ProfileChecklistItem(
@@ -160,7 +159,9 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
     if (!mounted) return;
 
     final formKey = GlobalKey<FormState>();
-    final nameCtrl = TextEditingController(text: _pText(_profile['name']) ?? '');
+    final nameCtrl = TextEditingController(
+      text: _pText(_profile['name']) ?? '',
+    );
     final descCtrl = TextEditingController(
       text: _pText(_profile['description']) ?? '',
     );
@@ -172,11 +173,11 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
     );
     final addressCtrl = TextEditingController(
       text:
-          _pText(_profile['address_line']) ??
-          _pText(_profile['address']) ??
-          '',
+          _pText(_profile['address_line']) ?? _pText(_profile['address']) ?? '',
     );
-    final cityCtrl = TextEditingController(text: _pText(_profile['city']) ?? '');
+    final cityCtrl = TextEditingController(
+      text: _pText(_profile['city']) ?? '',
+    );
     final stateCtrl = TextEditingController(
       text: _pText(_profile['state']) ?? '',
     );
@@ -192,22 +193,15 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
     final lngCtrl = TextEditingController(
       text: _pText(_profile['longitude']) ?? '',
     );
-    final openCtrl = TextEditingController(
-      text: _normalizeTime(_profile['opening_time']),
-    );
-    final closeCtrl = TextEditingController(
-      text: _normalizeTime(_profile['closing_time']),
-    );
+    final hours = _hoursFromProfile(_profile);
+    var hoursChanged = false;
 
     var audience = _profile['women_only'] == true
         ? 'women_only'
         : (_profile['women_friendly'] == true ? 'women_friendly' : 'all');
-    final selectedWeeklyOff = (_profile['weekly_off'] as List<dynamic>? ?? const [])
-        .map((e) => e.toString().toLowerCase())
-        .where(_weekDays.contains)
-        .toSet();
     final selectedFacilityIds = <int>{
-      for (final entry in (_profile['facilities'] as List<dynamic>? ?? const []))
+      for (final entry
+          in (_profile['facilities'] as List<dynamic>? ?? const []))
         if (_pInt(_pMap(entry)['id'] ?? entry) case final id?) id,
     };
 
@@ -232,30 +226,24 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
           pincodeCtrl,
           latCtrl,
           lngCtrl,
-          openCtrl,
-          closeCtrl,
         ],
         child: StatefulBuilder(
           builder: (context, setSheet) {
-            Future<void> pickTime(TextEditingController target) async {
-              final existing = _parseTimeOfDay(target.text);
-              final picked = await showTimePicker(
+            Future<void> editDay(String day) async {
+              final edited = await showModalBottomSheet<_EditedHours>(
                 context: context,
-                initialTime: existing ?? const TimeOfDay(hour: 6, minute: 0),
-                builder: (pickerContext, child) => MediaQuery(
-                  data: MediaQuery.of(
-                    pickerContext,
-                  ).copyWith(alwaysUse24HourFormat: true),
-                  child: child!,
-                ),
+                isScrollControlled: true,
+                useSafeArea: true,
+                backgroundColor: Theme.of(context).colorScheme.surface,
+                builder: (_) => _DayHoursSheet(day: day, slots: hours[day]!),
               );
-              if (picked != null) {
-                setSheet(() {
-                  final hh = picked.hour.toString().padLeft(2, '0');
-                  final mm = picked.minute.toString().padLeft(2, '0');
-                  target.text = '$hh:$mm';
-                });
-              }
+              if (!sheetContext.mounted || edited == null) return;
+              setSheet(() {
+                for (final target in {day, ...edited.copyTo}) {
+                  hours[target] = edited.slots;
+                }
+                hoursChanged = true;
+              });
             }
 
             return MemberTaskSheet(
@@ -487,137 +475,37 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
                 ),
                 const SizedBox(height: 12),
                 MemberSheetPanel(
-                  title: 'Operating hours & schedule',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 12,
+                  title: 'Operating hours',
+                  child: _WeekHours(
+                    hours: hours,
+                    onEdit: saving ? null : editDay,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                MemberSheetPanel(
+                  title: 'Audience preference',
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: TextFormField(
-                              controller: openCtrl,
-                              readOnly: true,
-                              onTap: () => pickTime(openCtrl),
-                              decoration: InputDecoration(
-                                labelText: 'Opening (HH:MM)',
-                                prefixIcon: const Icon(
-                                  Icons.schedule_rounded,
-                                  size: 18,
-                                ),
-                                suffixIcon: openCtrl.text.isEmpty
-                                    ? null
-                                    : IconButton(
-                                        tooltip: 'Clear opening time',
-                                        onPressed: () =>
-                                            setSheet(openCtrl.clear),
-                                        icon: const Icon(
-                                          Icons.close_rounded,
-                                          size: 18,
-                                        ),
-                                      ),
-                              ),
-                              validator: (v) =>
-                                  _validateTimeFormat(v, allowEmpty: true),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: TextFormField(
-                              controller: closeCtrl,
-                              readOnly: true,
-                              onTap: () => pickTime(closeCtrl),
-                              decoration: InputDecoration(
-                                labelText: 'Closing (HH:MM)',
-                                prefixIcon: const Icon(
-                                  Icons.schedule_rounded,
-                                  size: 18,
-                                ),
-                                suffixIcon: closeCtrl.text.isEmpty
-                                    ? null
-                                    : IconButton(
-                                        tooltip: 'Clear closing time',
-                                        onPressed: () =>
-                                            setSheet(closeCtrl.clear),
-                                        icon: const Icon(
-                                          Icons.close_rounded,
-                                          size: 18,
-                                        ),
-                                      ),
-                              ),
-                              validator: (v) {
-                                final fmt = _validateTimeFormat(
-                                  v,
-                                  allowEmpty: true,
-                                );
-                                if (fmt != null) return fmt;
-                                final open = _parseTimeOfDay(openCtrl.text);
-                                final close = _parseTimeOfDay(v ?? '');
-                                if (open != null && close != null) {
-                                  final openMin = open.hour * 60 + open.minute;
-                                  final closeMin =
-                                      close.hour * 60 + close.minute;
-                                  if (closeMin <= openMin) {
-                                    return 'Closing must be after opening.';
-                                  }
-                                }
-                                return null;
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        'Audience preference',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final option in const [
-                            ('all', 'Open to all'),
-                            ('women_friendly', 'Women-friendly'),
-                            ('women_only', 'Women-only'),
-                          ])
-                            _ChoicePill(
-                              label: option.$2,
-                              selected: audience == option.$1,
-                              onTap: () =>
-                                  setSheet(() => audience = option.$1),
-                            ),
-                        ],
-                      ),
-                      Text(
-                        'Weekly off days',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final day in _weekDays)
-                            _ChoicePill(
-                              label: _pLabel(day),
-                              selected: selectedWeeklyOff.contains(day),
-                              onTap: () => setSheet(() {
-                                if (selectedWeeklyOff.contains(day)) {
-                                  selectedWeeklyOff.remove(day);
-                                } else {
-                                  selectedWeeklyOff.add(day);
-                                }
-                              }),
-                            ),
-                        ],
-                      ),
+                      for (final option in const [
+                        ('all', 'Open to all'),
+                        ('women_friendly', 'Women-friendly'),
+                        ('women_only', 'Women-only'),
+                      ])
+                        _ChoicePill(
+                          label: option.$2,
+                          selected: audience == option.$1,
+                          onTap: () => setSheet(() => audience = option.$1),
+                        ),
                     ],
                   ),
                 ),
                 if (catalog.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   MemberSheetPanel(
-                    title: 'Facilities (${selectedFacilityIds.length} selected)',
+                    title:
+                        'Facilities (${selectedFacilityIds.length} selected)',
                     child: Wrap(
                       spacing: 8,
                       runSpacing: 8,
@@ -665,8 +553,6 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
                               saving = true;
                               sheetError = null;
                             });
-                            final open = _normalizeTime(openCtrl.text);
-                            final close = _normalizeTime(closeCtrl.text);
                             final lat = double.tryParse(latCtrl.text.trim());
                             final lng = double.tryParse(lngCtrl.text.trim());
 
@@ -690,9 +576,25 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
                                 'latitude': lat,
                                 'longitude': lng,
                                 'timezone': indiaTimeZone,
-                                'opening_time': open.isEmpty ? null : open,
-                                'closing_time': close.isEmpty ? null : close,
-                                'weekly_off': selectedWeeklyOff.toList(),
+                                if (hoursChanged) ...{
+                                  'timings': {
+                                    for (final day in _weekDays)
+                                      day: [
+                                        for (final slot in hours[day]!)
+                                          {
+                                            'open': slot.open,
+                                            'close': slot.close,
+                                          },
+                                      ],
+                                  },
+                                  'weekly_off': [
+                                    for (final day in _weekDays)
+                                      if (hours[day]!.isEmpty) day,
+                                  ],
+                                  // An explicitly closed week has no legacy hours to restore.
+                                  'opening_time': null,
+                                  'closing_time': null,
+                                },
                                 'facility_ids': selectedFacilityIds.toList(),
                               });
                               if (sheetContext.mounted) {
@@ -996,7 +898,8 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
                             _profileInfoLine(
                               context,
                               'Instagram',
-                              _pText(_profile['instagram_profile']) ?? 'Not set',
+                              _pText(_profile['instagram_profile']) ??
+                                  'Not set',
                             ),
                             _profileInfoLine(
                               context,
@@ -1023,55 +926,11 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           spacing: 10,
                           children: [
-                            AdminMetricStrip(
-                              metrics: [
-                                (
-                                  label: 'Opening',
-                                  value:
-                                      _normalizeTime(_profile['opening_time'])
-                                          .isEmpty
-                                      ? '--'
-                                      : _normalizeTime(
-                                          _profile['opening_time'],
-                                        ),
-                                ),
-                                (
-                                  label: 'Closing',
-                                  value:
-                                      _normalizeTime(_profile['closing_time'])
-                                          .isEmpty
-                                      ? '--'
-                                      : _normalizeTime(
-                                          _profile['closing_time'],
-                                        ),
-                                ),
-                                (
-                                  label: 'Timezone',
-                                  value:
-                                      _pText(_profile['timezone']) ??
-                                      indiaTimeZone,
-                                ),
-                              ],
+                            Text(
+                              'Operating hours · IST',
+                              style: Theme.of(context).textTheme.labelLarge,
                             ),
-                            if ((_profile['weekly_off'] as List<dynamic>? ??
-                                    const [])
-                                .isNotEmpty) ...[
-                              const Divider(height: 4, color: AppColors.stroke),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: [
-                                  for (final day
-                                      in (_profile['weekly_off']
-                                              as List<dynamic>? ??
-                                          const []))
-                                    StatusBadge(
-                                      label: 'Off: ${_pLabel(day)}',
-                                      color: AppColors.warning,
-                                    ),
-                                ],
-                              ),
-                            ],
+                            _WeekHours(hours: _hoursFromProfile(_profile)),
                             const Divider(height: 4, color: AppColors.stroke),
                             _profileInfoLine(
                               context,
@@ -1169,12 +1028,11 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
                           AttendanceEntryCard(
                             icon: Icons.location_city_rounded,
                             title: _pText(branch['name']) ?? 'Branch',
-                            subtitle:
-                                [
-                                  _pText(branch['address_line']) ??
-                                      _pText(branch['address']),
-                                  _pText(branch['city']),
-                                ].whereType<String>().join(' · '),
+                            subtitle: [
+                              _pText(branch['address_line']) ??
+                                  _pText(branch['address']),
+                              _pText(branch['city']),
+                            ].whereType<String>().join(' · '),
                             badge: StatusBadge(
                               label: branch['is_active'] == false
                                   ? 'Inactive'
@@ -1226,11 +1084,7 @@ class _GymProfileWorkspaceState extends State<GymProfileWorkspace> {
       ),
     ),
     child: const Center(
-      child: Icon(
-        Icons.storefront_rounded,
-        size: 36,
-        color: AppColors.primary,
-      ),
+      child: Icon(Icons.storefront_rounded, size: 36, color: AppColors.primary),
     ),
   );
 
@@ -1346,29 +1200,245 @@ String _pLabel(Object? value) {
   return words.isEmpty ? '' : '${words[0].toUpperCase()}${words.substring(1)}';
 }
 
-String _normalizeTime(Object? raw) {
-  final text = raw?.toString().trim() ?? '';
-  if (text.isEmpty) return '';
-  final match = RegExp(r'^(\d{1,2}):(\d{2})').firstMatch(text);
-  if (match == null) return text;
-  final hour = int.tryParse(match.group(1)!);
-  final min = int.tryParse(match.group(2)!);
-  if (hour == null || min == null || hour > 23 || min > 59) return text;
-  return '${hour.toString().padLeft(2, '0')}:${min.toString().padLeft(2, '0')}';
+typedef _HoursSlot = ({String open, String close});
+typedef _EditedHours = ({List<_HoursSlot> slots, Set<String> copyTo});
+
+Map<String, List<_HoursSlot>> _hoursFromProfile(Map<String, dynamic> profile) {
+  final timings = _pMap(profile['timings']);
+  final weeklyOff = (profile['weekly_off'] as List? ?? const [])
+      .map((day) => day.toString().trim().toLowerCase())
+      .toSet();
+  final hours = <String, List<_HoursSlot>>{
+    for (final day in _weekDays)
+      day: weeklyOff.contains(day) ? [] : _readSlots(timings[day]),
+  };
+
+  if (hours.values.every((slots) => slots.isEmpty)) {
+    final open = _normalizeTime(profile['opening_time']);
+    final close = _normalizeTime(profile['closing_time']);
+    if (open != null && close != null && open != close) {
+      for (final day in _weekDays) {
+        if (!weeklyOff.contains(day)) hours[day] = [(open: open, close: close)];
+      }
+    }
+  }
+
+  return hours;
 }
 
-TimeOfDay? _parseTimeOfDay(String raw) {
-  final match = RegExp(r'^(\d{2}):(\d{2})$').firstMatch(raw.trim());
-  if (match == null) return null;
-  final hour = int.tryParse(match.group(1)!);
-  final min = int.tryParse(match.group(2)!);
-  if (hour == null || min == null || hour > 23 || min > 59) return null;
-  return TimeOfDay(hour: hour, minute: min);
+List<_HoursSlot> _readSlots(Object? raw) {
+  final entries = raw is List ? raw : [raw];
+  return [
+    for (final entry in entries.whereType<Map>())
+      if ((_normalizeTime(entry['open']), _normalizeTime(entry['close'])) case (
+        final String open,
+        final String close,
+      ) when open != close)
+        (open: open, close: close),
+  ]..sort((a, b) => a.open.compareTo(b.open));
 }
 
-String? _validateTimeFormat(String? raw, {bool allowEmpty = false}) {
-  final text = raw?.trim() ?? '';
-  if (text.isEmpty) return allowEmpty ? null : 'Enter time as HH:MM.';
-  if (_parseTimeOfDay(text) == null) return 'Use 24h HH:MM format.';
-  return null;
+String? _normalizeTime(Object? raw) {
+  final match = RegExp(
+    r'^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$',
+  ).firstMatch(raw?.toString().trim() ?? '');
+  return match == null ? null : '${match[1]!.padLeft(2, '0')}:${match[2]}';
+}
+
+class _WeekHours extends StatelessWidget {
+  const _WeekHours({required this.hours, this.onEdit});
+
+  final Map<String, List<_HoursSlot>> hours;
+  final ValueChanged<String>? onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Material(
+      type: MaterialType.transparency,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (index, day) in _weekDays.indexed) ...[
+            if (index > 0) const Divider(height: 1, color: AppColors.stroke),
+            InkWell(
+              onTap: onEdit == null ? null : () => onEdit!(day),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 2,
+                        child: Text(_pLabel(day), style: theme.titleSmall),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 3,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            if (hours[day]!.isEmpty)
+                              Text('Closed', style: theme.bodySmall),
+                            for (final slot in hours[day]!)
+                              Text(
+                                '${slot.open}–${slot.close}${slot.close.compareTo(slot.open) < 0 ? ' next day' : ''}',
+                                style: theme.bodySmall,
+                                textAlign: TextAlign.end,
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (onEdit != null) ...[
+                        const SizedBox(width: 4),
+                        const Icon(Icons.chevron_right_rounded, size: 18),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _HoursDraft {
+  _HoursDraft([_HoursSlot? slot])
+    : open = slot?.open ?? '',
+      close = slot?.close ?? '';
+
+  String open;
+  String close;
+}
+
+class _DayHoursSheet extends StatefulWidget {
+  const _DayHoursSheet({required this.day, required this.slots});
+
+  final String day;
+  final List<_HoursSlot> slots;
+
+  @override
+  State<_DayHoursSheet> createState() => _DayHoursSheetState();
+}
+
+class _DayHoursSheetState extends State<_DayHoursSheet> {
+  final _formKey = GlobalKey<FormState>();
+  late final _drafts = widget.slots.map(_HoursDraft.new).toList();
+  final _copyTo = <String>{};
+
+  void _apply() {
+    if (!_formKey.currentState!.validate()) return;
+    final slots = [
+      for (final draft in _drafts)
+        (
+          open: _normalizeTime(draft.open)!,
+          close: _normalizeTime(draft.close)!,
+        ),
+    ]..sort((a, b) => a.open.compareTo(b.open));
+    Navigator.pop(context, (slots: slots, copyTo: _copyTo));
+  }
+
+  @override
+  Widget build(BuildContext context) => MemberTaskSheet(
+    title: '${_pLabel(widget.day)} hours',
+    formKey: _formKey,
+    sections: [
+      Text(
+        _drafts.isEmpty ? 'Closed' : '24-hour time · IST',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      for (final (index, draft) in _drafts.indexed)
+        Padding(
+          key: ObjectKey(draft),
+          padding: const EdgeInsets.only(top: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextFormField(
+                  initialValue: draft.open,
+                  keyboardType: TextInputType.datetime,
+                  onChanged: (value) => draft.open = value,
+                  decoration: const InputDecoration(
+                    labelText: 'Opens',
+                    hintText: '06:00',
+                  ),
+                  validator: (value) =>
+                      _normalizeTime(value) == null ? 'Use HH:MM' : null,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextFormField(
+                  initialValue: draft.close,
+                  keyboardType: TextInputType.datetime,
+                  onChanged: (value) => draft.close = value,
+                  decoration: const InputDecoration(
+                    labelText: 'Closes',
+                    hintText: '22:00',
+                  ),
+                  validator: (value) {
+                    final close = _normalizeTime(value);
+                    if (close == null) return 'Use HH:MM';
+                    return close == _normalizeTime(draft.open)
+                        ? 'Use a different time'
+                        : null;
+                  },
+                ),
+              ),
+              IconButton(
+                tooltip: 'Remove time slot ${index + 1}',
+                onPressed: () => setState(() => _drafts.remove(draft)),
+                icon: const Icon(Icons.remove_circle_outline_rounded),
+              ),
+            ],
+          ),
+        ),
+      const SizedBox(height: 8),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          onPressed: () => setState(() => _drafts.add(_HoursDraft())),
+          icon: const Icon(Icons.add_rounded),
+          label: const Text('Add time slot'),
+        ),
+      ),
+      ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: const Text('Copy to other days'),
+        childrenPadding: const EdgeInsets.only(bottom: 8),
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final day in _weekDays)
+                if (day != widget.day)
+                  FilterChip(
+                    label: Text(_pLabel(day)),
+                    selected: _copyTo.contains(day),
+                    onSelected: (selected) => setState(() {
+                      if (selected) {
+                        _copyTo.add(day);
+                      } else {
+                        _copyTo.remove(day);
+                      }
+                    }),
+                  ),
+            ],
+          ),
+        ],
+      ),
+    ],
+    footer: GradientButton(
+      label: 'Apply hours',
+      icon: Icons.check_rounded,
+      expanded: true,
+      onPressed: _apply,
+    ),
+  );
 }

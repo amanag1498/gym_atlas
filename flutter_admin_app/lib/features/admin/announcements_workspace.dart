@@ -27,7 +27,6 @@ class AnnouncementsWorkspace extends StatefulWidget {
 }
 
 class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
-  final _search = TextEditingController();
   List<AttendanceMember> _items = const [];
   List<AttendanceMember> _branches = const [];
   int? _branchId;
@@ -54,17 +53,10 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
     _load(includeBranches: true);
   }
 
-  @override
-  void dispose() {
-    _search.dispose();
-    super.dispose();
-  }
-
   Future<void> _load({bool includeBranches = false, bool more = false}) async {
     final request = ++_request;
     final page = more ? _page + 1 : 1;
     final branchId = _branchId;
-    final search = _search.text.trim();
     setState(() {
       _loading = true;
       _error = null;
@@ -77,7 +69,6 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
           perPage: 20,
           queryParameters: {
             'branch_id': branchId,
-            if (search.isNotEmpty) 'search': search,
           },
         ),
         if (includeBranches) _loadBranches(),
@@ -149,7 +140,6 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
         ),
       ),
     );
-    _search.clear();
     await _load();
   }
 
@@ -164,9 +154,17 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
   String _status(AttendanceMember item) => switch (item['status']) {
     'scheduled' => 'Scheduled',
     'processing' => 'Processing',
-    'sent' => 'Sent',
+    'sent' || null => 'Sent',
     'failed' => 'Failed',
-    _ => item['status']?.toString() ?? 'Unknown',
+    _ => item['status']?.toString() ?? 'Sent',
+  };
+
+  Color _statusColor(AttendanceMember item) => switch (item['status']) {
+    'sent' || null => AppColors.success,
+    'scheduled' => AppColors.info,
+    'processing' => AppColors.warning,
+    'failed' => AppColors.error,
+    _ => AppColors.primary,
   };
 
   Future<void> _details(AttendanceMember item) async {
@@ -186,8 +184,8 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: 12,
               children: [
-                StatusBadge(label: _status(item)),
-                if (item['send_at'] case final time?)
+                StatusBadge(label: _status(item), color: _statusColor(item)),
+                if (item['send_at'] ?? item['created_at'] case final time?)
                   Text(prettyDateTime(time)),
                 SelectableText(item['message']?.toString() ?? ''),
               ],
@@ -207,6 +205,12 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
       ),
     );
     if (!mounted || delete != true) return;
+    await _confirmAndDelete(item);
+  }
+
+  Future<void> _confirmAndDelete(AttendanceMember item) async {
+    final id = attendanceRecordId(item['id']);
+    if (id == null) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => ConfirmationDialog(
@@ -246,9 +250,7 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
 
   @override
   Widget build(BuildContext context) {
-    final validBranch = _branches.any(
-      (branch) => attendanceRecordId(branch['id']) == _branchId,
-    );
+    final theme = Theme.of(context).textTheme;
     return RefreshIndicator(
       onRefresh: () => _load(includeBranches: true),
       child: ListView(
@@ -265,51 +267,10 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
                   ? null
                   : _compose,
             ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _search,
-            textInputAction: TextInputAction.search,
-            onSubmitted: (_) => _load(),
-            decoration: InputDecoration(
-              labelText: 'Search announcements',
-              prefixIcon: const Icon(Icons.search_rounded),
-              suffixIcon: IconButton(
-                tooltip: 'Clear search',
-                icon: const Icon(Icons.close_rounded),
-                onPressed: () {
-                  _search.clear();
-                  _load();
-                },
-              ),
-            ),
-          ),
-          if (_branches.length > 1 || validBranch) ...[
-            const SizedBox(height: 8),
-            DropdownButtonFormField<int?>(
-              initialValue: validBranch ? _branchId : null,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Branch'),
-              items: [
-                const DropdownMenuItem(
-                  value: null,
-                  child: Text('All accessible branches'),
-                ),
-                for (final branch in _branches)
-                  DropdownMenuItem(
-                    value: attendanceRecordId(branch['id']),
-                    child: Text(branch['name']?.toString() ?? 'Branch'),
-                  ),
-              ],
-              onChanged: (value) {
-                setState(() => _branchId = value);
-                _load();
-              },
-            ),
-          ],
           const SizedBox(height: 16),
           Text(
             _total == null ? 'History' : 'History ($_total)',
-            style: Theme.of(context).textTheme.titleMedium,
+            style: theme.titleMedium,
           ),
           const SizedBox(height: 8),
           if (_error case final message?)
@@ -320,43 +281,14 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
           else if (_loading && _page == 0)
             const LoadingState(label: 'Loading announcements…')
           else if (!_loading && _items.isEmpty)
-            EmptyState(
-              title: _search.text.trim().isEmpty
-                  ? 'No announcements yet'
-                  : 'No matching announcements',
+            const EmptyState(
+              title: 'No announcements yet',
               message:
                   'Announcements sent or scheduled for this scope will appear here.',
               icon: Icons.campaign_outlined,
             ),
           for (final item in _items)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: AttendanceEntryCard(
-                title: item['title']?.toString() ?? 'Announcement',
-                icon: Icons.campaign_outlined,
-                subtitle:
-                    '${_audience(item)} · ${prettyDateTime(item['send_at'] ?? item['created_at'])}',
-                badge: StatusBadge(
-                  label: _status(item),
-                  color: item['status'] == 'sent'
-                      ? AppColors.success
-                      : AppColors.primary,
-                ),
-                onTap: () => _details(item),
-                details: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 8,
-                  children: [
-                    Text(
-                      item['message']?.toString() ?? '',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (item['recipient_count'] != null) _delivery(item),
-                  ],
-                ),
-              ),
-            ),
+            _buildHistoryCard(theme, item),
           if (_loading && _page > 0) const LinearProgressIndicator(),
           if (_page > 0 && _page < _lastPage && _error == null)
             Center(
@@ -365,6 +297,113 @@ class _AnnouncementsWorkspaceState extends State<AnnouncementsWorkspace> {
                 child: const Text('Load more'),
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHistoryCard(TextTheme theme, AttendanceMember item) {
+    final isScheduled = item['status'] == 'scheduled';
+    final recipientCount = attendanceRecordId(item['recipient_count']);
+    final readCount = attendanceRecordId(item['read_recipients_count']);
+    final creatorName = (item['creator'] as Map?)?['name']?.toString().trim();
+    final message = item['message']?.toString().trim() ?? '';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AttendanceEntryCard(
+        title: item['title']?.toString() ?? 'Announcement',
+        subtitle: _audience(item),
+        icon: Icons.campaign_outlined,
+        badge: StatusBadge(label: _status(item), color: _statusColor(item)),
+        onTap: () => _details(item),
+        details: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _announcementMetric(
+                    theme,
+                    isScheduled ? 'Scheduled for' : 'Sent',
+                    prettyDateTime(item['send_at'] ?? item['created_at']),
+                  ),
+                  const VerticalDivider(width: 1, color: AppColors.stroke),
+                  const SizedBox(width: 12),
+                  _announcementMetric(
+                    theme,
+                    'Reach',
+                    recipientCount == null
+                        ? _audience(item)
+                        : '$recipientCount ${recipientCount == 1 ? 'member' : 'members'}',
+                    subtitle: readCount != null
+                        ? '$readCount read'
+                        : (isScheduled ? 'Pending delivery' : null),
+                  ),
+                ],
+              ),
+            ),
+            if ((creatorName != null && creatorName.isNotEmpty) ||
+                message.isNotEmpty) ...[
+              const Divider(height: 16, color: AppColors.stroke),
+              if (creatorName != null && creatorName.isNotEmpty) ...[
+                Text('Sent by $creatorName', style: theme.bodySmall),
+                if (message.isNotEmpty) const SizedBox(height: 4),
+              ],
+              if (message.isNotEmpty)
+                Text(
+                  message,
+                  style: theme.bodySmall,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
+          ],
+        ),
+        actions: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton.icon(
+              onPressed: () => _details(item),
+              icon: const Icon(Icons.visibility_outlined, size: 18),
+              label: const Text('View'),
+            ),
+            if (_canSend)
+              TextButton.icon(
+                onPressed: () => _confirmAndDelete(item),
+                style: TextButton.styleFrom(foregroundColor: AppColors.error),
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: const Text('Delete'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _announcementMetric(
+    TextTheme theme,
+    String label,
+    String value, {
+    String? subtitle,
+  }) {
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: theme.bodySmall),
+          const SizedBox(height: 4),
+          Text(value, style: theme.titleSmall),
+          if (subtitle != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: theme.labelSmall?.copyWith(color: AppColors.textMuted),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
         ],
       ),
     );

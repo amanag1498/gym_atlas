@@ -1,14 +1,20 @@
-import 'package:gym_flutter_core/india_time.dart';
 import 'package:flutter/material.dart';
+import 'package:gym_flutter_core/atlas_pill_tabs.dart';
+import 'package:gym_flutter_core/india_time.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/models/session_models.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_spacing.dart';
 import '../../core/user_facing_error.dart';
 import '../../core/widgets/common_widgets.dart';
 import 'admin_repository.dart';
+import 'attendance_entry_card.dart';
+import 'attendance_member_picker.dart';
+import 'member_task_sheet.dart';
+import 'team_roster_summary.dart';
+
+enum _CommTab { campaigns, inbox, automations, whatsapp }
 
 class CommunicationsWorkspace extends StatefulWidget {
   const CommunicationsWorkspace({
@@ -26,12 +32,16 @@ class CommunicationsWorkspace extends StatefulWidget {
 }
 
 class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
+  final TextEditingController _inboxSearchController = TextEditingController();
+
+  _CommTab _tab = _CommTab.campaigns;
+  String? _campaignStatusFilter;
+  String _inboxSearch = '';
   bool _loading = true;
   bool _busy = false;
   String? _error;
   String? _inboxError;
-  String _inboxSearch = '';
-  final TextEditingController _inboxSearchController = TextEditingController();
+
   Map<String, dynamic> _connection = const {};
   List<Map<String, dynamic>> _campaigns = const [];
   List<Map<String, dynamic>> _automations = const [];
@@ -65,6 +75,11 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
     }
     return result;
   }
+
+  Map<String, dynamic> get _account =>
+      Map<String, dynamic>.from(_connection['account'] as Map? ?? const {});
+
+  bool get _connected => _account['status'] == 'connected';
 
   @override
   void initState() {
@@ -119,23 +134,6 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
     }
   }
 
-  Future<void> _connect() async {
-    await _run(() async {
-      final url = await widget.repository.createWhatsAppOnboardingSession(
-        _role,
-      );
-      if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
-        throw StateError('Could not open secure Meta signup.');
-      }
-    }, reload: false);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Complete Meta signup, then return and tap Refresh.'),
-      ),
-    );
-  }
-
   Future<void> _run(
     Future<void> Function() action, {
     bool reload = true,
@@ -155,11 +153,25 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
     }
   }
 
-  Future<void> _compose() async {
-    final account = Map<String, dynamic>.from(
-      _connection['account'] as Map? ?? const {},
+  Future<void> _connect() async {
+    await _run(() async {
+      final url = await widget.repository.createWhatsAppOnboardingSession(
+        _role,
+      );
+      if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
+        throw StateError('Could not open secure Meta signup.');
+      }
+    }, reload: false);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Complete Meta signup, then return and tap Refresh.'),
+      ),
     );
-    final templates = (account['templates'] as List? ?? const [])
+  }
+
+  Future<void> _compose() async {
+    final templates = (_account['templates'] as List? ?? const [])
         .whereType<Map>()
         .toList();
     final approvedTemplates = templates
@@ -186,14 +198,13 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
     var loadingMembers = false;
     var membersLoaded = false;
     String? membersError;
-    var memberSearch = '';
     final selectedMemberIds = <int>{};
 
     final create = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => DisposableControllerScope(
         controllers: [
           name,
@@ -233,7 +244,8 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
 
             Future<void> pickScheduledFor() async {
               final now = indiaNow();
-              final initial = scheduledFor != null && scheduledFor!.isAfter(now)
+              final initial =
+                  scheduledFor != null && scheduledFor!.isAfter(now)
                   ? scheduledFor!
                   : now.add(const Duration(hours: 1));
               final date = await showDatePicker(
@@ -265,37 +277,31 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
               });
             }
 
-            final filteredMembers = gymMembers.where((m) {
-              if (memberSearch.trim().isEmpty) return true;
-              final q = memberSearch.trim().toLowerCase();
-              return '${m['name'] ?? ''} ${m['email'] ?? ''} ${m['phone'] ?? ''}'
-                  .toLowerCase()
-                  .contains(q);
-            }).toList();
-
+            final selectedMembers = gymMembers
+                .where(
+                  (m) => selectedMemberIds.contains((m['id'] as num?)?.toInt()),
+                )
+                .toList();
             final expectedVarCount = _templateVariableCount(
               approvedTemplates,
               templateId,
             );
 
-            return FitModalSurface(
-              title: 'Create Campaign',
-              subtitle:
-                  'Target members with in-app announcements and approved WhatsApp templates.',
-              icon: Icons.campaign_rounded,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(context).height * 0.80,
-                ),
-                child: SingleChildScrollView(
+            return MemberTaskSheet(
+              title: 'Create campaign',
+              busy: submitting,
+              sections: [
+                MemberSheetPanel(
+                  title: 'Campaign & audience',
                   child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 12,
                     children: [
                       TextField(
                         controller: name,
                         decoration: const InputDecoration(
                           labelText: 'Campaign name *',
+                          hintText: 'e.g. Weekend bootcamp invite',
                         ),
                         onChanged: (_) {
                           if (composeError != null) {
@@ -304,9 +310,9 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                         },
                       ),
                       if (_role != 'platform_admin') ...[
-                        const SizedBox(height: AppSpacing.sm),
                         DropdownButtonFormField<String>(
                           initialValue: audienceType,
+                          isExpanded: true,
                           decoration: const InputDecoration(
                             labelText: 'Audience',
                           ),
@@ -324,19 +330,20 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                               child: Text('Selected members'),
                             ),
                           ],
-                          onChanged: (value) {
-                            final next = value ?? 'gym';
-                            setSheetState(() {
-                              audienceType = next;
-                              composeError = null;
-                            });
-                            if (next == 'selected_members') {
-                              ensureMembersLoaded();
-                            }
-                          },
+                          onChanged: submitting
+                              ? null
+                              : (value) {
+                                  final next = value ?? 'gym';
+                                  setSheetState(() {
+                                    audienceType = next;
+                                    composeError = null;
+                                  });
+                                  if (next == 'selected_members') {
+                                    ensureMembersLoaded();
+                                  }
+                                },
                         ),
-                        if (audienceType == 'branch') ...[
-                          const SizedBox(height: AppSpacing.sm),
+                        if (audienceType == 'branch')
                           DropdownButtonFormField<int>(
                             initialValue:
                                 branches.any(
@@ -360,42 +367,14 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                                   ),
                                 )
                                 .toList(),
-                            onChanged: (value) => setSheetState(() {
-                              selectedBranchId = value;
-                              composeError = null;
-                            }),
+                            onChanged: submitting
+                                ? null
+                                : (value) => setSheetState(() {
+                                    selectedBranchId = value;
+                                    composeError = null;
+                                  }),
                           ),
-                        ],
                         if (audienceType == 'selected_members') ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          Wrap(
-                            spacing: AppSpacing.xs,
-                            runSpacing: AppSpacing.xs,
-                            alignment: WrapAlignment.spaceBetween,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                'Selected members (${selectedMemberIds.length}) *',
-                                style: Theme.of(context).textTheme.titleSmall,
-                              ),
-                              if (selectedMemberIds.isNotEmpty)
-                                TextButton(
-                                  onPressed: () =>
-                                      setSheetState(selectedMemberIds.clear),
-                                  child: const Text('Clear'),
-                                ),
-                            ],
-                          ),
-                          TextField(
-                            decoration: const InputDecoration(
-                              labelText: 'Search members',
-                              prefixIcon: Icon(Icons.search_rounded),
-                              isDense: true,
-                            ),
-                            onChanged: (value) =>
-                                setSheetState(() => memberSearch = value),
-                          ),
-                          const SizedBox(height: AppSpacing.xs),
                           if (loadingMembers)
                             const LinearProgressIndicator(minHeight: 2)
                           else if (membersError != null)
@@ -404,65 +383,34 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                               onRetry: ensureMembersLoaded,
                             )
                           else
-                            Container(
-                              width: double.infinity,
-                              constraints: const BoxConstraints(maxHeight: 160),
-                              padding: const EdgeInsets.all(AppSpacing.xs),
-                              decoration: BoxDecoration(
-                                color: AppColors.surfaceSoft,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AppColors.stroke),
-                              ),
-                              child: filteredMembers.isEmpty
-                                  ? Text(
-                                      'No matching members found.',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.bodySmall,
-                                    )
-                                  : SingleChildScrollView(
-                                      child: Wrap(
-                                        spacing: 6,
-                                        runSpacing: 6,
-                                        children: filteredMembers
-                                            .map((member) {
-                                              final id =
-                                                  (member['id'] as num?)
-                                                      ?.toInt();
-                                              if (id == null) return null;
-                                              return FilterChip(
-                                                label: Text(
-                                                  member['name']?.toString() ??
-                                                      'Member #$id',
-                                                ),
-                                                selected: selectedMemberIds
-                                                    .contains(id),
-                                                onSelected: (selected) =>
-                                                    setSheetState(() {
-                                                      if (selected) {
-                                                        selectedMemberIds.add(
-                                                          id,
-                                                        );
-                                                      } else {
-                                                        selectedMemberIds
-                                                            .remove(id);
-                                                      }
-                                                      composeError = null;
-                                                    }),
-                                              );
-                                            })
-                                            .whereType<Widget>()
-                                            .toList(),
-                                      ),
-                                    ),
+                            AttendanceMultiMemberField(
+                              selectedMembers: selectedMembers,
+                              onTap: submitting
+                                  ? null
+                                  : () async {
+                                      final picked =
+                                          await showAttendanceMultiMemberPicker(
+                                            context,
+                                            members: gymMembers,
+                                            selectedIds: selectedMemberIds,
+                                          );
+                                      if (!context.mounted || picked == null) {
+                                        return;
+                                      }
+                                      setSheetState(() {
+                                        selectedMemberIds
+                                          ..clear()
+                                          ..addAll(picked);
+                                        composeError = null;
+                                      });
+                                    },
                             ),
                         ],
                       ],
-                      const SizedBox(height: AppSpacing.sm),
                       TextField(
                         controller: scheduledForController,
                         readOnly: true,
-                        onTap: pickScheduledFor,
+                        onTap: submitting ? null : pickScheduledFor,
                         decoration: InputDecoration(
                           labelText: 'Schedule for (optional)',
                           hintText: 'Leave empty to save as unscheduled draft',
@@ -485,20 +433,38 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                               IconButton(
                                 tooltip: 'Pick schedule date & time',
                                 icon: const Icon(Icons.schedule_rounded),
-                                onPressed: pickScheduledFor,
+                                onPressed: submitting ? null : pickScheduledFor,
                               ),
                             ],
                           ),
                         ),
                       ),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('In-app notification'),
-                        value: includeInApp,
-                        onChanged: (value) => setSheetState(() {
-                          includeInApp = value ?? true;
-                          composeError = null;
-                        }),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                MemberSheetPanel(
+                  title: 'Channels & content',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 10,
+                    children: [
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('In-app notification'),
+                          subtitle: const Text(
+                            'Deliver directly to members inside Gym Atlas.',
+                          ),
+                          value: includeInApp,
+                          onChanged: submitting
+                              ? null
+                              : (value) => setSheetState(() {
+                                  includeInApp = value;
+                                  composeError = null;
+                                }),
+                        ),
                       ),
                       if (includeInApp) ...[
                         TextField(
@@ -512,7 +478,6 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                             }
                           },
                         ),
-                        const SizedBox(height: AppSpacing.xs),
                         TextField(
                           controller: body,
                           maxLines: 3,
@@ -526,8 +491,7 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                           },
                         ),
                       ],
-                      if (approvedTemplates.isNotEmpty) ...[
-                        const SizedBox(height: AppSpacing.sm),
+                      if (approvedTemplates.isNotEmpty)
                         DropdownButtonFormField<int?>(
                           initialValue: templateId,
                           isExpanded: true,
@@ -548,15 +512,15 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                               ),
                             ),
                           ],
-                          onChanged: (value) => setSheetState(() {
-                            templateId = value;
-                            templateParameters.clear();
-                            composeError = null;
-                          }),
+                          onChanged: submitting
+                              ? null
+                              : (value) => setSheetState(() {
+                                  templateId = value;
+                                  templateParameters.clear();
+                                  composeError = null;
+                                }),
                         ),
-                      ],
                       if (expectedVarCount > 0) ...[
-                        const SizedBox(height: AppSpacing.sm),
                         TextField(
                           controller: templateParameters,
                           minLines: 2,
@@ -573,143 +537,130 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                             }
                           },
                         ),
-                        const SizedBox(height: 6),
                         Text(
                           'Available fields: {member_name}, {notification_title}, {notification_message}, {gym_name}, {branch_name}. Static text is also allowed.',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
-                      if (composeError != null) ...[
-                        const SizedBox(height: AppSpacing.sm),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(AppSpacing.sm),
-                          decoration: BoxDecoration(
-                            color: AppColors.error.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: AppColors.error.withValues(alpha: 0.3),
-                            ),
-                          ),
-                          child: Text(
-                            composeError!,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: AppColors.error),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: AppSpacing.md),
-                      GradientButton(
-                        label: submitting
-                            ? 'Creating Campaign...'
-                            : 'Create Draft Campaign',
-                        icon: Icons.check_rounded,
-                        loading: submitting,
-                        expanded: true,
-                        onPressed: submitting
-                            ? null
-                            : () async {
-                                final parsedParams = templateParameters.text
-                                    .split(RegExp(r'\r?\n'))
-                                    .map((value) => value.trim())
-                                    .where((value) => value.isNotEmpty)
-                                    .toList();
-                                String? err;
-                                if (name.text.trim().isEmpty) {
-                                  err = 'Enter a campaign name.';
-                                } else if (!includeInApp &&
-                                    templateId == null) {
-                                  err =
-                                      'Enable at least one delivery channel.';
-                                } else if (includeInApp &&
-                                    title.text.trim().isEmpty) {
-                                  err = 'Enter an in-app notification title.';
-                                } else if (includeInApp &&
-                                    body.text.trim().isEmpty) {
-                                  err = 'Enter an in-app notification message.';
-                                } else if (_role != 'platform_admin' &&
-                                    audienceType == 'branch' &&
-                                    selectedBranchId == null) {
-                                  err = 'Select a target branch.';
-                                } else if (_role != 'platform_admin' &&
-                                    audienceType == 'selected_members' &&
-                                    selectedMemberIds.isEmpty) {
-                                  err = 'Select at least one member.';
-                                } else if (templateId != null &&
-                                    parsedParams.length != expectedVarCount) {
-                                  err =
-                                      'Provide exactly $expectedVarCount WhatsApp parameter value(s) (currently ${parsedParams.length}).';
-                                } else if (scheduledFor != null &&
-                                    scheduledFor!.isBefore(
-                                      indiaNow().subtract(
-                                        const Duration(minutes: 1),
-                                      ),
-                                    )) {
-                                  err = 'Scheduled time must be in the future.';
-                                }
-
-                                if (err != null) {
-                                  setSheetState(() => composeError = err);
-                                  return;
-                                }
-
-                                setSheetState(() {
-                                  submitting = true;
-                                  composeError = null;
-                                });
-                                try {
-                                  await widget.repository
-                                      .createCommunicationCampaign(_role, {
-                                        'name': name.text.trim(),
-                                        'audience_type':
-                                            _role == 'platform_admin'
-                                            ? 'all_members'
-                                            : audienceType,
-                                        if (_role != 'platform_admin')
-                                          'branch_id': audienceType == 'branch'
-                                              ? selectedBranchId
-                                              : null,
-                                        if (_role != 'platform_admin' &&
-                                            audienceType == 'selected_members')
-                                          'member_ids': selectedMemberIds
-                                              .toList(),
-                                        if (scheduledFor != null)
-                                          'scheduled_for': scheduledFor!
-                                              .toUtc()
-                                              .toIso8601String(),
-                                        'channels': {
-                                          if (includeInApp)
-                                            'in_app': {
-                                              'notification_type':
-                                                  'manual_campaign',
-                                              'title': title.text.trim(),
-                                              'body': body.text.trim(),
-                                            },
-                                          if (templateId != null)
-                                            'whatsapp': {
-                                              'whatsapp_template_id':
-                                                  templateId,
-                                              'template_parameters':
-                                                  parsedParams,
-                                            },
-                                        },
-                                      });
-                                  if (sheetContext.mounted) {
-                                    Navigator.pop(sheetContext, true);
-                                  }
-                                } catch (exception) {
-                                  if (context.mounted) {
-                                    setSheetState(() {
-                                      composeError = userFacingError(exception);
-                                      submitting = false;
-                                    });
-                                  }
-                                }
-                              },
-                      ),
                     ],
                   ),
                 ),
+              ],
+              footer: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
+                children: [
+                  if (composeError != null)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        composeError!,
+                        style: const TextStyle(color: AppColors.error),
+                      ),
+                    ),
+                  GradientButton(
+                    label: submitting
+                        ? 'Creating campaign...'
+                        : 'Create draft campaign',
+                    icon: Icons.check_rounded,
+                    loading: submitting,
+                    expanded: true,
+                    onPressed: submitting
+                        ? null
+                        : () async {
+                            final parsedParams = templateParameters.text
+                                .split(RegExp(r'\r?\n'))
+                                .map((value) => value.trim())
+                                .where((value) => value.isNotEmpty)
+                                .toList();
+                            String? err;
+                            if (name.text.trim().isEmpty) {
+                              err = 'Enter a campaign name.';
+                            } else if (!includeInApp && templateId == null) {
+                              err = 'Enable at least one delivery channel.';
+                            } else if (includeInApp &&
+                                title.text.trim().isEmpty) {
+                              err = 'Enter an in-app notification title.';
+                            } else if (includeInApp &&
+                                body.text.trim().isEmpty) {
+                              err = 'Enter an in-app notification message.';
+                            } else if (_role != 'platform_admin' &&
+                                audienceType == 'branch' &&
+                                selectedBranchId == null) {
+                              err = 'Select a target branch.';
+                            } else if (_role != 'platform_admin' &&
+                                audienceType == 'selected_members' &&
+                                selectedMemberIds.isEmpty) {
+                              err = 'Select at least one member.';
+                            } else if (templateId != null &&
+                                parsedParams.length != expectedVarCount) {
+                              err =
+                                  'Provide exactly $expectedVarCount WhatsApp parameter value(s) (currently ${parsedParams.length}).';
+                            } else if (scheduledFor != null &&
+                                scheduledFor!.isBefore(
+                                  indiaNow().subtract(
+                                    const Duration(minutes: 1),
+                                  ),
+                                )) {
+                              err = 'Scheduled time must be in the future.';
+                            }
+
+                            if (err != null) {
+                              setSheetState(() => composeError = err);
+                              return;
+                            }
+
+                            setSheetState(() {
+                              submitting = true;
+                              composeError = null;
+                            });
+                            try {
+                              await widget.repository
+                                  .createCommunicationCampaign(_role, {
+                                    'name': name.text.trim(),
+                                    'audience_type': _role == 'platform_admin'
+                                        ? 'all_members'
+                                        : audienceType,
+                                    if (_role != 'platform_admin')
+                                      'branch_id': audienceType == 'branch'
+                                          ? selectedBranchId
+                                          : null,
+                                    if (_role != 'platform_admin' &&
+                                        audienceType == 'selected_members')
+                                      'member_ids': selectedMemberIds.toList(),
+                                    if (scheduledFor != null)
+                                      'scheduled_for': scheduledFor!
+                                          .toUtc()
+                                          .toIso8601String(),
+                                    'channels': {
+                                      if (includeInApp)
+                                        'in_app': {
+                                          'notification_type':
+                                              'manual_campaign',
+                                          'title': title.text.trim(),
+                                          'body': body.text.trim(),
+                                        },
+                                      if (templateId != null)
+                                        'whatsapp': {
+                                          'whatsapp_template_id': templateId,
+                                          'template_parameters': parsedParams,
+                                        },
+                                    },
+                                  });
+                              if (sheetContext.mounted) {
+                                Navigator.pop(sheetContext, true);
+                              }
+                            } catch (exception) {
+                              if (context.mounted) {
+                                setSheetState(() {
+                                  composeError = userFacingError(exception);
+                                  submitting = false;
+                                });
+                              }
+                            }
+                          },
+                  ),
+                ],
               ),
             );
           },
@@ -769,10 +720,7 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
   }
 
   Future<void> _editAutomation([Map<String, dynamic>? existing]) async {
-    final account = Map<String, dynamic>.from(
-      _connection['account'] as Map? ?? const {},
-    );
-    final templates = (account['templates'] as List? ?? const [])
+    final templates = (_account['templates'] as List? ?? const [])
         .whereType<Map>()
         .where(
           (item) =>
@@ -810,408 +758,212 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
     );
     String? formError;
     var saving = false;
+
     final save = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => DisposableControllerScope(
         controllers: [parameterValues],
         child: StatefulBuilder(
           builder: (context, setSheetState) {
             final expectedCount = _templateVariableCount(templates, templateId);
-            return FitModalSurface(
-              title: 'Lifecycle Automation',
-              subtitle:
-                  'Configure automated in-app and WhatsApp utility triggers.',
-              icon: Icons.auto_awesome_rounded,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    DropdownButtonFormField<String>(
-                      initialValue: _notificationTypes.any(
-                            (item) => item['value']?.toString() == type,
-                          )
-                          ? type
-                          : null,
-                      decoration: const InputDecoration(labelText: 'Trigger'),
-                      items: _notificationTypes
-                          .map(
-                            (item) => DropdownMenuItem<String>(
-                              value: item['value']?.toString(),
-                              child: Text(item['label']?.toString() ?? ''),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (value) => setSheetState(() {
-                        type = value ?? type;
-                        formError = null;
-                      }),
-                    ),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Rule active'),
-                      subtitle: const Text('Pause without deleting its setup.'),
-                      value: isEnabled,
-                      onChanged: (value) => setSheetState(() {
-                        isEnabled = value;
-                        formError = null;
-                      }),
-                    ),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('In-app notification'),
-                      value: inApp,
-                      onChanged: (value) => setSheetState(() {
-                        inApp = value;
-                        formError = null;
-                      }),
-                    ),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('WhatsApp utility template'),
-                      value: whatsApp,
-                      onChanged: (value) {
-                        if (value && templates.isEmpty) {
-                          setSheetState(
-                            () => formError =
-                                'No approved WhatsApp utility templates are synced yet.',
-                          );
-                          return;
-                        }
-                        setSheetState(() {
-                          whatsApp = value;
-                          formError = null;
-                        });
-                      },
-                    ),
-                    if (whatsApp)
-                      DropdownButtonFormField<int>(
-                        initialValue: templateId,
+            return MemberTaskSheet(
+              title: existing == null
+                  ? 'Add automation rule'
+                  : 'Configure automation',
+              busy: saving,
+              sections: [
+                MemberSheetPanel(
+                  title: 'Trigger & status',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 10,
+                    children: [
+                      DropdownButtonFormField<String>(
+                        initialValue: _notificationTypes.any(
+                              (item) => item['value']?.toString() == type,
+                            )
+                            ? type
+                            : null,
                         isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Template',
-                        ),
-                        items: templates
+                        decoration: const InputDecoration(labelText: 'Trigger'),
+                        items: _notificationTypes
                             .map(
-                              (item) => DropdownMenuItem<int>(
-                                value: (item['id'] as num).toInt(),
-                                child: Text(
-                                  '${item['name']} (${item['language']})',
-                                ),
+                              (item) => DropdownMenuItem<String>(
+                                value: item['value']?.toString(),
+                                child: Text(item['label']?.toString() ?? ''),
                               ),
                             )
                             .toList(),
-                        onChanged: (value) => setSheetState(() {
-                          templateId = value;
-                          parameterValues.clear();
-                          formError = null;
-                        }),
-                      ),
-                    if (whatsApp && expectedCount > 0) ...[
-                      const SizedBox(height: AppSpacing.sm),
-                      TextField(
-                        controller: parameterValues,
-                        minLines: 2,
-                        maxLines: 5,
-                        decoration: InputDecoration(
-                          labelText:
-                              '$expectedCount variable value(s), one per line *',
-                          hintText: '{member_name}\n{notification_message}',
-                        ),
-                        onChanged: (_) {
-                          if (formError != null) {
-                            setSheetState(() => formError = null);
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Available fields: {member_name}, {notification_title}, {notification_message}, {gym_name}, {branch_name}. Static text is also allowed.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                    if (formError != null) ...[
-                      const SizedBox(height: AppSpacing.sm),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(AppSpacing.sm),
-                        decoration: BoxDecoration(
-                          color: AppColors.error.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: AppColors.error.withValues(alpha: 0.3),
-                          ),
-                        ),
-                        child: Text(
-                          formError!,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: AppColors.error),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: AppSpacing.md),
-                    GradientButton(
-                      label: saving
-                          ? 'Saving...'
-                          : (existing == null ? 'Enable Rule' : 'Save Rule'),
-                      icon: Icons.check_rounded,
-                      loading: saving,
-                      expanded: true,
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              final parsedParams = parameterValues.text
-                                  .split(RegExp(r'\r?\n'))
-                                  .map((value) => value.trim())
-                                  .where((value) => value.isNotEmpty)
-                                  .toList();
-                              if (!inApp && !whatsApp) {
-                                setSheetState(
-                                  () => formError =
-                                      'Enable at least one delivery channel (In-app or WhatsApp).',
-                                );
-                                return;
-                              }
-                              if (whatsApp && templateId == null) {
-                                setSheetState(
-                                  () => formError =
-                                      'Select an approved WhatsApp utility template.',
-                                );
-                                return;
-                              }
-                              if (whatsApp &&
-                                  parsedParams.length != expectedCount) {
-                                setSheetState(
-                                  () => formError =
-                                      'Provide exactly $expectedCount variable value(s) (currently ${parsedParams.length}).',
-                                );
-                                return;
-                              }
-
-                              setSheetState(() {
-                                saving = true;
+                        onChanged: saving
+                            ? null
+                            : (value) => setSheetState(() {
+                                type = value ?? type;
                                 formError = null;
-                              });
-                              try {
-                                await widget.repository
-                                    .saveCommunicationAutomation(_role, {
-                                      'notification_type': type,
-                                      'recipient_role': 'member',
-                                      if (_role != 'platform_admin')
-                                        'branch_id': existing?['branch_id'],
-                                      'in_app_enabled': inApp,
-                                      'whatsapp_enabled': whatsApp,
-                                      'whatsapp_template_id': whatsApp
-                                          ? templateId
-                                          : null,
-                                      'is_enabled': isEnabled,
-                                      'configuration': <String, dynamic>{
-                                        if (whatsApp)
-                                          'template_parameter_values':
-                                              parsedParams,
-                                      },
-                                    });
-                                if (sheetContext.mounted) {
-                                  Navigator.pop(sheetContext, true);
-                                }
-                              } catch (err) {
-                                if (context.mounted) {
-                                  setSheetState(() {
-                                    formError = userFacingError(err);
-                                    saving = false;
-                                  });
-                                }
-                              }
-                            },
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-    if (save != true) return;
-    await _load();
-  }
-
-  int _templateVariableCount(
-    List<Map<dynamic, dynamic>> templates,
-    int? templateId,
-  ) {
-    final selected = templates.where(
-      (item) => (item['id'] as num?)?.toInt() == templateId,
-    );
-    if (selected.isEmpty) return 0;
-    final components = (selected.first['components'] as List? ?? const [])
-        .whereType<Map>();
-    final bodies = components.where(
-      (item) => item['type']?.toString().toUpperCase() == 'BODY',
-    );
-    if (bodies.isEmpty) return 0;
-    final matches = RegExp(
-      r'\{\{(\d+)\}\}',
-    ).allMatches(bodies.first['text']?.toString() ?? '');
-    return matches.map((match) => match.group(1)).toSet().length;
-  }
-
-  Future<void> _editTemplate([Map<String, dynamic>? existing]) async {
-    final name = TextEditingController(text: existing?['name']?.toString());
-    final language = TextEditingController(
-      text: existing?['language']?.toString() ?? 'en_US',
-    );
-    final components = (existing?['components'] as List? ?? const [])
-        .whereType<Map>();
-    final bodyComponent = components.where(
-      (item) => item['type']?.toString().toUpperCase() == 'BODY',
-    );
-    final body = TextEditingController(
-      text: bodyComponent.isEmpty
-          ? ''
-          : bodyComponent.first['text']?.toString() ?? '',
-    );
-    final samples = TextEditingController();
-    var category = existing?['category']?.toString().toLowerCase() ?? 'utility';
-    String? formError;
-    var saving = false;
-    final save = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) => DisposableControllerScope(
-        controllers: [name, language, body, samples],
-        child: StatefulBuilder(
-          builder: (context, setSheetState) => FitModalSurface(
-            title: existing == null ? 'Create Meta Template' : 'Edit Template',
-            subtitle:
-                'Meta reviews every template before it becomes available for sending.',
-            icon: Icons.description_outlined,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: name,
-                    enabled: existing == null,
-                    decoration: const InputDecoration(
-                      labelText: 'Template name (lowercase_with_underscores) *',
-                    ),
-                    onChanged: (_) {
-                      if (formError != null) {
-                        setSheetState(() => formError = null);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
-                  TextField(
-                    controller: language,
-                    enabled: existing == null,
-                    decoration: const InputDecoration(labelText: 'Language *'),
-                    onChanged: (_) {
-                      if (formError != null) {
-                        setSheetState(() => formError = null);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
-                  DropdownButtonFormField<String>(
-                    initialValue: category,
-                    decoration: const InputDecoration(labelText: 'Category'),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'utility',
-                        child: Text('Utility'),
+                              }),
                       ),
-                      DropdownMenuItem(
-                        value: 'marketing',
-                        child: Text('Marketing'),
-                      ),
-                    ],
-                    onChanged: (value) => setSheetState(() {
-                      category = value ?? category;
-                      formError = null;
-                    }),
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
-                  TextField(
-                    controller: body,
-                    maxLines: 5,
-                    decoration: const InputDecoration(
-                      labelText: 'Message body *',
-                      hintText: 'Hi {{1}}, your membership expires on {{2}}.',
-                    ),
-                    onChanged: (_) {
-                      if (formError != null) {
-                        setSheetState(() => formError = null);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
-                  TextField(
-                    controller: samples,
-                    decoration: const InputDecoration(
-                      labelText: 'Sample values, comma separated',
-                      hintText: 'Aman, 31 August',
-                    ),
-                  ),
-                  if (formError != null) ...[
-                    const SizedBox(height: AppSpacing.sm),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(AppSpacing.sm),
-                      decoration: BoxDecoration(
-                        color: AppColors.error.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: AppColors.error.withValues(alpha: 0.3),
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Rule active'),
+                          subtitle: const Text(
+                            'Pause without deleting its setup.',
+                          ),
+                          value: isEnabled,
+                          onChanged: saving
+                              ? null
+                              : (value) => setSheetState(() {
+                                  isEnabled = value;
+                                  formError = null;
+                                }),
                         ),
                       ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                MemberSheetPanel(
+                  title: 'Delivery channels',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 10,
+                    children: [
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('In-app notification'),
+                          value: inApp,
+                          onChanged: saving
+                              ? null
+                              : (value) => setSheetState(() {
+                                  inApp = value;
+                                  formError = null;
+                                }),
+                        ),
+                      ),
+                      Material(
+                        color: Colors.transparent,
+                        child: SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('WhatsApp utility template'),
+                          value: whatsApp,
+                          onChanged: saving
+                              ? null
+                              : (value) {
+                                  if (value && templates.isEmpty) {
+                                    setSheetState(
+                                      () => formError =
+                                          'No approved WhatsApp utility templates are synced yet.',
+                                    );
+                                    return;
+                                  }
+                                  setSheetState(() {
+                                    whatsApp = value;
+                                    formError = null;
+                                  });
+                                },
+                        ),
+                      ),
+                      if (whatsApp)
+                        DropdownButtonFormField<int>(
+                          initialValue: templateId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Template',
+                          ),
+                          items: templates
+                              .map(
+                                (item) => DropdownMenuItem<int>(
+                                  value: (item['id'] as num).toInt(),
+                                  child: Text(
+                                    '${item['name']} (${item['language']})',
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: saving
+                              ? null
+                              : (value) => setSheetState(() {
+                                  templateId = value;
+                                  parameterValues.clear();
+                                  formError = null;
+                                }),
+                        ),
+                      if (whatsApp && expectedCount > 0) ...[
+                        TextField(
+                          controller: parameterValues,
+                          minLines: 2,
+                          maxLines: 5,
+                          decoration: InputDecoration(
+                            labelText:
+                                '$expectedCount variable value(s), one per line *',
+                            hintText: '{member_name}\n{notification_message}',
+                          ),
+                          onChanged: (_) {
+                            if (formError != null) {
+                              setSheetState(() => formError = null);
+                            }
+                          },
+                        ),
+                        Text(
+                          'Available fields: {member_name}, {notification_title}, {notification_message}, {gym_name}, {branch_name}. Static text is also allowed.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              footer: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
+                children: [
+                  if (formError != null)
+                    Semantics(
+                      liveRegion: true,
                       child: Text(
                         formError!,
-                        style: Theme.of(
-                          context,
-                        ).textTheme.bodySmall?.copyWith(color: AppColors.error),
+                        style: const TextStyle(color: AppColors.error),
                       ),
                     ),
-                  ],
-                  const SizedBox(height: AppSpacing.md),
                   GradientButton(
-                    label: saving ? 'Submitting...' : 'Submit to Meta',
-                    icon: Icons.send_rounded,
+                    label: saving
+                        ? 'Saving...'
+                        : (existing == null ? 'Enable rule' : 'Save rule'),
+                    icon: Icons.check_rounded,
                     loading: saving,
                     expanded: true,
                     onPressed: saving
                         ? null
                         : () async {
-                            final trimmedName = name.text.trim().toLowerCase();
-                            if (existing == null) {
-                              if (trimmedName.isEmpty ||
-                                  !RegExp(
-                                    r'^[a-z0-9_]+$',
-                                  ).hasMatch(trimmedName)) {
-                                setSheetState(
-                                  () => formError =
-                                      'Template name must contain only lowercase letters, numbers, and underscores.',
-                                );
-                                return;
-                              }
-                              if (language.text.trim().isEmpty) {
-                                setSheetState(
-                                  () => formError = 'Enter a language code.',
-                                );
-                                return;
-                              }
-                            }
-                            if (body.text.trim().isEmpty) {
+                            final parsedParams = parameterValues.text
+                                .split(RegExp(r'\r?\n'))
+                                .map((value) => value.trim())
+                                .where((value) => value.isNotEmpty)
+                                .toList();
+                            if (!inApp && !whatsApp) {
                               setSheetState(
-                                () =>
-                                    formError = 'Enter a template message body.',
+                                () => formError =
+                                    'Enable at least one delivery channel (In-app or WhatsApp).',
+                              );
+                              return;
+                            }
+                            if (whatsApp && templateId == null) {
+                              setSheetState(
+                                () => formError =
+                                    'Select an approved WhatsApp utility template.',
+                              );
+                              return;
+                            }
+                            if (whatsApp &&
+                                parsedParams.length != expectedCount) {
+                              setSheetState(
+                                () => formError =
+                                    'Provide exactly $expectedCount variable value(s) (currently ${parsedParams.length}).',
                               );
                               return;
                             }
@@ -1220,31 +972,25 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                               saving = true;
                               formError = null;
                             });
-                            final payload = <String, dynamic>{
-                              if (existing == null) 'name': trimmedName,
-                              if (existing == null)
-                                'language': language.text.trim(),
-                              'category': category,
-                              'body': body.text.trim(),
-                              'sample_values': samples.text
-                                  .split(',')
-                                  .map((value) => value.trim())
-                                  .where((value) => value.isNotEmpty)
-                                  .toList(),
-                            };
                             try {
-                              if (existing == null) {
-                                await widget.repository.createWhatsAppTemplate(
-                                  _role,
-                                  payload,
-                                );
-                              } else {
-                                await widget.repository.updateWhatsAppTemplate(
-                                  _role,
-                                  (existing['id'] as num).toInt(),
-                                  payload,
-                                );
-                              }
+                              await widget.repository
+                                  .saveCommunicationAutomation(_role, {
+                                    'notification_type': type,
+                                    'recipient_role': 'member',
+                                    if (_role != 'platform_admin')
+                                      'branch_id': existing?['branch_id'],
+                                    'in_app_enabled': inApp,
+                                    'whatsapp_enabled': whatsApp,
+                                    'whatsapp_template_id': whatsApp
+                                        ? templateId
+                                        : null,
+                                    'is_enabled': isEnabled,
+                                    'configuration': <String, dynamic>{
+                                      if (whatsApp)
+                                        'template_parameter_values':
+                                            parsedParams,
+                                    },
+                                  });
                               if (sheetContext.mounted) {
                                 Navigator.pop(sheetContext, true);
                               }
@@ -1260,6 +1006,227 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                   ),
                 ],
               ),
+            );
+          },
+        ),
+      ),
+    );
+    if (save != true) return;
+    await _load();
+  }
+
+  Future<void> _editTemplate([Map<String, dynamic>? existing]) async {
+    final name = TextEditingController(text: existing?['name']?.toString());
+    final language = TextEditingController(
+      text: existing?['language']?.toString() ?? 'en_US',
+    );
+    final bodyText = _extractTemplateBody(existing);
+    final body = TextEditingController(text: bodyText);
+    final samples = TextEditingController();
+    var category = existing?['category']?.toString().toLowerCase() ?? 'utility';
+    String? formError;
+    var saving = false;
+
+    final save = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) => DisposableControllerScope(
+        controllers: [name, language, body, samples],
+        child: StatefulBuilder(
+          builder: (context, setSheetState) => MemberTaskSheet(
+            title: existing == null ? 'Create Meta template' : 'Edit template',
+            busy: saving,
+            sections: [
+              MemberSheetPanel(
+                title: 'Template identity',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 12,
+                  children: [
+                    TextField(
+                      controller: name,
+                      enabled: existing == null && !saving,
+                      decoration: const InputDecoration(
+                        labelText:
+                            'Template name (lowercase_with_underscores) *',
+                      ),
+                      onChanged: (_) {
+                        if (formError != null) {
+                          setSheetState(() => formError = null);
+                        }
+                      },
+                    ),
+                    TextField(
+                      controller: language,
+                      enabled: existing == null && !saving,
+                      decoration: const InputDecoration(
+                        labelText: 'Language *',
+                      ),
+                      onChanged: (_) {
+                        if (formError != null) {
+                          setSheetState(() => formError = null);
+                        }
+                      },
+                    ),
+                    AtlasPillTabBar(
+                      surface: AppColors.surfaceOverlay,
+                      borderColor: AppColors.stroke,
+                      expand: true,
+                      children: [
+                        AtlasPillTab(
+                          label: 'Utility',
+                          icon: Icons.notifications_active_outlined,
+                          active: category == 'utility',
+                          compact: true,
+                          activeColor: AppColors.primary,
+                          activeBorderColor: AppColors.primaryBright,
+                          inactiveColor: AppColors.textSecondary,
+                          onTap: () => setSheetState(() {
+                            category = 'utility';
+                            formError = null;
+                          }),
+                        ),
+                        AtlasPillTab(
+                          label: 'Marketing',
+                          icon: Icons.campaign_outlined,
+                          active: category == 'marketing',
+                          compact: true,
+                          activeColor: AppColors.primary,
+                          activeBorderColor: AppColors.primaryBright,
+                          inactiveColor: AppColors.textSecondary,
+                          onTap: () => setSheetState(() {
+                            category = 'marketing';
+                            formError = null;
+                          }),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              MemberSheetPanel(
+                title: 'Message body',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 12,
+                  children: [
+                    TextField(
+                      controller: body,
+                      maxLines: 5,
+                      decoration: const InputDecoration(
+                        labelText: 'Message body *',
+                        hintText:
+                            'Hi {{1}}, your membership expires on {{2}}.',
+                      ),
+                      onChanged: (_) {
+                        if (formError != null) {
+                          setSheetState(() => formError = null);
+                        }
+                      },
+                    ),
+                    TextField(
+                      controller: samples,
+                      decoration: const InputDecoration(
+                        labelText: 'Sample values, comma separated',
+                        hintText: 'Aman, 31 August',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            footer: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [
+                if (formError != null)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      formError!,
+                      style: const TextStyle(color: AppColors.error),
+                    ),
+                  ),
+                GradientButton(
+                  label: saving ? 'Submitting...' : 'Submit to Meta',
+                  icon: Icons.send_rounded,
+                  loading: saving,
+                  expanded: true,
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final trimmedName = name.text.trim().toLowerCase();
+                          if (existing == null) {
+                            if (trimmedName.isEmpty ||
+                                !RegExp(
+                                  r'^[a-z0-9_]+$',
+                                ).hasMatch(trimmedName)) {
+                              setSheetState(
+                                () => formError =
+                                    'Template name must contain only lowercase letters, numbers, and underscores.',
+                              );
+                              return;
+                            }
+                            if (language.text.trim().isEmpty) {
+                              setSheetState(
+                                () => formError = 'Enter a language code.',
+                              );
+                              return;
+                            }
+                          }
+                          if (body.text.trim().isEmpty) {
+                            setSheetState(
+                              () => formError = 'Enter a template message body.',
+                            );
+                            return;
+                          }
+
+                          setSheetState(() {
+                            saving = true;
+                            formError = null;
+                          });
+                          final payload = <String, dynamic>{
+                            if (existing == null) 'name': trimmedName,
+                            if (existing == null)
+                              'language': language.text.trim(),
+                            'category': category,
+                            'body': body.text.trim(),
+                            'sample_values': samples.text
+                                .split(',')
+                                .map((value) => value.trim())
+                                .where((value) => value.isNotEmpty)
+                                .toList(),
+                          };
+                          try {
+                            if (existing == null) {
+                              await widget.repository.createWhatsAppTemplate(
+                                _role,
+                                payload,
+                              );
+                            } else {
+                              await widget.repository.updateWhatsAppTemplate(
+                                _role,
+                                (existing['id'] as num).toInt(),
+                                payload,
+                              );
+                            }
+                            if (sheetContext.mounted) {
+                              Navigator.pop(sheetContext, true);
+                            }
+                          } catch (err) {
+                            if (context.mounted) {
+                              setSheetState(() {
+                                formError = userFacingError(err);
+                                saving = false;
+                              });
+                            }
+                          }
+                        },
+                ),
+              ],
             ),
           ),
         ),
@@ -1283,18 +1250,11 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
       return;
     }
     if (!mounted) return;
+
     final convMap = Map<String, dynamic>.from(
       detail['conversation'] as Map? ?? conversation,
     );
-    final rawExpiresAt =
-        convMap['service_window_expires_at'] ??
-        conversation['service_window_expires_at'];
-    final expiresAt = rawExpiresAt != null
-        ? tryParseIndiaDate(rawExpiresAt.toString())
-        : null;
-    final windowOpen =
-        expiresAt != null && expiresAt.toUtc().isAfter(DateTime.now().toUtc());
-
+    final windowOpen = _isConversationWindowOpen(convMap, conversation);
     final envelope = Map<String, dynamic>.from(
       detail['messages'] as Map? ?? const {},
     );
@@ -1302,10 +1262,7 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
         ((envelope['data'] ?? detail['messages']) as List? ?? const [])
             .whereType<Map>()
             .toList();
-    final account = Map<String, dynamic>.from(
-      _connection['account'] as Map? ?? const {},
-    );
-    final templates = (account['templates'] as List? ?? const [])
+    final templates = (_account['templates'] as List? ?? const [])
         .whereType<Map>()
         .where((item) => item['status'] == 'approved')
         .toList();
@@ -1317,73 +1274,133 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
     String? replyError;
     var sending = false;
 
+    final contactTitle =
+        convMap['contact_name']?.toString() ??
+        convMap['contact_wa_id']?.toString() ??
+        'Conversation';
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (sheetContext) => DisposableControllerScope(
         controllers: [controller, templateParametersController],
         child: StatefulBuilder(
           builder: (context, setSheetState) {
             final paramCount = _templateVariableCount(templates, templateId);
-            return FitModalSurface(
-              title:
-                  convMap['contact_name']?.toString() ??
-                  convMap['contact_wa_id']?.toString() ??
-                  'Conversation',
-              subtitle:
-                  '${convMap['contact_wa_id'] ?? ''} · ${convMap['status'] ?? 'open'}',
-              icon: Icons.chat_bubble_outline_rounded,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(context).height * 0.80,
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+            final theme = Theme.of(context).textTheme;
+            return MemberTaskSheet(
+              title: contactTitle,
+              busy: sending,
+              sections: [
+                MemberSheetPanel(
+                  title: 'Contact & window',
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 260),
-                        child: messages.isEmpty
-                            ? const Padding(
-                                padding: EdgeInsets.all(AppSpacing.md),
-                                child: Text('No messages in this thread yet.'),
-                              )
-                            : ListView(
-                                shrinkWrap: true,
-                                children: messages.reversed
-                                    .map(
-                                      (message) => ListTile(
-                                        dense: true,
-                                        contentPadding: EdgeInsets.zero,
-                                        title: Text(
-                                          message['body']?.toString() ??
-                                              'Template message',
+                      if (convMap['contact_wa_id']?.toString().isNotEmpty ==
+                          true)
+                        StatusBadge(
+                          label: convMap['contact_wa_id'].toString(),
+                          color: AppColors.primary,
+                          icon: Icons.phone_outlined,
+                        ),
+                      StatusBadge(
+                        label: windowOpen
+                            ? '24h window open'
+                            : 'Template reply only',
+                        color: windowOpen
+                            ? AppColors.success
+                            : AppColors.warning,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                MemberSheetPanel(
+                  title: 'Messages (${messages.length})',
+                  child: messages.isEmpty
+                      ? Text(
+                          'No messages in this thread yet.',
+                          style: theme.bodySmall,
+                        )
+                      : ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 260),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: messages.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 8),
+                            itemBuilder: (context, index) {
+                              final message = messages.reversed.elementAt(index);
+                              final isOutbound =
+                                  (message['direction']?.toString() ?? '')
+                                      .toLowerCase() ==
+                                  'outbound';
+                              return Align(
+                                alignment: isOutbound
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 260,
+                                  ),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: isOutbound
+                                        ? AppColors.primary.withValues(
+                                            alpha: 0.12,
+                                          )
+                                        : AppColors.surfaceSoft,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isOutbound
+                                          ? AppColors.primary.withValues(
+                                              alpha: 0.35,
+                                            )
+                                          : AppColors.stroke,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    spacing: 4,
+                                    children: [
+                                      Text(
+                                        message['body']?.toString() ??
+                                            'Template message',
+                                        style: theme.bodyMedium,
+                                      ),
+                                      Text(
+                                        prettyDateTime(
+                                          message['created_at'] ??
+                                              message['sent_at'],
                                         ),
-                                        subtitle: Text(
-                                          [
-                                            message['direction']?.toString() ??
-                                                '',
-                                            prettyDateTime(
-                                              message['created_at'] ??
-                                                  message['sent_at'],
-                                            ),
-                                          ]
-                                              .where((s) => s.isNotEmpty)
-                                              .join(' · '),
+                                        style: theme.labelSmall?.copyWith(
+                                          color: AppColors.textMuted,
                                         ),
                                       ),
-                                    )
-                                    .toList(),
-                              ),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      if (!windowOpen) ...[
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                ),
+                const SizedBox(height: 12),
+                MemberSheetPanel(
+                  title: 'Reply',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 10,
+                    children: [
+                      if (!windowOpen)
                         Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(AppSpacing.sm),
+                          padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
                             color: AppColors.warning.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(12),
@@ -1393,17 +1410,15 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                           ),
                           child: Text(
                             templates.isNotEmpty
-                                ? 'The 24-hour customer service window has expired. Free-form replies are closed — select an approved WhatsApp template below to message this contact.'
-                                : 'The 24-hour customer service window has expired and no approved WhatsApp templates are available. Sync or create an approved template first.',
-                            style: Theme.of(context).textTheme.bodySmall,
+                                ? 'The 24-hour customer service window has expired. Select an approved WhatsApp template below to message this contact.'
+                                : 'The 24-hour customer service window has expired and no approved WhatsApp templates are available.',
+                            style: theme.bodySmall,
                           ),
                         ),
-                        const SizedBox(height: AppSpacing.sm),
-                      ],
                       if (windowOpen && templateId == null)
                         TextField(
                           controller: controller,
-                          maxLines: 2,
+                          maxLines: 3,
                           decoration: const InputDecoration(
                             labelText:
                                 'Reply inside the 24-hour service window',
@@ -1414,8 +1429,7 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                             }
                           },
                         ),
-                      if (templates.isNotEmpty) ...[
-                        if (windowOpen) const SizedBox(height: AppSpacing.sm),
+                      if (templates.isNotEmpty)
                         DropdownButtonFormField<int?>(
                           initialValue: templateId,
                           isExpanded: true,
@@ -1439,15 +1453,15 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                               ),
                             ),
                           ],
-                          onChanged: (value) => setSheetState(() {
-                            templateId = value;
-                            templateParametersController.clear();
-                            replyError = null;
-                          }),
+                          onChanged: sending
+                              ? null
+                              : (value) => setSheetState(() {
+                                  templateId = value;
+                                  templateParametersController.clear();
+                                  replyError = null;
+                                }),
                         ),
-                      ],
-                      if (templateId != null && paramCount > 0) ...[
-                        const SizedBox(height: AppSpacing.sm),
+                      if (templateId != null && paramCount > 0)
                         TextField(
                           controller: templateParametersController,
                           minLines: 2,
@@ -1464,88 +1478,90 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
                             }
                           },
                         ),
-                      ],
-                      if (replyError != null) ...[
-                        const SizedBox(height: AppSpacing.sm),
-                        Text(
-                          replyError!,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: AppColors.error),
-                        ),
-                      ],
-                      const SizedBox(height: AppSpacing.md),
-                      GradientButton(
-                        label: sending ? 'Sending...' : 'Send Reply',
-                        icon: Icons.send_rounded,
-                        loading: sending,
-                        expanded: true,
-                        onPressed:
-                            sending || (!windowOpen && templates.isEmpty)
-                            ? null
-                            : () async {
-                                final parsedParams =
-                                    templateParametersController.text
-                                        .split(RegExp(r'\r?\n'))
-                                        .map((line) => line.trim())
-                                        .where((line) => line.isNotEmpty)
-                                        .toList();
-                                if (!windowOpen && templateId == null) {
-                                  setSheetState(
-                                    () => replyError =
-                                        'Select an approved WhatsApp template to reply outside the 24-hour service window.',
-                                  );
-                                  return;
-                                }
-                                if (templateId == null &&
-                                    controller.text.trim().isEmpty) {
-                                  setSheetState(
-                                    () =>
-                                        replyError = 'Enter a reply message.',
-                                  );
-                                  return;
-                                }
-                                if (templateId != null &&
-                                    parsedParams.length != paramCount) {
-                                  setSheetState(
-                                    () => replyError =
-                                        'Provide exactly $paramCount template parameter value(s) (currently ${parsedParams.length}).',
-                                  );
-                                  return;
-                                }
-                                setSheetState(() {
-                                  sending = true;
-                                  replyError = null;
-                                });
-                                try {
-                                  await widget.repository
-                                      .replyToWhatsAppConversation(
-                                        _role,
-                                        id,
-                                        body: templateId == null
-                                            ? controller.text
-                                            : null,
-                                        templateId: templateId,
-                                        templateParameters: templateId != null
-                                            ? parsedParams
-                                            : null,
-                                      );
-                                  if (sheetContext.mounted) {
-                                    Navigator.pop(sheetContext);
-                                  }
-                                  await _load();
-                                } catch (error) {
-                                  if (context.mounted) {
-                                    setSheetState(() {
-                                      replyError = userFacingError(error);
-                                      sending = false;
-                                    });
-                                  }
-                                }
-                              },
-                      ),
                     ],
                   ),
                 ),
+              ],
+              footer: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
+                children: [
+                  if (replyError != null)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        replyError!,
+                        style: const TextStyle(color: AppColors.error),
+                      ),
+                    ),
+                  GradientButton(
+                    label: sending ? 'Sending...' : 'Send reply',
+                    icon: Icons.send_rounded,
+                    loading: sending,
+                    expanded: true,
+                    onPressed: sending || (!windowOpen && templates.isEmpty)
+                        ? null
+                        : () async {
+                            final parsedParams = templateParametersController
+                                .text
+                                .split(RegExp(r'\r?\n'))
+                                .map((line) => line.trim())
+                                .where((line) => line.isNotEmpty)
+                                .toList();
+                            if (!windowOpen && templateId == null) {
+                              setSheetState(
+                                () => replyError =
+                                    'Select an approved WhatsApp template to reply outside the 24-hour service window.',
+                              );
+                              return;
+                            }
+                            if (templateId == null &&
+                                controller.text.trim().isEmpty) {
+                              setSheetState(
+                                () => replyError = 'Enter a reply message.',
+                              );
+                              return;
+                            }
+                            if (templateId != null &&
+                                parsedParams.length != paramCount) {
+                              setSheetState(
+                                () => replyError =
+                                    'Provide exactly $paramCount template parameter value(s) (currently ${parsedParams.length}).',
+                              );
+                              return;
+                            }
+                            setSheetState(() {
+                              sending = true;
+                              replyError = null;
+                            });
+                            try {
+                              await widget.repository
+                                  .replyToWhatsAppConversation(
+                                    _role,
+                                    id,
+                                    body: templateId == null
+                                        ? controller.text
+                                        : null,
+                                    templateId: templateId,
+                                    templateParameters: templateId != null
+                                        ? parsedParams
+                                        : null,
+                                  );
+                              if (sheetContext.mounted) {
+                                Navigator.pop(sheetContext);
+                              }
+                              await _load();
+                            } catch (error) {
+                              if (context.mounted) {
+                                setSheetState(() {
+                                  replyError = userFacingError(error);
+                                  sending = false;
+                                });
+                              }
+                            }
+                          },
+                  ),
+                ],
               ),
             );
           },
@@ -1568,19 +1584,309 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
     await _run(() => widget.repository.disconnectWhatsApp(_role));
   }
 
+  int _templateVariableCount(
+    List<Map<dynamic, dynamic>> templates,
+    int? templateId,
+  ) {
+    final selected = templates.where(
+      (item) => (item['id'] as num?)?.toInt() == templateId,
+    );
+    if (selected.isEmpty) return 0;
+    final bodyText = _extractTemplateBody(selected.first);
+    final matches = RegExp(r'\{\{(\d+)\}\}').allMatches(bodyText);
+    return matches.map((match) => match.group(1)).toSet().length;
+  }
+
+  String _extractTemplateBody(Map<dynamic, dynamic>? template) {
+    if (template == null) return '';
+    final components = (template['components'] as List? ?? const [])
+        .whereType<Map>();
+    final bodyComponent = components.where(
+      (item) => item['type']?.toString().toUpperCase() == 'BODY',
+    );
+    if (bodyComponent.isEmpty) return '';
+    return bodyComponent.first['text']?.toString() ?? '';
+  }
+
+  bool _isConversationWindowOpen(
+    Map<String, dynamic> primary, [
+    Map<String, dynamic>? fallback,
+  ]) {
+    final rawExpiresAt =
+        primary['service_window_expires_at'] ??
+        fallback?['service_window_expires_at'];
+    final expiresAt = rawExpiresAt != null
+        ? tryParseIndiaDate(rawExpiresAt.toString())
+        : null;
+    return expiresAt != null && expiresAt.toUtc().isAfter(DateTime.now().toUtc());
+  }
+
+  Widget _buildPrimaryCta() {
+    switch (_tab) {
+      case _CommTab.campaigns:
+        return GradientButton(
+          label: 'New campaign',
+          icon: Icons.add_rounded,
+          expanded: true,
+          onPressed: _busy ? null : _compose,
+        );
+      case _CommTab.inbox:
+        return GradientButton(
+          label: _connected ? 'Refresh inbox' : 'Connect WhatsApp',
+          icon: _connected ? Icons.refresh_rounded : Icons.link_rounded,
+          expanded: true,
+          onPressed: _busy ? null : (_connected ? _load : _connect),
+        );
+      case _CommTab.automations:
+        return GradientButton(
+          label: 'Add automation rule',
+          icon: Icons.auto_awesome_rounded,
+          expanded: true,
+          onPressed: _busy ? null : () => _editAutomation(),
+        );
+      case _CommTab.whatsapp:
+        return GradientButton(
+          label: _connected ? 'Sync templates' : 'Connect with Meta',
+          icon: _connected ? Icons.sync_rounded : Icons.link_rounded,
+          expanded: true,
+          onPressed: _busy
+              ? null
+              : (_connected
+                    ? () =>
+                          _run(() => widget.repository.syncWhatsAppTemplates(_role))
+                    : _connect),
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
       return const LoadingState(label: 'Loading communications...');
     }
     if (_error != null) return ErrorState(message: _error!, onRetry: _load);
-    final account = Map<String, dynamic>.from(
-      _connection['account'] as Map? ?? const {},
-    );
-    final connected = account['status'] == 'connected';
-    final phones = (account['phone_numbers'] as List? ?? const []).length;
-    final templates = (account['templates'] as List? ?? const []).length;
 
+    final activeRules = _automations
+        .where((item) => item['is_enabled'] == true)
+        .length;
+
+    return SafeArea(
+      top: false,
+      child: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [
+            TeamRosterSummary(
+              metrics: {
+                'WhatsApp': _connected ? 'Active' : 'Offline',
+                'Campaigns': _campaigns.length,
+                'Automations': '$activeRules/${_automations.length}',
+              },
+            ),
+            const Divider(height: 1, color: AppColors.stroke),
+            const SizedBox(height: 12),
+            _buildPrimaryCta(),
+            const SizedBox(height: 12),
+            AtlasPillTabBar(
+              surface: AppColors.surfaceOverlay,
+              borderColor: AppColors.stroke,
+              expand: false,
+              children: [
+                AtlasPillTab(
+                  label: 'Campaigns',
+                  icon: Icons.campaign_outlined,
+                  active: _tab == _CommTab.campaigns,
+                  activeColor: AppColors.primary,
+                  activeBorderColor: AppColors.primaryBright,
+                  inactiveColor: AppColors.textSecondary,
+                  onTap: () => setState(() => _tab = _CommTab.campaigns),
+                ),
+                AtlasPillTab(
+                  label: 'Inbox',
+                  icon: Icons.mark_chat_unread_outlined,
+                  active: _tab == _CommTab.inbox,
+                  activeColor: AppColors.primary,
+                  activeBorderColor: AppColors.primaryBright,
+                  inactiveColor: AppColors.textSecondary,
+                  onTap: () => setState(() => _tab = _CommTab.inbox),
+                ),
+                AtlasPillTab(
+                  label: 'Automations',
+                  icon: Icons.auto_awesome_outlined,
+                  active: _tab == _CommTab.automations,
+                  activeColor: AppColors.primary,
+                  activeBorderColor: AppColors.primaryBright,
+                  inactiveColor: AppColors.textSecondary,
+                  onTap: () => setState(() => _tab = _CommTab.automations),
+                ),
+                AtlasPillTab(
+                  label: 'WhatsApp',
+                  icon: Icons.chat_outlined,
+                  active: _tab == _CommTab.whatsapp,
+                  activeColor: AppColors.primary,
+                  activeBorderColor: AppColors.primaryBright,
+                  inactiveColor: AppColors.textSecondary,
+                  onTap: () => setState(() => _tab = _CommTab.whatsapp),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            switch (_tab) {
+              _CommTab.campaigns => _buildCampaignsTab(context),
+              _CommTab.inbox => _buildInboxTab(context),
+              _CommTab.automations => _buildAutomationsTab(context),
+              _CommTab.whatsapp => _buildWhatsAppTab(context),
+            },
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCampaignsTab(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final filtered = _campaigns.where((c) {
+      if (_campaignStatusFilter == null) return true;
+      return (c['status']?.toString() ?? 'draft').toLowerCase() ==
+          _campaignStatusFilter;
+    }).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_campaigns.isNotEmpty) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final entry in const <(String?, String)>[
+                  (null, 'All'),
+                  ('draft', 'Draft'),
+                  ('scheduled', 'Scheduled'),
+                  ('sent', 'Sent'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(entry.$2),
+                      selected: _campaignStatusFilter == entry.$1,
+                      onSelected: (_) =>
+                          setState(() => _campaignStatusFilter = entry.$1),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (filtered.isEmpty)
+          EmptyState(
+            title: _campaigns.isEmpty
+                ? 'No campaigns yet'
+                : 'No matching campaigns',
+            message: _campaigns.isEmpty
+                ? 'Create a campaign to reach members via in-app or approved WhatsApp templates.'
+                : 'Try switching status filters above.',
+            icon: Icons.campaign_outlined,
+          )
+        else
+          for (final campaign in filtered)
+            _buildCampaignCard(theme, campaign),
+      ],
+    );
+  }
+
+  Widget _buildCampaignCard(TextTheme theme, Map<String, dynamic> campaign) {
+    final status = (campaign['status']?.toString() ?? 'draft').toLowerCase();
+    final canCancel = status == 'draft' || status == 'scheduled';
+    final statusColor = switch (status) {
+      'sent' => AppColors.success,
+      'draft' => AppColors.warning,
+      'scheduled' => AppColors.info,
+      'cancelled' || 'failed' => AppColors.error,
+      _ => AppColors.primary,
+    };
+    final audience = switch (campaign['audience_type']?.toString()) {
+      'gym' || 'gym_wide' => 'All gym members',
+      'branch' => 'Specific branch',
+      'selected_members' => 'Selected members',
+      'all_members' => 'All members',
+      final raw? => _cHumanize(raw),
+      _ => 'Members',
+    };
+    final channelsMap = campaign['channels'] as Map?;
+    final channelLabel = [
+      if (channelsMap?['in_app'] != null) 'In-app',
+      if (channelsMap?['whatsapp'] != null) 'WhatsApp',
+    ].join(' + ');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AttendanceEntryCard(
+        title: campaign['name']?.toString() ?? 'Campaign',
+        subtitle: audience,
+        icon: Icons.campaign_outlined,
+        badge: StatusBadge(label: _cHumanize(status), color: statusColor),
+        details: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _commMetric(
+                theme,
+                'Deliveries',
+                '${campaign['recipients_count'] ?? 0}',
+                subtitle: channelLabel.isEmpty ? null : channelLabel,
+              ),
+              const VerticalDivider(width: 1, color: AppColors.stroke),
+              const SizedBox(width: 12),
+              _commMetric(
+                theme,
+                campaign['scheduled_for'] != null ? 'Scheduled for' : 'Created',
+                prettyDateTime(
+                  campaign['scheduled_for'] ?? campaign['created_at'],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: (status == 'draft' || canCancel)
+            ? Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    if (status == 'draft')
+                      TextButton.icon(
+                        onPressed: _busy ? null : () => _sendCampaign(campaign),
+                        icon: const Icon(Icons.send_rounded, size: 18),
+                        label: const Text('Send now'),
+                      ),
+                    if (canCancel)
+                      TextButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _cancelCampaign(campaign),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.error,
+                        ),
+                        icon: const Icon(Icons.cancel_outlined, size: 18),
+                        label: const Text('Cancel'),
+                      ),
+                  ],
+                ),
+              )
+            : null,
+      ),
+    );
+  }
+
+  Widget _buildInboxTab(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
     final filteredConversations = _conversations.where((conversation) {
       final query = _inboxSearch.trim().toLowerCase();
       if (query.isEmpty) return true;
@@ -1594,370 +1900,410 @@ class _CommunicationsWorkspaceState extends State<CommunicationsWorkspace> {
       return haystack.contains(query);
     }).toList();
 
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView(
-        padding: const EdgeInsets.only(bottom: 24),
-        children: [
-          PremiumCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.chat_rounded,
-                      color: connected ? AppColors.success : AppColors.primary,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        connected
-                            ? 'WhatsApp connected'
-                            : 'Connect WhatsApp Business',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                    ),
-                    StatusBadge(
-                      label: connected ? 'Active' : 'Disconnected',
-                      color: connected ? AppColors.success : AppColors.warning,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  connected
-                      ? '${account['business_name'] ?? 'Business account'} · $phones number(s) · $templates template(s)'
-                      : 'Use secure Meta Embedded Signup. Atlas never asks you to paste an API token.',
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    GradientButton(
-                      label: connected ? 'Sync templates' : 'Connect with Meta',
-                      icon: connected ? Icons.sync_rounded : Icons.link_rounded,
-                      onPressed: _busy
-                          ? null
-                          : connected
-                          ? () => _run(
-                              () => widget.repository.syncWhatsAppTemplates(
-                                _role,
-                              ),
-                            )
-                          : _connect,
-                    ),
-                    if (connected)
-                      OutlinedButton(
-                        onPressed: _busy ? null : _confirmDisconnect,
-                        child: const Text('Disconnect'),
-                      ),
-                  ],
-                ),
-              ],
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _inboxSearchController,
+          decoration: InputDecoration(
+            hintText: 'Search contact, phone, or message…',
+            prefixIcon: const Icon(Icons.search_rounded),
+            isDense: true,
+            suffixIcon: _inboxSearch.isNotEmpty
+                ? IconButton(
+                    tooltip: 'Clear search',
+                    onPressed: () {
+                      _inboxSearchController.clear();
+                      setState(() => _inboxSearch = '');
+                    },
+                    icon: const Icon(Icons.clear_rounded),
+                  )
+                : null,
           ),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Message templates',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              TextButton.icon(
-                onPressed: connected && !_busy ? () => _editTemplate() : null,
-                icon: const Icon(Icons.add),
-                label: const Text('New template'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if ((account['templates'] as List? ?? const []).isEmpty)
-            const PremiumCard(
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('No templates synced'),
-                subtitle: Text(
-                  'Create a template or sync approved templates from Meta.',
-                ),
-              ),
-            )
-          else
-            ...(account['templates'] as List).whereType<Map>().map(
-              (template) => Padding(
-                padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-                child: PremiumCard(
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(template['name']?.toString() ?? 'Template'),
-                    subtitle: Text(
-                      '${template['category'] ?? 'utility'} · ${template['language'] ?? ''} · ${template['status'] ?? 'pending'}',
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        StatusBadge(
-                          label: template['status']?.toString() ?? 'pending',
-                        ),
-                        const SizedBox(width: 6),
-                        const Icon(Icons.edit_outlined),
-                      ],
-                    ),
-                    onTap: _busy
-                        ? null
-                        : () => _editTemplate(
-                            Map<String, dynamic>.from(template),
-                          ),
+          onChanged: (value) => setState(() => _inboxSearch = value),
+        ),
+        const SizedBox(height: 12),
+        if (_inboxError != null)
+          ErrorState(message: _inboxError!, onRetry: _load)
+        else if (filteredConversations.isEmpty)
+          EmptyState(
+            title: _conversations.isEmpty
+                ? 'No conversations yet'
+                : 'No matching conversations',
+            message: _conversations.isEmpty
+                ? 'Member replies will appear here after WhatsApp webhook delivery.'
+                : 'Try clearing or adjusting your search query.',
+            icon: Icons.mark_chat_unread_outlined,
+          )
+        else
+          for (final conversation in filteredConversations)
+            _buildConversationCard(theme, conversation),
+      ],
+    );
+  }
+
+  Widget _buildConversationCard(
+    TextTheme theme,
+    Map<String, dynamic> conversation,
+  ) {
+    final name =
+        conversation['contact_name']?.toString() ??
+        conversation['contact_wa_id']?.toString() ??
+        'WhatsApp contact';
+    final status = (conversation['status']?.toString() ?? 'open')
+        .toLowerCase();
+    final windowOpen = _isConversationWindowOpen(conversation);
+    final preview =
+        conversation['last_message_preview']?.toString().trim() ?? '';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AttendanceEntryCard(
+        title: name,
+        subtitle: conversation['contact_wa_id']?.toString(),
+        icon: Icons.chat_bubble_outline_rounded,
+        leading: AttendanceMemberAvatar(
+          member: {'name': name, 'avatar': conversation['avatar']},
+          name: name,
+        ),
+        badge: StatusBadge(
+          label: _cHumanize(status),
+          color: status == 'open' ? AppColors.success : AppColors.textMuted,
+        ),
+        onTap: () => _openConversation(conversation),
+        details: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _commMetric(
+                    theme,
+                    'Messages',
+                    '${conversation['messages_count'] ?? 0}',
                   ),
-                ),
+                  const VerticalDivider(width: 1, color: AppColors.stroke),
+                  const SizedBox(width: 12),
+                  _commMetric(
+                    theme,
+                    '24h window',
+                    windowOpen ? 'Open' : 'Template only',
+                  ),
+                ],
               ),
             ),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Campaigns',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              GradientButton(
-                label: 'New',
-                icon: Icons.add_rounded,
-                onPressed: _busy ? null : _compose,
+            if (preview.isNotEmpty) ...[
+              const Divider(height: 16, color: AppColors.stroke),
+              Text(
+                preview,
+                style: theme.bodySmall,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
             ],
-          ),
-          const SizedBox(height: 8),
-          if (_campaigns.isEmpty)
-            const PremiumCard(
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('No campaigns yet'),
-                subtitle: Text('Create a draft, review it, then send it.'),
-              ),
-            )
-          else
-            ..._campaigns.map((campaign) {
-              final status =
-                  (campaign['status']?.toString() ?? 'draft').toLowerCase();
-              final canCancel = status == 'draft' || status == 'scheduled';
-              return Padding(
-                padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-                child: PremiumCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  campaign['name']?.toString() ?? 'Campaign',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  [
-                                    status,
-                                    if (campaign['audience_type'] != null)
-                                      campaign['audience_type']
-                                          .toString()
-                                          .replaceAll('_', ' '),
-                                    '${campaign['recipients_count'] ?? 0} deliveries',
-                                    if (campaign['scheduled_for'] != null)
-                                      'Scheduled ${prettyDateTime(campaign['scheduled_for'])}',
-                                  ].join(' · '),
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: AppSpacing.xs),
-                          StatusBadge(label: status),
-                        ],
-                      ),
-                      if (status == 'draft' || canCancel) ...[
-                        const SizedBox(height: AppSpacing.sm),
-                        Wrap(
-                          spacing: AppSpacing.xs,
-                          runSpacing: AppSpacing.xs,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (status == 'draft')
-                              FilledButton(
-                                onPressed: _busy
-                                    ? null
-                                    : () => _sendCampaign(campaign),
-                                child: const Text('Send now'),
-                              ),
-                            if (canCancel)
-                              TextButton(
-                                onPressed: _busy
-                                    ? null
-                                    : () => _cancelCampaign(campaign),
-                                child: const Text(
-                                  'Cancel campaign',
-                                  style: TextStyle(color: AppColors.error),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              );
-            }),
-          const SizedBox(height: AppSpacing.md),
-          Row(
+          ],
+        ),
+        actions: Align(
+          alignment: Alignment.centerRight,
+          child: Wrap(
+            alignment: WrapAlignment.end,
             children: [
-              Expanded(
-                child: Text(
-                  'Automations',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
               TextButton.icon(
-                onPressed: _busy ? null : () => _editAutomation(),
-                icon: const Icon(Icons.add),
-                label: const Text('Add rule'),
+                onPressed: () => _openConversation(conversation),
+                icon: const Icon(Icons.reply_rounded, size: 18),
+                label: const Text('Open thread'),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          PremiumCard(
-            child: ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAutomationsTab(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: AppColors.info.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.info.withValues(alpha: 0.25)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
                 Icons.auto_awesome_rounded,
-                color: AppColors.primary,
+                size: 18,
+                color: AppColors.info,
               ),
-              title: Text(
-                '${_automations.where((item) => item['is_enabled'] == true).length} active rules',
-              ),
-              subtitle: const Text(
-                'Lifecycle rules are kept separate from manual campaigns and respect member consent.',
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          ..._automations.map(
-            (automation) => Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-              child: PremiumCard(
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    automation['notification_type']?.toString().replaceAll(
-                          '_',
-                          ' ',
-                        ) ??
-                        'Notification rule',
-                  ),
-                  subtitle: Text(
-                    [
-                      if (automation['in_app_enabled'] == true) 'In-app',
-                      if (automation['whatsapp_enabled'] == true) 'WhatsApp',
-                    ].join(' + '),
-                  ),
-                  trailing: Switch.adaptive(
-                    value: automation['is_enabled'] == true,
-                    onChanged: null,
-                  ),
-                  onTap: _busy
-                      ? null
-                      : () => _editAutomation(
-                          Map<String, dynamic>.from(automation),
-                        ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            children: [
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'WhatsApp inbox (${filteredConversations.length})',
-                  style: Theme.of(context).textTheme.titleLarge,
+                  'Lifecycle rules run automatically on gym events and respect member communication consent.',
+                  style: theme.bodySmall?.copyWith(color: AppColors.textPrimary),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Refresh inbox',
-                onPressed: _busy ? null : _load,
-                icon: const Icon(Icons.refresh_rounded),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _inboxSearchController,
-            decoration: InputDecoration(
-              labelText: 'Search WhatsApp conversations',
-              prefixIcon: const Icon(Icons.search_rounded),
-              isDense: true,
-              suffixIcon: _inboxSearch.isNotEmpty
-                  ? IconButton(
-                      onPressed: () {
-                        _inboxSearchController.clear();
-                        setState(() => _inboxSearch = '');
-                      },
-                      icon: const Icon(Icons.clear_rounded),
-                    )
-                  : null,
-            ),
-            onChanged: (value) => setState(() => _inboxSearch = value),
+        ),
+        const SizedBox(height: 12),
+        if (_automations.isEmpty)
+          const EmptyState(
+            title: 'No automation rules yet',
+            message:
+                'Add a lifecycle rule to automate expiry, payment, and activity follow-ups.',
+            icon: Icons.auto_awesome_outlined,
+          )
+        else
+          for (final automation in _automations)
+            _buildAutomationCard(theme, automation),
+      ],
+    );
+  }
+
+  Widget _buildAutomationCard(
+    TextTheme theme,
+    Map<String, dynamic> automation,
+  ) {
+    final type = automation['notification_type']?.toString() ?? '';
+    final label =
+        _notificationTypes
+            .where((t) => t['value']?.toString() == type)
+            .firstOrNull?['label']
+            ?.toString() ??
+        _cHumanize(type);
+    final isEnabled = automation['is_enabled'] == true;
+    final inAppOn = automation['in_app_enabled'] == true;
+    final whatsAppOn = automation['whatsapp_enabled'] == true;
+    final channelSummary = [
+      if (inAppOn) 'In-app',
+      if (whatsAppOn) 'WhatsApp',
+    ].join(' + ');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AttendanceEntryCard(
+        title: label,
+        subtitle: channelSummary.isEmpty ? 'No channels enabled' : channelSummary,
+        icon: Icons.auto_awesome_rounded,
+        badge: StatusBadge(
+          label: isEnabled ? 'Active' : 'Paused',
+          color: isEnabled ? AppColors.success : AppColors.textMuted,
+        ),
+        onTap: _busy
+            ? null
+            : () => _editAutomation(Map<String, dynamic>.from(automation)),
+        details: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _commMetric(theme, 'In-app', inAppOn ? 'Enabled' : 'Off'),
+              const VerticalDivider(width: 1, color: AppColors.stroke),
+              const SizedBox(width: 12),
+              _commMetric(theme, 'WhatsApp', whatsAppOn ? 'Enabled' : 'Off'),
+            ],
           ),
-          const SizedBox(height: 8),
-          if (_inboxError != null)
-            ErrorState(message: _inboxError!, onRetry: _load)
-          else if (filteredConversations.isEmpty)
-            EmptyState(
-              title: _conversations.isEmpty
-                  ? 'No conversations yet'
-                  : 'No matching conversations',
-              message: _conversations.isEmpty
-                  ? 'Member replies will appear here after webhook delivery.'
-                  : 'Try clearing or adjusting your search query.',
-              icon: Icons.mark_chat_unread_outlined,
-            )
-          else
-            ...filteredConversations.map(
-              (conversation) => Padding(
-                padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-                child: PremiumCard(
-                  child: ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const CircleAvatar(
-                      child: Icon(Icons.person_outline_rounded),
+        ),
+        actions: Align(
+          alignment: Alignment.centerRight,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            children: [
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _editAutomation(
+                        Map<String, dynamic>.from(automation),
+                      ),
+                icon: const Icon(Icons.tune_rounded, size: 18),
+                label: const Text('Configure'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWhatsAppTab(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final phones = (_account['phone_numbers'] as List? ?? const []).length;
+    final templates = (_account['templates'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MemberSheetPanel(
+          title: 'WhatsApp Business',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 10,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _connected
+                          ? (_account['business_name']?.toString() ??
+                                'Business account')
+                          : 'Not connected',
+                      style: theme.titleSmall,
                     ),
-                    title: Text(
-                      conversation['contact_name']?.toString() ??
-                          conversation['contact_wa_id']?.toString() ??
-                          'WhatsApp contact',
-                    ),
-                    subtitle: Text(
-                      '${conversation['messages_count'] ?? 0} message(s) · ${conversation['status'] ?? 'open'}',
-                    ),
-                    trailing: StatusBadge(
-                      label: conversation['status']?.toString() ?? 'open',
-                    ),
-                    onTap: () => _openConversation(conversation),
+                  ),
+                  StatusBadge(
+                    label: _connected ? 'Active' : 'Disconnected',
+                    color: _connected ? AppColors.success : AppColors.warning,
+                  ),
+                ],
+              ),
+              Text(
+                _connected
+                    ? '$phones phone number(s) · ${templates.length} template(s) synced'
+                    : 'Use secure Meta Embedded Signup. Gym Atlas never asks you to paste a raw API token.',
+                style: theme.bodySmall,
+              ),
+              if (_connected)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : _confirmDisconnect,
+                    icon: const Icon(Icons.link_off_rounded, size: 18),
+                    label: const Text('Disconnect'),
                   ),
                 ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Message templates (${templates.length})',
+                style: theme.titleMedium,
               ),
             ),
+            TextButton.icon(
+              onPressed: _connected && !_busy ? () => _editTemplate() : null,
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('New template'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (templates.isEmpty)
+          const EmptyState(
+            title: 'No templates synced',
+            message:
+                'Connect WhatsApp Business, then sync or create approved templates.',
+            icon: Icons.description_outlined,
+          )
+        else
+          for (final template in templates)
+            _buildTemplateCard(theme, template),
+      ],
+    );
+  }
+
+  Widget _buildTemplateCard(TextTheme theme, Map<String, dynamic> template) {
+    final status = (template['status']?.toString() ?? 'pending').toLowerCase();
+    final statusColor = switch (status) {
+      'approved' => AppColors.success,
+      'pending' => AppColors.warning,
+      'rejected' || 'disabled' => AppColors.error,
+      _ => AppColors.info,
+    };
+    final bodyText = _extractTemplateBody(template).trim();
+    final varsCount = RegExp(
+      r'\{\{(\d+)\}\}',
+    ).allMatches(bodyText).map((m) => m.group(1)).toSet().length;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AttendanceEntryCard(
+        title: template['name']?.toString() ?? 'Template',
+        subtitle:
+            '${template['category'] ?? 'utility'} · ${template['language'] ?? 'en_US'}',
+        icon: Icons.description_outlined,
+        badge: StatusBadge(label: _cHumanize(status), color: statusColor),
+        onTap: _busy ? null : () => _editTemplate(template),
+        details: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              bodyText.isEmpty ? 'No body preview available.' : bodyText,
+              style: theme.bodySmall,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            if (varsCount > 0) ...[
+              const SizedBox(height: 6),
+              Text(
+                '$varsCount template variable${varsCount == 1 ? '' : 's'}',
+                style: theme.labelSmall?.copyWith(color: AppColors.textMuted),
+              ),
+            ],
+          ],
+        ),
+        actions: Align(
+          alignment: Alignment.centerRight,
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            children: [
+              TextButton.icon(
+                onPressed: _busy ? null : () => _editTemplate(template),
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                label: const Text('Edit'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _commMetric(
+    TextTheme theme,
+    String label,
+    String value, {
+    String? subtitle,
+  }) {
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: theme.bodySmall),
+          const SizedBox(height: 4),
+          Text(value, style: theme.titleSmall),
+          if (subtitle != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: theme.labelSmall?.copyWith(color: AppColors.textMuted),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
         ],
       ),
     );
   }
+}
+
+String _cHumanize(String raw) {
+  final words = raw
+      .replaceAll('_', ' ')
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((part) => part.isNotEmpty)
+      .map((part) => '${part[0].toUpperCase()}${part.substring(1)}');
+  return words.isEmpty ? 'Unknown' : words.join(' ');
 }
