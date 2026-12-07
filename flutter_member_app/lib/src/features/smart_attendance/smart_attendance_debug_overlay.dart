@@ -352,7 +352,7 @@ class _SmartAttendanceDebugDetails extends StatelessWidget {
           children: [
             _DebugValue(label: 'Presence confirmation', value: '2.4 seconds'),
             _DebugValue(label: 'Minimum signal', value: '-78 dBm'),
-            _DebugValue(label: 'Attendance window', value: '6 hours'),
+            _DebugValue(label: 'Attendance window', value: '2 hours'),
             _DebugValue(label: 'No-signal out time', value: '2 hours'),
             _DebugValue(
               label: 'Backend check-ins',

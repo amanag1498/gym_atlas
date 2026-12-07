@@ -15,6 +15,7 @@ use App\Models\MemberProfile;
 use App\Models\Payment;
 use App\Models\TrainerProfile;
 use App\Models\TrialRequest;
+use App\Services\Attendance\AttendanceService;
 use App\Services\Member\EngagementScoreService;
 use App\Services\Onboarding\OnboardingProgressService;
 use App\Services\Web\GymWebPanelService;
@@ -60,6 +61,7 @@ class DashboardController extends Controller
             ->where('gym_id', $gym->id)
             ->whereIn('branch_id', $branchIds)
             ->whereHas('member.memberProfiles', $currentMemberProfile);
+        app(AttendanceService::class)->autoCheckoutExpiredVisits($gym->id, $branchIds);
         $trialQuery = TrialRequest::query()->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds);
         $trainerCount = TrainerProfile::query()->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds)->count();
         $memberCount = (clone $memberQuery)->count();
@@ -175,29 +177,14 @@ class DashboardController extends Controller
             ->get();
         $membersInGym = (clone $attendanceQuery)
             ->with(['member', 'branch'])
-            ->whereNull('checked_out_at')
-            ->where('checked_in_at', '>=', now()->subHours(6))
-            ->where(function (Builder $query): void {
-                $query->where('check_in_method', '!=', 'smart_attendance')
-                    ->orWhere(function (Builder $smart): void {
-                        $smart->where('check_in_method', 'smart_attendance')
-                            ->where('last_presence_at', '>', now()->subHours(2));
-                    });
-            })
+            ->currentlyInGym()
             ->latest('checked_in_at')
             ->get()
             ->unique('member_id')
             ->values();
         $attendanceExceptionsCount = (clone $attendanceQuery)
             ->whereNull('checked_out_at')
-            ->where(function (Builder $query): void {
-                $query->where('checked_in_at', '<', now()->subHours(6))
-                    ->orWhere(function (Builder $smart): void {
-                        $smart->where('check_in_method', 'smart_attendance')
-                            ->whereNotNull('last_presence_at')
-                            ->where('last_presence_at', '<=', now()->subHours(2));
-                    });
-            })
+            ->where('checked_in_at', '<=', now()->subHours(AttendanceService::MAX_VISIT_DURATION_HOURS))
             ->distinct('member_id')
             ->count('member_id');
         $recentActivity = ActivityLog::query()

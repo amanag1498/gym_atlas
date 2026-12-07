@@ -8,6 +8,10 @@
         $isFrozen = $membership->status === 'frozen';
         $isExpired = $membership->status === 'expired'
             || ($membership->status === 'active' && $membership->expiry_date && $membership->expiry_date->isPast());
+        $isSupersededExpired = $isExpired && (
+            $membership->renewed_by_membership_id !== null
+            || (bool) $membership->getAttribute('has_newer_operational_cycle')
+        );
         $canPause = $membership->status === 'active' && ! $isExpired;
         $hasDue = (float) $membership->due_amount > 0;
         $hasCredit = (float) $membership->due_amount < 0;
@@ -89,7 +93,7 @@
                         @if ($canCollectPayments && ($hasDue || (float) $membership->amount_paid > 0))
                             <x-action-button as="a" variant="secondary" href="{{ $lifecycleHref('payment', 'payment-actions') }}">Payment</x-action-button>
                         @endif
-                        @if ($canManageMemberships)
+                        @if ($canManageMemberships && ! $isSupersededExpired)
                             <x-action-button as="a" href="{{ $lifecycleHref('renew', 'renew-membership') }}">Renew</x-action-button>
                             @if ($isFrozen)
                                 <x-action-button as="a" variant="secondary" href="{{ $lifecycleHref('reactivate', 'status-control') }}">Resume</x-action-button>
@@ -129,6 +133,8 @@
                             archived cycle with history preserved
                         @elseif ($isFrozen)
                             paused cycle awaiting reactivation
+                        @elseif ($isSupersededExpired)
+                            past cycle already renewed into a newer membership
                         @elseif ($isExpired)
                             expired cycle ready for renewal
                         @elseif ($hasDue)
@@ -140,7 +146,12 @@
                         @endif
                     </p>
                     <div class="mt-5 flex flex-wrap gap-3">
-                        <x-status-badge :label="ucfirst((string) $membership->status)" :tone="$isCancelled ? 'danger' : (($isFrozen || $isExpired) ? 'warning' : 'success')" />
+                        @if ($isSupersededExpired)
+                            <x-status-badge label="Renewed" tone="info" />
+                            <x-status-badge label="Past cycle" tone="neutral" />
+                        @else
+                            <x-status-badge :label="ucfirst((string) $membership->status)" :tone="$isCancelled ? 'danger' : (($isFrozen || $isExpired) ? 'warning' : 'success')" />
+                        @endif
                         <x-status-badge :label="ucfirst((string) $membership->payment_status)" :tone="$hasDue ? 'warning' : 'info'" />
                         <x-status-badge :label="'Cycle '.optional($membership->start_date)->format('d M').' - '.optional($membership->expiry_date)->format('d M')" tone="neutral" />
                         @if ($membership->joining_fee_waived)
@@ -227,7 +238,21 @@
         </div>
         @endif
 
-        @if ($canManageMemberships && ! $focusLifecycle)
+        @if ($isSupersededExpired)
+            <section class="rounded-2xl border border-sky-200 bg-sky-50/80 px-5 py-4 dark:border-sky-500/30 dark:bg-sky-500/10">
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                        <p class="text-xs font-semibold uppercase tracking-[0.16em] text-sky-800 dark:text-sky-200">Historical cycle</p>
+                        <p class="mt-1 text-sm text-slate-700 dark:text-slate-200">This membership cycle has already been renewed into a newer cycle. Manage renewals, extensions, or cancellation on the current active membership.</p>
+                    </div>
+                    @if ($activeReplacementMembership)
+                        <x-action-button as="a" href="{{ route('web.gym.memberships.show', ['membership' => $activeReplacementMembership->id] + request()->only(['gym', 'branch'])) }}">Open current membership</x-action-button>
+                    @endif
+                </div>
+            </section>
+        @endif
+
+        @if ($canManageMemberships && ! $focusLifecycle && ! $isSupersededExpired)
             <section class="rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm dark:border-slate-800 dark:bg-slate-950">
                 <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                     <div>
@@ -460,7 +485,7 @@
                             </details>
                         @endif
 
-                        @if ($canManageMemberships)
+                        @if ($canManageMemberships && ! $isSupersededExpired)
                             @if (in_array($lifecycleAction, [null, 'renew'], true))
                             <details class="group rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/60" id="renew-membership" @if ($lifecycleAction === 'renew' || ($lifecycleAction === null && ($isExpired || $isCancelled))) open @endif>
                                 <summary class="flex cursor-pointer list-none items-center justify-between gap-3">

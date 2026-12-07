@@ -28,6 +28,7 @@ use App\Models\SmartAttendanceHub;
 use App\Models\TrainerProfile;
 use App\Models\TrialRequest;
 use App\Models\WorkoutSession;
+use App\Services\Attendance\AttendanceService;
 use App\Services\Authorization\ScopedPermissionResolver;
 use App\Services\Authorization\ScopeResolver;
 use App\Services\Member\EngagementScoreService;
@@ -71,6 +72,10 @@ class DashboardController extends Controller
             ->whereIn('branch_id', $branchIds)
             ->where('status', PaymentRecordStatus::Recorded->value);
         $attendanceQuery = AttendanceLog::query()->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds);
+        app(AttendanceService::class)->autoCheckoutExpiredVisits(
+            $gym->id,
+            $branchIds->map(fn ($id): int => (int) $id)->all(),
+        );
         $trialQuery = TrialRequest::query()->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds);
         $trainerCount = TrainerProfile::query()->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds)->count();
         $memberCount = (clone $memberQuery)->count();
@@ -162,16 +167,29 @@ class DashboardController extends Controller
             'visibility' => $visibility,
             'total_members' => $memberCount,
             'active_members' => (clone $memberQuery)->where('is_active', true)->count(),
-            'expired_members' => (clone $memberQuery)->where('membership_status', 'expired')->count(),
+            'expired_members' => (clone $memberQuery)
+                ->where(function (Builder $query): void {
+                    $query->where('membership_status', 'expired')
+                        ->orWhere(function (Builder $elapsed): void {
+                            $elapsed->whereNotNull('membership_expires_on')
+                                ->whereDate('membership_expires_on', '<', now()->toDateString());
+                        });
+                })
+                ->whereDoesntHave('user.memberMemberships', function (Builder $query) use ($gym): void {
+                    $query->where('gym_id', $gym->id)
+                        ->where(function (Builder $operational): void {
+                            $operational->where('status', 'frozen')
+                                ->orWhere(function (Builder $active): void {
+                                    $active->where('status', 'active')
+                                        ->whereDate('expiry_date', '>=', now()->toDateString());
+                                });
+                        });
+                })
+                ->count(),
             'expiring_soon' => (clone $memberQuery)->whereBetween('membership_expires_on', [now()->toDateString(), now()->addDays(7)->toDateString()])->count(),
             'today_check_ins' => (clone $attendanceQuery)->whereDate('checked_in_at', now()->toDateString())->count(),
             'members_in_gym_count' => (clone $attendanceQuery)
-                ->whereDate('checked_in_at', now()->toDateString())
-                ->whereNull('checked_out_at')
-                ->where(function (Builder $query): void {
-                    $query->whereNull('attendance_window_ends_at')
-                        ->orWhere('attendance_window_ends_at', '>=', now());
-                })
+                ->currentlyInGym()
                 ->distinct('member_id')
                 ->count('member_id'),
             'pending_corrections_count' => AttendanceCorrectionRequest::query()
@@ -197,7 +215,7 @@ class DashboardController extends Controller
             'monthly_collection' => (float) (clone $paymentsQuery)->whereBetween('paid_at', [now()->startOfMonth(), now()->endOfMonth()])->sum('amount'),
             'custom_fee_members_count' => (clone $membershipQuery)->where('custom_fee_enabled', true)->count(),
             'total_trainers' => $trainerCount,
-            'expiring_memberships' => (clone $membershipQuery)->whereBetween('expiry_date', [now()->toDateString(), now()->addDays(7)->toDateString()])->count(),
+            'expiring_memberships' => (clone $membershipQuery)->where('status', 'active')->whereBetween('expiry_date', [now()->toDateString(), now()->addDays(7)->toDateString()])->count(),
             'total_workout_logs' => WorkoutSession::query()->where('gym_id', $gym->id)->whereIn('branch_id', $branchIds)->count(),
             'trainer_member_ratio' => $trainerCount > 0 ? round($memberCount / $trainerCount, 2) : null,
             'pending_trial_requests' => (clone $trialQuery)->where('status', 'pending')->count(),

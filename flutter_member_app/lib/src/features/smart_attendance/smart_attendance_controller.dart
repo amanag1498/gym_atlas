@@ -27,7 +27,7 @@ class SmartAttendanceController extends ChangeNotifier {
     Duration presenceWindow = const Duration(milliseconds: 2400),
     Duration requestDebounce = const Duration(seconds: 15),
     Duration presenceContinuityTimeout = const Duration(seconds: 30),
-    Duration attendanceWindow = const Duration(hours: 6),
+    Duration attendanceWindow = const Duration(hours: 2),
     Duration absenceTimeout = const Duration(hours: 2),
     int minimumRssi = -78,
     bool testToolsEnabled = const bool.fromEnvironment(
@@ -727,7 +727,7 @@ class SmartAttendanceController extends ChangeNotifier {
       _lastCheckInMessage = 'Smart Attendance out time saved.';
       _lastCheckoutRequestResult = 'Out time saved successfully';
       _logicState = clearAfterSuccess
-          ? 'Six-hour window closed.'
+          ? 'Two-hour window closed.'
           : 'Out time saved. Waiting for a return before the window ends.';
     } catch (error) {
       _lastError = _friendlyError(error);

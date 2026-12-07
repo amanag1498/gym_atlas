@@ -98,9 +98,7 @@ class GymRewardController extends Controller
                 'owner_awards' => (clone $activeEvents)->where('type', 'owner_achievement')->count(),
                 'referrals' => DB::table('member_gym_referral_conversions')->where('gym_id', $gym->id)->count(),
             ],
-            'leaderboard' => $this->rewards->gymEnabled((int) $gym->id)
-                ? $this->rankings->gym((int) $gym->id, 0)['top_ten']
-                : [],
+            'leaderboard' => $this->rankings->gym((int) $gym->id, 0, ownerView: true)['top_ten'],
             'conversions' => $conversions,
         ]);
     }

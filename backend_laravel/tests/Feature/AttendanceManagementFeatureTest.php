@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Enums\RoleName;
 use App\Jobs\PublishRealtimeEvent;
+use App\Models\AttendanceLog;
 use App\Models\BiometricDeviceCommand;
 use App\Models\BiometricDeviceEvent;
 use App\Models\BiometricMemberLink;
@@ -12,7 +13,9 @@ use App\Models\Gym;
 use App\Models\MemberMembership;
 use App\Models\MemberProfile;
 use App\Models\MembershipPlan;
+use App\Models\SmartAttendanceHub;
 use App\Models\User;
+use App\Services\Attendance\AttendanceCorrectionService;
 use App\Services\Attendance\AttendanceService;
 use App\Services\Biometric\BiometricEnrollmentService;
 use Carbon\Carbon;
@@ -205,6 +208,19 @@ class AttendanceManagementFeatureTest extends TestCase
             ->assertOk()
             ->assertSee($member->name)
             ->assertSee($link->external_user_id);
+
+        $headers = ['X-Gym-Id' => (string) $gym->id, 'X-Branch-Id' => (string) $branch->id];
+        $this->actingAs($owner, 'sanctum')
+            ->getJson("/api/gym/members/{$member->id}/biometric-enrollments", $headers)
+            ->assertOk()
+            ->assertJsonPath('data.branch_id', $branch->id)
+            ->assertJsonPath('data.links.0.status', 'pending_capture')
+            ->assertJsonPath('data.links.0.external_user_id', $link->external_user_id)
+            ->assertJsonStructure(['data' => ['links' => [['device_instructions']]]]);
+        $this->postJson("/api/gym/biometric-enrollments/{$link->id}/confirm", [], $headers)
+            ->assertOk()->assertJsonPath('data.status', 'enrolled');
+        $this->postJson("/api/gym/biometric-enrollments/{$link->id}/revoke", [], $headers)
+            ->assertOk()->assertJsonPath('data.status', 'revoked');
     }
 
     public function test_authenticated_device_event_records_attendance_once_and_confirms_enrollment(): void
@@ -344,6 +360,43 @@ class AttendanceManagementFeatureTest extends TestCase
             ->assertJsonPath('errors.member_id.0', 'This member has already checked in today.');
 
         $this->assertDatabaseCount('attendance_logs', 1);
+    }
+
+    public function test_mobile_device_setup_returns_one_time_credentials_and_safe_edit_settings(): void
+    {
+        [$owner, , $gym, $branch] = $this->makeGymScope(RoleName::GymOwner->value);
+        $headers = ['X-Gym-Id' => (string) $gym->id, 'X-Branch-Id' => (string) $branch->id];
+        $credentials = $this->actingAs($owner, 'sanctum')->postJson('/api/gym/biometric-devices', [
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'name' => 'Entrance terminal',
+            'adapter_key' => 'essl_ebioserver',
+            'serial_number' => 'ENTRANCE-001',
+            'modalities' => ['fingerprint'],
+            'configuration' => [
+                'server_url' => 'https://terminal.example.com/Webservice.asmx',
+                'username' => 'operator',
+                'password' => 'connector-password',
+                'location_code' => 'ENTRANCE',
+                'webhook_encryption_enabled' => true,
+            ],
+        ], $headers)->assertCreated()->json('data');
+
+        $this->assertStringEndsWith($credentials['device_secret'], $credentials['ebioserver_webhook_url']);
+        $this->assertSame(32, strlen($credentials['ebioserver_webhook_encryption_password']));
+        $this->getJson('/api/gym/biometric-devices', $headers)
+            ->assertOk()
+            ->assertJsonPath('data.devices.0.configuration.username', 'operator')
+            ->assertJsonPath('data.devices.0.configuration.webhook_encryption_enabled', true)
+            ->assertJsonMissingPath('data.devices.0.configuration.password')
+            ->assertJsonMissingPath('data.devices.0.configuration.webhook_encryption_password')
+            ->assertJsonMissingPath('data.devices.0.device_secret');
+
+        $id = $credentials['device']['id'];
+        $rotated = $this->postJson("/api/gym/biometric-devices/{$id}/rotate-secret", [], $headers)
+            ->assertOk()->json('data');
+        $this->assertNotSame($credentials['device_secret'], $rotated['device_secret']);
+        $this->assertStringEndsWith($rotated['device_secret'], $rotated['ebioserver_webhook_url']);
     }
 
     public function test_duplicate_day_uses_indian_time_even_for_a_branch_with_a_legacy_timezone(): void
@@ -1255,5 +1308,227 @@ class AttendanceManagementFeatureTest extends TestCase
         }
 
         return [$actor, $member, $gym, $branch];
+    }
+
+    public function test_auto_checkout_command_closes_manual_biometric_and_smart_visits_at_two_hours_max(): void
+    {
+        [$owner, $member1, $gym, $branch] = $this->makeGymScope(RoleName::GymOwner->value);
+        $member2 = User::factory()->create(['is_active' => true, 'active_role' => RoleName::Member->value]);
+        $member2->assignRole(RoleName::Member->value);
+        $member3 = User::factory()->create(['is_active' => true, 'active_role' => RoleName::Member->value]);
+        $member3->assignRole(RoleName::Member->value);
+
+        $plan = MembershipPlan::query()->where('gym_id', $gym->id)->firstOrFail();
+        foreach ([$member2, $member3] as $extra) {
+            $gym->users()->syncWithoutDetaching([$extra->id => ['is_primary' => false]]);
+            $branch->users()->syncWithoutDetaching([$extra->id => ['is_primary' => false]]);
+            MemberProfile::query()->create([
+                'user_id' => $extra->id,
+                'gym_id' => $gym->id,
+                'branch_id' => $branch->id,
+                'membership_status' => 'active',
+                'is_active' => true,
+            ]);
+            MemberMembership::query()->create([
+                'gym_id' => $gym->id,
+                'branch_id' => $branch->id,
+                'member_id' => $extra->id,
+                'membership_plan_id' => $plan->id,
+                'start_date' => now()->toDateString(),
+                'expiry_date' => now()->addDays(30)->toDateString(),
+                'status' => 'active',
+                'default_plan_price' => 1000,
+                'default_joining_fee' => 0,
+                'discount_type' => 'none',
+                'discount_amount' => 0,
+                'custom_fee_enabled' => false,
+                'joining_fee_waived' => false,
+                'partial_month_fee' => 0,
+                'pt_custom_fee' => 0,
+                'final_payable_amount' => 1000,
+                'amount_paid' => 1000,
+                'due_amount' => 0,
+                'payment_status' => 'paid',
+            ]);
+        }
+
+        MemberProfile::query()
+            ->where('gym_id', $gym->id)
+            ->where('user_id', $member2->id)
+            ->update([
+                'biometric_identifier' => 'BIO-AUTO-2',
+                'biometric_enabled' => true,
+            ]);
+
+        $hub = SmartAttendanceHub::query()->create([
+            'uuid' => (string) str()->uuid(),
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'created_by_user_id' => $owner->id,
+            'public_id' => 'SAHAUTO00001234',
+            'name' => 'Auto Hub',
+            'platform' => 'android',
+            'status' => 'online',
+            'is_active' => true,
+            'last_seen_at' => now(),
+        ]);
+
+        $service = app(AttendanceService::class);
+        $checkedInAt = now()->startOfSecond();
+
+        $manualLog = $service->recordManualCheckIn($gym, $branch, $member1, $owner, checkedInAt: $checkedInAt);
+        $biometricLog = $service->biometricCheckIn($gym, $branch, 'BIO-AUTO-2', $owner);
+        $smartLog = $service->recordSmartAttendanceCheckIn(
+            $gym,
+            $branch,
+            $member3,
+            $hub,
+            ['source' => 'ios_background_beacon'],
+            $checkedInAt,
+        );
+
+        foreach ([$manualLog, $biometricLog, $smartLog] as $log) {
+            $this->assertNotNull($log->attendance_window_ends_at);
+            $this->assertEqualsWithDelta(
+                $log->checked_in_at->copy()->addHours(2)->timestamp,
+                $log->attendance_window_ends_at->timestamp,
+                1,
+            );
+            $this->assertNull($log->checked_out_at);
+        }
+
+        $this->travel(119)->minutes();
+        $this->artisan('attendance:auto-checkout')->assertSuccessful();
+
+        foreach ([$manualLog, $biometricLog, $smartLog] as $log) {
+            $this->assertNull($log->fresh()->checked_out_at);
+        }
+
+        $this->travel(2)->minutes();
+        $this->artisan('attendance:auto-checkout')->assertSuccessful();
+
+        foreach ([$manualLog, $biometricLog, $smartLog] as $log) {
+            $fresh = $log->fresh();
+            $this->assertNotNull($fresh->checked_out_at);
+            $this->assertSame('system_auto', $fresh->checkout_source);
+            $this->assertNull($fresh->checked_out_by);
+            $this->assertEqualsWithDelta(
+                $fresh->checked_in_at->copy()->addHours(2)->timestamp,
+                $fresh->checked_out_at->timestamp,
+                1,
+            );
+        }
+    }
+
+    public function test_manual_checkout_is_preserved_and_on_demand_reconciliation_closes_expired_visits(): void
+    {
+        [$owner, $member1, $gym, $branch] = $this->makeGymScope(RoleName::GymOwner->value);
+        $member2 = User::factory()->create(['is_active' => true, 'active_role' => RoleName::Member->value]);
+        $member2->assignRole(RoleName::Member->value);
+
+        $plan = MembershipPlan::query()->where('gym_id', $gym->id)->firstOrFail();
+        $gym->users()->syncWithoutDetaching([$member2->id => ['is_primary' => false]]);
+        $branch->users()->syncWithoutDetaching([$member2->id => ['is_primary' => false]]);
+        MemberProfile::query()->create([
+            'user_id' => $member2->id,
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'membership_status' => 'active',
+            'is_active' => true,
+        ]);
+        MemberMembership::query()->create([
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'member_id' => $member2->id,
+            'membership_plan_id' => $plan->id,
+            'start_date' => now()->toDateString(),
+            'expiry_date' => now()->addDays(30)->toDateString(),
+            'status' => 'active',
+            'default_plan_price' => 1000,
+            'default_joining_fee' => 0,
+            'discount_type' => 'none',
+            'discount_amount' => 0,
+            'custom_fee_enabled' => false,
+            'joining_fee_waived' => false,
+            'partial_month_fee' => 0,
+            'pt_custom_fee' => 0,
+            'final_payable_amount' => 1000,
+            'amount_paid' => 1000,
+            'due_amount' => 0,
+            'payment_status' => 'paid',
+        ]);
+
+        $service = app(AttendanceService::class);
+        $earlyLog = $service->recordManualCheckIn($gym, $branch, $member1, $owner, checkedInAt: now());
+        $expiredLog = $service->recordManualCheckIn($gym, $branch, $member2, $owner, checkedInAt: now());
+
+        $this->travel(45)->minutes();
+        $headers = ['X-Gym-Id' => (string) $gym->id, 'X-Branch-Id' => (string) $branch->id];
+        $this->actingAs($owner, 'sanctum')
+            ->postJson("/api/gym/attendance/{$earlyLog->id}/checkout", [], $headers)
+            ->assertOk()
+            ->assertJsonPath('data.checkout_source', 'manual')
+            ->assertJsonPath('data.auto_checked_out', false)
+            ->assertJsonPath('data.checked_out_by', $owner->id);
+
+        $earlyCheckoutTimestamp = $earlyLog->fresh()->checked_out_at->timestamp;
+
+        $this->travel(80)->minutes();
+
+        $todayResponse = $this->actingAs($owner, 'sanctum')
+            ->getJson('/api/gym/attendance/today', $headers)
+            ->assertOk()
+            ->assertJsonCount(0, 'meta.current_presence');
+
+        $this->actingAs($owner, 'sanctum')
+            ->getJson('/api/gym/dashboard', $headers)
+            ->assertOk()
+            ->assertJsonPath('data.members_in_gym_count', 0);
+
+        $this->assertSame($earlyCheckoutTimestamp, $earlyLog->fresh()->checked_out_at->timestamp);
+        $this->assertSame('manual', $earlyLog->fresh()->checkout_source);
+
+        $expiredFresh = $expiredLog->fresh();
+        $this->assertSame('system_auto', $expiredFresh->checkout_source);
+        $this->assertSame($expiredFresh->checked_in_at->copy()->addHours(2)->timestamp, $expiredFresh->checked_out_at->timestamp);
+    }
+
+    public function test_backdated_checkin_and_historical_correction_auto_checkout_at_two_hours(): void
+    {
+        [$owner, $member, $gym, $branch] = $this->makeGymScope(RoleName::GymOwner->value);
+        $service = app(AttendanceService::class);
+        $correctionService = app(AttendanceCorrectionService::class);
+
+        $backdatedAt = now()->subHours(4)->startOfSecond();
+        $backdatedLog = $service->recordManualCheckIn($gym, $branch, $member, $owner, checkedInAt: $backdatedAt);
+
+        $this->assertSame('system_auto', $backdatedLog->checkout_source);
+        $this->assertEqualsWithDelta($backdatedAt->copy()->addHours(2)->timestamp, $backdatedLog->checked_out_at->timestamp, 1);
+
+        $openLog = AttendanceLog::query()->create([
+            'gym_id' => $gym->id,
+            'branch_id' => $branch->id,
+            'member_id' => $member->id,
+            'checked_in_by' => $owner->id,
+            'check_in_method' => 'manual',
+            'checked_in_at' => now()->subMinutes(20)->startOfSecond(),
+            'attendance_window_ends_at' => now()->subMinutes(20)->startOfSecond()->addHours(2),
+        ]);
+
+        $correctedTime = now()->subHours(5)->startOfSecond();
+        $correction = $correctionService->request(
+            gym: $gym,
+            branch: $branch,
+            member: $member,
+            requestedBy: $owner,
+            requestedCheckInAt: $correctedTime,
+            reason: 'Forgot early session check-in',
+            attendanceLog: $openLog,
+        );
+
+        $correctionService->approve($correction, $owner);
+        $freshOpen = $openLog->fresh();
+        $this->assertSame('system_auto', $freshOpen->checkout_source);
+        $this->assertEqualsWithDelta($correctedTime->copy()->addHours(2)->timestamp, $freshOpen->checked_out_at->timestamp, 1);
     }
 }

@@ -25,7 +25,7 @@
         </section>
 
         <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <x-stat-card label="Members in Gym" :value="$summary['members_in_gym']" hint="Open visits in the last 6 hours" tone="success" />
+            <x-stat-card label="Members in Gym" :value="$summary['members_in_gym']" hint="Open visits (auto-checkout after 2 hours)" tone="success" />
             <x-stat-card label="Today Check-ins" :value="$todayCount" hint="Current day volume" tone="success" />
             <x-stat-card label="Filtered Logs" :value="$summary['visible_logs']" hint="Visible in current ledger" tone="sky" />
             <x-stat-card label="Pending Corrections" :value="$summary['pending_corrections']" hint="Needs approval or rejection" tone="warning" />
@@ -38,7 +38,7 @@
                         <h2 class="text-lg font-semibold tracking-tight text-slate-950 dark:text-white">Members currently in gym</h2>
                         <x-status-badge :label="$currentPresence->count().' present'" :tone="$currentPresence->isNotEmpty() ? 'success' : 'neutral'" />
                     </div>
-                    <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Visits still open in the current attendance window.</p>
+                    <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Visits still open in the 2-hour window. Unclosed visits auto-check out after 2 hours.</p>
                 </div>
             </div>
 
@@ -211,9 +211,7 @@
                             <tbody>
                                 @foreach ($logs as $log)
                                     @php
-                                        $isOpenVisit = $log->checked_out_at === null
-                                            && $log->checked_in_at?->gte(now()->subHours(6))
-                                            && ($log->check_in_method !== 'smart_attendance' || $log->last_presence_at?->gt(now()->subHours(2)));
+                                        $isOpenVisit = $log->isOpenVisit();
                                     @endphp
                                     <tr>
                                         <td>
@@ -226,7 +224,7 @@
                                         <td>
                                             <div class="font-medium text-slate-900 dark:text-slate-100">In · {{ optional($log->checked_in_at)->format('d M Y, h:i A') ?: 'Unknown' }}</div>
                                             @if ($log->checked_out_at)
-                                                <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">Out · {{ $log->checked_out_at->format('d M Y, h:i A') }}</div>
+                                                <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">Out · {{ $log->checked_out_at->format('d M Y, h:i A') }}@if($log->checkout_source === 'system_auto') · Auto (2h max)@endif</div>
                                             @elseif ($isOpenVisit)
                                                 <div class="mt-1"><x-status-badge label="In gym" tone="success" /></div>
                                             @else
@@ -244,7 +242,7 @@
                                                         </form>
                                                     @endif
                                                     @if ($log->check_in_method === 'smart_attendance')
-                                                        <form method="POST" action="{{ route('web.gym.attendance.smart-test-reset', ['attendanceLog' => $log->id] + $scopeQuery) }}" data-confirm-submit data-confirm-title="Reset this Smart Attendance test?" data-confirm-message="This permanently deletes this test visit. The member test app will discard its matching six-hour window when it rearms or next starts scanning." data-confirm-button="Delete test visit">
+                                                        <form method="POST" action="{{ route('web.gym.attendance.smart-test-reset', ['attendanceLog' => $log->id] + $scopeQuery) }}" data-confirm-submit data-confirm-title="Reset this Smart Attendance test?" data-confirm-message="This permanently deletes this test visit. The member test app will discard its matching two-hour window when it rearms or next starts scanning." data-confirm-button="Delete test visit">
                                                             @csrf
                                                             <button type="submit" class="panel-btn-secondary !rounded-xl !px-3 !py-2 !text-xs !text-rose-600 dark:!text-rose-300">Reset test</button>
                                                         </form>

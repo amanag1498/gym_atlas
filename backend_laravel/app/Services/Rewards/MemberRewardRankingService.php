@@ -24,7 +24,7 @@ class MemberRewardRankingService
         return $this->result($this->ranked($scores), $memberId, $count, true);
     }
 
-    public function gym(int $gymId, int $memberId): array
+    public function gym(int $gymId, int $memberId, bool $ownerView = false): array
     {
         $today = now(config('rewards.timezone'))->toDateString();
         $active = DB::table('member_memberships as memberships')
@@ -75,6 +75,21 @@ class MemberRewardRankingService
         $candidates = DB::query()->fromSub($current, 'current_memberships')
             ->leftJoinSub($scores, 'scores', 'scores.member_id', '=', 'current_memberships.member_id')
             ->selectRaw('current_memberships.member_id, COALESCE(scores.points, 0) as points, COALESCE(scores.visit_days, 0) as visit_days, scores.reached_at');
+
+        if ($ownerView) {
+            return ['top_ten' => DB::query()->fromSub($this->ranked($scores), 'ranked')
+                ->join('users', 'users.id', '=', 'ranked.member_id')
+                ->orderBy('ranked.score_rank')
+                ->limit(10)
+                ->get(['users.name', 'users.avatar', 'ranked.points', 'ranked.visit_days', 'ranked.score_rank'])
+                ->map(fn ($row): array => [
+                    'rank' => (int) $row->score_rank,
+                    'display_name' => $row->name,
+                    'avatar' => $row->avatar,
+                    'points' => (int) $row->points,
+                    'visit_days' => (int) $row->visit_days,
+                ])->all()];
+        }
 
         return $this->result($this->ranked($candidates), $memberId, (clone $current)->count(), false);
     }

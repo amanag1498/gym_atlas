@@ -6,6 +6,7 @@ use App\Enums\PaymentMode;
 use App\Models\MemberMembership;
 use App\Models\MembershipPlan;
 use App\Models\Payment;
+use App\Models\ScheduledReminder;
 use App\Models\User;
 use App\Services\Rewards\MemberRewardService;
 use Carbon\Carbon;
@@ -56,6 +57,40 @@ class MembershipEnrollmentService
             'approved_by_admin_id' => $actor->id,
             ...$pricing,
         ]);
+
+        if (($membership->status ?? 'active') !== 'cancelled') {
+            $today = today()->toDateString();
+
+            $pastDueActiveIds = MemberMembership::query()
+                ->where('gym_id', $membership->gym_id)
+                ->where('member_id', $membership->member_id)
+                ->where('id', '!=', $membership->id)
+                ->where('status', 'active')
+                ->whereDate('expiry_date', '<', $today)
+                ->pluck('id');
+
+            if ($pastDueActiveIds->isNotEmpty()) {
+                MemberMembership::query()
+                    ->whereIn('id', $pastDueActiveIds)
+                    ->update([
+                        'status' => 'expired',
+                        'renewed_by_membership_id' => $membership->id,
+                    ]);
+
+                ScheduledReminder::query()
+                    ->whereIn('member_membership_id', $pastDueActiveIds)
+                    ->where('status', 'pending')
+                    ->update(['status' => 'cancelled']);
+            }
+
+            MemberMembership::query()
+                ->where('gym_id', $membership->gym_id)
+                ->where('member_id', $membership->member_id)
+                ->where('id', '!=', $membership->id)
+                ->where('status', 'expired')
+                ->whereNull('renewed_by_membership_id')
+                ->update(['renewed_by_membership_id' => $membership->id]);
+        }
 
         $initialPayment = null;
 

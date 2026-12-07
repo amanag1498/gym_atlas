@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Services\Attendance\AttendanceService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
 class AttendanceLog extends Model
 {
@@ -20,6 +23,8 @@ class AttendanceLog extends Model
         'checked_in_at',
         'last_presence_at',
         'checked_out_at',
+        'checkout_source',
+        'checked_out_by',
         'attendance_window_ends_at',
         'notes',
         'source_device',
@@ -90,5 +95,35 @@ class AttendanceLog extends Model
     public function checkedInByUser(): BelongsTo
     {
         return $this->belongsTo(User::class, 'checked_in_by');
+    }
+
+    public function checkedOutByUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'checked_out_by');
+    }
+
+    public function scopeCurrentlyInGym(Builder $query, ?Carbon $at = null): Builder
+    {
+        $now = ($at ?? now())->copy();
+        $cutoff = $now->copy()->subHours(AttendanceService::MAX_VISIT_DURATION_HOURS);
+
+        return $query
+            ->whereNull('checked_out_at')
+            ->where('checked_in_at', '>', $cutoff)
+            ->where(function (Builder $window) use ($now): void {
+                $window->whereNull('attendance_window_ends_at')
+                    ->orWhere('attendance_window_ends_at', '>', $now);
+            });
+    }
+
+    public function isOpenVisit(?Carbon $at = null): bool
+    {
+        $now = ($at ?? now())->copy();
+        $cutoff = $now->copy()->subHours(AttendanceService::MAX_VISIT_DURATION_HOURS);
+
+        return $this->checked_out_at === null
+            && $this->checked_in_at !== null
+            && $this->checked_in_at->gt($cutoff)
+            && ($this->attendance_window_ends_at === null || $this->attendance_window_ends_at->gt($now));
     }
 }

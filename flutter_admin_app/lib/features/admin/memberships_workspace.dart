@@ -164,6 +164,9 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
   List<Map<String, dynamic>> _plans = const [];
 
   bool _loading = true;
+  bool _loadingMore = false;
+  int _page = 1;
+  int _lastPage = 1;
   String? _error;
   bool _permissionDenied = false;
 
@@ -175,6 +178,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
   bool _withDuesOnly = false;
   bool _overdueOnly = false;
   bool _customFeeOnly = false;
+  bool _includeRenewedHistory = false;
 
   bool get _canManage => widget.appUser.hasAnyPermission(const [
     'membership.manage',
@@ -198,7 +202,34 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
       (_cancelledOnly ? 1 : 0) +
       (_withDuesOnly ? 1 : 0) +
       (_overdueOnly ? 1 : 0) +
-      (_customFeeOnly ? 1 : 0);
+      (_customFeeOnly ? 1 : 0) +
+      (_includeRenewedHistory ? 1 : 0);
+
+  Set<int> get _activeMemberIds {
+    final ids = <int>{};
+    for (final item in _items) {
+      final status = (_mText(item['status']) ?? 'active').toLowerCase();
+      if (status == 'frozen' ||
+          (status == 'active' && !_isExpiredMembership(item))) {
+        final memberId =
+            _mInt(item['member_id']) ?? _mInt(_mMap(item['member'])['id']);
+        if (memberId != null) ids.add(memberId);
+      }
+    }
+    return ids;
+  }
+
+  bool _isSupersededExpired(Map<String, dynamic> item) {
+    if (!_isExpiredMembership(item)) return false;
+    if (_mInt(item['renewed_by_membership_id']) != null ||
+        _mBool(item['is_renewed']) ||
+        _mBool(item['has_newer_operational_cycle'])) {
+      return true;
+    }
+    final memberId =
+        _mInt(item['member_id']) ?? _mInt(_mMap(item['member'])['id']);
+    return memberId != null && _activeMemberIds.contains(memberId);
+  }
 
   @override
   void initState() {
@@ -215,6 +246,9 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
   Future<void> _loadWorkspace() async {
     setState(() {
       _loading = true;
+      _loadingMore = false;
+      _page = 1;
+      _lastPage = 1;
       _error = null;
       _permissionDenied = false;
     });
@@ -225,7 +259,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
           widget.repository.fetchCollection(
             '/gym/memberships',
             page: 1,
-            perPage: 100,
+            perPage: 50,
             queryParameters: {
               if (_branchFilter != null) 'branch_id': _branchFilter,
             },
@@ -256,6 +290,8 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
       if (!mounted) return;
       setState(() {
         _items = results[0].items;
+        _page = results[0].currentPage;
+        _lastPage = results[0].lastPage;
         _branches = results[1].items;
         _plans = results[2].items;
         _loading = false;
@@ -267,6 +303,36 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
         _permissionDenied = _isMembershipPermissionDenied(error);
         _error = userFacingError(error);
       });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || _page >= _lastPage) return;
+    setState(() => _loadingMore = true);
+    try {
+      final response = await widget.repository.fetchCollection(
+        '/gym/memberships',
+        page: _page + 1,
+        perPage: 50,
+        queryParameters: {
+          if (_branchFilter != null) 'branch_id': _branchFilter,
+        },
+      );
+      if (!mounted) return;
+      final existingIds = _items.map((e) => _mInt(e['id'])).toSet();
+      final appended = response.items
+          .where((e) => !existingIds.contains(_mInt(e['id'])))
+          .toList();
+      setState(() {
+        _items = [..._items, ...appended];
+        _page = response.currentPage;
+        _lastPage = response.lastPage;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loadingMore = false);
+      }
     }
   }
 
@@ -285,6 +351,9 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
           break;
         case _MembershipTab.expired:
           if (!_isExpiredMembership(item)) return false;
+          if (!_includeRenewedHistory && _isSupersededExpired(item)) {
+            return false;
+          }
           break;
       }
 
@@ -346,6 +415,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
       _withDuesOnly = false;
       _overdueOnly = false;
       _customFeeOnly = false;
+      _includeRenewedHistory = false;
     });
     if (branchChanged) {
       _loadWorkspace();
@@ -360,6 +430,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
     var duesDraft = _withDuesOnly;
     var overdueDraft = _overdueOnly;
     var customFeeDraft = _customFeeOnly;
+    var includeRenewedDraft = _includeRenewedHistory;
 
     final applied = await showModalBottomSheet<bool>(
       context: context,
@@ -496,6 +567,13 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
                             () => customFeeDraft = !customFeeDraft,
                           ),
                         ),
+                        _MembershipFilterPill(
+                          label: 'Include renewed history',
+                          selected: includeRenewedDraft,
+                          onTap: () => updateSheet(
+                            () => includeRenewedDraft = !includeRenewedDraft,
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 22),
@@ -541,6 +619,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
       _withDuesOnly = applied ? duesDraft : false;
       _overdueOnly = applied ? overdueDraft : false;
       _customFeeOnly = applied ? customFeeDraft : false;
+      _includeRenewedHistory = applied ? includeRenewedDraft : false;
     });
     if (branchChanged) {
       await _loadWorkspace();
@@ -708,6 +787,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
       builder: (sheetContext) => _MembershipDetailSheet(
         repository: widget.repository,
         initialMembership: item,
+        isSuperseded: _isSupersededExpired(item),
         canManage: _canManage,
         canCollectPayment: _canCollectPayment,
         canEditCustomFee: _canEditCustomFee,
@@ -755,6 +835,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
     final status = (_mText(item['status']) ?? 'active').toLowerCase();
     if (status == 'cancelled') return ('Cancelled', AppColors.error);
     if (status == 'frozen') return ('Frozen', AppColors.info);
+    if (_isSupersededExpired(item)) return ('Renewed', AppColors.info);
     if (_isExpiredMembership(item)) return ('Expired', AppColors.error);
     if (_isExpiringSoonMembership(item)) return ('Expiring', AppColors.warning);
     return ('Active', AppColors.success);
@@ -924,6 +1005,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
         _mText(branch['name']) ?? _mText(profileBranch['name']) ?? 'Gym-wide';
 
     final status = (_mText(item['status']) ?? 'active').toLowerCase();
+    final isSuperseded = _isSupersededExpired(item);
     final (badgeLabel, badgeColor) = _statusBadgeInfo(item);
 
     final payable = _mDouble(item['final_payable_amount']);
@@ -940,7 +1022,10 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
 
     final String expiryTag;
     final bool expiryWarning;
-    if (daysLeft == null) {
+    if (isSuperseded) {
+      expiryTag = 'Past cycle · ${_formatCompactDate(item['expiry_date'])}';
+      expiryWarning = false;
+    } else if (daysLeft == null) {
       expiryTag = 'Expiry ${_formatCompactDate(item['expiry_date'])}';
       expiryWarning = false;
     } else if (daysLeft < 0) {
@@ -1011,7 +1096,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
                 ],
               ),
             ),
-          if (_canManage) ...[
+          if (_canManage && !isSuperseded) ...[
             const PopupMenuItem(
               value: _MembershipCardAction.renew,
               child: Row(
@@ -1075,7 +1160,7 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
               ],
             ),
           ),
-          if (_canManage && status != 'cancelled')
+          if (_canManage && !isSuperseded && status != 'cancelled')
             const PopupMenuItem(
               value: _MembershipCardAction.cancel,
               child: Row(
@@ -1267,13 +1352,39 @@ class _GymMembershipsWorkspaceState extends State<GymMembershipsWorkspace> {
             )
           else
             SliverList.builder(
-              itemCount: visibleItems.length,
-              itemBuilder: (context, index) => Padding(
-                padding: EdgeInsets.only(
-                  bottom: index == visibleItems.length - 1 ? 28 : 12,
-                ),
-                child: _buildMembershipCard(context, visibleItems[index]),
-              ),
+              itemCount: visibleItems.length + (_page < _lastPage ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (index >= visibleItems.length) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 28, top: 4),
+                    child: Center(
+                      child: OutlinedButton.icon(
+                        onPressed: _loadingMore ? null : _loadMore,
+                        icon: _loadingMore
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.expand_more_rounded),
+                        label: Text(
+                          _loadingMore ? 'Loading more…' : 'Load more',
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                return Padding(
+                  padding: EdgeInsets.only(
+                    bottom: index == visibleItems.length - 1 &&
+                            _page >= _lastPage
+                        ? 28
+                        : 12,
+                  ),
+                  child: _buildMembershipCard(context, visibleItems[index]),
+                );
+              },
             ),
         ],
       ),
@@ -1417,6 +1528,7 @@ class _MembershipDetailSheet extends StatefulWidget {
   const _MembershipDetailSheet({
     required this.repository,
     required this.initialMembership,
+    this.isSuperseded = false,
     required this.canManage,
     required this.canCollectPayment,
     required this.canEditCustomFee,
@@ -1433,6 +1545,7 @@ class _MembershipDetailSheet extends StatefulWidget {
 
   final AdminRepository repository;
   final Map<String, dynamic> initialMembership;
+  final bool isSuperseded;
   final bool canManage;
   final bool canCollectPayment;
   final bool canEditCustomFee;
@@ -1511,9 +1624,17 @@ class _MembershipDetailSheetState extends State<_MembershipDetailSheet> {
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
 
+    final isSuperseded =
+        widget.isSuperseded ||
+        (_isExpiredMembership(_membership) &&
+            (_mInt(_membership['renewed_by_membership_id']) != null ||
+                _mBool(_membership['is_renewed']) ||
+                _mBool(_membership['has_newer_operational_cycle'])));
+
     final (badgeLabel, badgeColor) = switch (status) {
       'cancelled' => ('Cancelled', AppColors.error),
       'frozen' => ('Frozen', AppColors.info),
+      _ when isSuperseded => ('Renewed', AppColors.info),
       _ when _isExpiredMembership(_membership) => ('Expired', AppColors.error),
       _ when _isExpiringSoonMembership(_membership) => (
         'Expiring',
@@ -1723,13 +1844,44 @@ class _MembershipDetailSheetState extends State<_MembershipDetailSheet> {
                   ),
                 ],
                 const SizedBox(height: 16),
+                if (isSuperseded) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.info.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppColors.info.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.history_rounded,
+                          size: 18,
+                          color: AppColors.info,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'This past cycle has already been renewed into a newer membership.',
+                            style: theme.bodySmall?.copyWith(
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
                 Text('Quick actions', style: theme.titleMedium),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    if (widget.canManage) ...[
+                    if (widget.canManage && !isSuperseded) ...[
                       _SheetActionButton(
                         icon: Icons.autorenew_rounded,
                         label: 'Renew',
@@ -1765,7 +1917,9 @@ class _MembershipDetailSheetState extends State<_MembershipDetailSheet> {
                         label: 'Commissions',
                         onPressed: widget.onEditCommissions,
                       ),
-                    if (widget.canManage && status != 'cancelled')
+                    if (widget.canManage &&
+                        !isSuperseded &&
+                        status != 'cancelled')
                       _SheetActionButton(
                         icon: Icons.cancel_outlined,
                         label: 'Cancel',
@@ -1801,7 +1955,7 @@ class _MembershipDetailSheetState extends State<_MembershipDetailSheet> {
                       onPressed: widget.onCollectPayment,
                     ),
                   ),
-                ] else if (widget.canManage) ...[
+                ] else if (widget.canManage && !isSuperseded) ...[
                   const SizedBox(width: 12),
                   Expanded(
                     child: GradientButton(
@@ -2929,6 +3083,9 @@ class _AssignMembershipSheetState extends State<_AssignMembershipSheet> {
         _planId = currentPlanId;
       }
       _assignMode = _AssignMode.scheduleNext;
+      if (widget.prefill['joining_fee_waived'] == null) {
+        _waiveJoiningFee = true;
+      }
       if (_mText(widget.prefill['start_date']) == null) {
         _fields['start_date']!.text = _nextCycleStartDateString(current);
       }
@@ -2945,11 +3102,19 @@ class _AssignMembershipSheetState extends State<_AssignMembershipSheet> {
           _availablePlans.any((p) => _mInt(p['id']) == latestPlanId)) {
         _planId = latestPlanId;
       }
+      if (widget.prefill['joining_fee_waived'] == null) {
+        _waiveJoiningFee = true;
+      }
       if (_mText(widget.prefill['start_date']) == null) {
         _fields['start_date']!.text = DateFormat(
           'yyyy-MM-dd',
         ).format(indiaNow());
       }
+      return;
+    }
+
+    if (widget.prefill['joining_fee_waived'] == null) {
+      _waiveJoiningFee = false;
     }
   }
 
@@ -2975,6 +3140,9 @@ class _AssignMembershipSheetState extends State<_AssignMembershipSheet> {
       _pickingMember = false;
       _submitError = null;
       _assignMode = _AssignMode.scheduleNext;
+      if (widget.prefill['joining_fee_waived'] == null) {
+        _waiveJoiningFee = false;
+      }
     });
     if (_memberBranch case final branch?) _selectBranch(branch);
     if (id != null) {

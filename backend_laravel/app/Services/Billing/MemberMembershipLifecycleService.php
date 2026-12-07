@@ -89,6 +89,13 @@ class MemberMembershipLifecycleService
             'custom_fee_reason' => $customFeeReason,
         ]);
 
+        if ($membership->status === MembershipStatus::Expired->value || $membership->expiry_date?->lt(today())) {
+            $membership->forceFill([
+                'status' => MembershipStatus::Expired->value,
+                'renewed_by_membership_id' => $result['membership']->id,
+            ])->save();
+        }
+
         $this->commissionService->copyRecurring($membership, $result['membership']);
         $this->syncMemberProfileFromMembership($result['membership']->fresh(['member.memberProfile']));
 
@@ -164,7 +171,29 @@ class MemberMembershipLifecycleService
             ]);
         }
 
+        if ($membership->renewed_by_membership_id !== null) {
+            throw ValidationException::withMessages([
+                'membership' => ['This expired membership has already been renewed. Extend the active membership instead.'],
+            ]);
+        }
+
         $expiry = Carbon::parse($membership->expiry_date)->addDays($extraDays);
+        $startDate = ($membership->start_date ?? $membership->expiry_date)->toDateString();
+
+        $overlapsOperational = MemberMembership::query()
+            ->where('gym_id', $membership->gym_id)
+            ->where('member_id', $membership->member_id)
+            ->where('id', '!=', $membership->id)
+            ->operational()
+            ->overlappingCycle($startDate, $expiry->toDateString())
+            ->exists();
+
+        if ($overlapsOperational) {
+            throw ValidationException::withMessages([
+                'membership' => ['Extending this membership overlaps another active cycle. Extend the current active membership instead.'],
+            ]);
+        }
+
         $membership->expiry_date = $expiry->toDateString();
 
         if ($dueDate !== null) {
@@ -202,7 +231,21 @@ class MemberMembershipLifecycleService
                 : null;
             $previousTrainerId = $memberProfile?->assigned_trainer_user_id;
             $this->syncMemberProfileSummary($member, $membership->gym_id);
-            if ($member instanceof User) {
+
+            $hasOtherOperationalCycle = MemberMembership::query()
+                ->where('gym_id', $membership->gym_id)
+                ->where('member_id', $membership->member_id)
+                ->where('id', '!=', $membership->id)
+                ->where(function ($query): void {
+                    $query->where('status', MembershipStatus::Frozen->value)
+                        ->orWhere(function ($active): void {
+                            $active->where('status', MembershipStatus::Active->value)
+                                ->whereDate('expiry_date', '>=', today()->toDateString());
+                        });
+                })
+                ->exists();
+
+            if ($member instanceof User && ! $hasOtherOperationalCycle) {
                 $this->memberAppService->revokeGymAccess($member, $membership->gym_id);
                 $membership->loadMissing(['gym:id,name', 'branch:id,name', 'membershipPlan:id,name']);
                 $gymName = $membership->gym?->name ?? config('app.name');
@@ -237,7 +280,9 @@ class MemberMembershipLifecycleService
                     ['branch_id' => $membership->branch_id, 'category_label' => 'Membership cancelled'],
                 ));
             }
-            $previousTrainer = $previousTrainerId ? User::query()->find($previousTrainerId) : null;
+            $previousTrainer = (! $hasOtherOperationalCycle && $previousTrainerId)
+                ? User::query()->find($previousTrainerId)
+                : null;
             if ($previousTrainer !== null) {
                 $this->notificationService->create(
                     user: $previousTrainer,
@@ -256,7 +301,9 @@ class MemberMembershipLifecycleService
             $membership->scheduledReminders()
                 ->where('status', 'pending')
                 ->update(['status' => 'cancelled']);
-            $this->cancelAttendanceInactivityReminders($membership);
+            if (! $hasOtherOperationalCycle) {
+                $this->cancelAttendanceInactivityReminders($membership);
+            }
 
             return $membership->fresh();
         });

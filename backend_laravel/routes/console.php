@@ -50,9 +50,9 @@ Schedule::command('biometric:dispatch-ebioserver')
     ->everyMinute()
     ->name('ebioserver-command-dispatch')
     ->withoutOverlapping();
-Schedule::command('attendance:finalize-smart-visits')
+Schedule::command('attendance:auto-checkout')
     ->everyMinute()
-    ->name('smart-attendance-visit-finalization')
+    ->name('attendance-auto-checkout')
     ->withoutOverlapping();
 Schedule::call(fn () => app(ReminderService::class)->runDueReminders())
     ->dailyAt('09:00')

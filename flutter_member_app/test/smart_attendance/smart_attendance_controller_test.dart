@@ -375,6 +375,7 @@ void main() {
       clock: () => now,
       presenceWindow: Duration.zero,
       requestDebounce: Duration.zero,
+      attendanceWindow: const Duration(hours: 6),
       absenceTimeout: const Duration(hours: 2),
     );
 
@@ -413,6 +414,38 @@ void main() {
     expect(client.checkInCalls, 3);
     expect(controller.activeSession?.checkedOutAt, isNull);
     expect(controller.activeSession?.lastPresenceAt, now);
+  });
+
+  test('default attendance window auto-closes session after 2 hours', () async {
+    final scanner = _FakeScanner();
+    final client = _SessionCheckInClient(windowDuration: const Duration(hours: 2));
+    final store = _FakeSessionStore();
+    var now = DateTime(2026, 9, 26, 10);
+    final controller = SmartAttendanceController(
+      scanner: scanner,
+      checkInClient: client,
+      sessionStore: store,
+      selectedGymIdProvider: () async => 7,
+      memberIdProvider: () => 42,
+      requestPermissions: () async => true,
+      clock: () => now,
+      presenceWindow: Duration.zero,
+      requestDebounce: Duration.zero,
+    );
+
+    await controller.startForegroundScan();
+    scanner.emit(_detection('SAHABC123DEF4567', now));
+    await _pumpAsync();
+    expect(
+      controller.activeSession?.windowEndsAt,
+      now.add(const Duration(hours: 2)),
+    );
+
+    now = now.add(const Duration(hours: 2, minutes: 1));
+    await controller.startForegroundScan();
+    expect(client.checkOutCalls, hasLength(1));
+    expect(controller.activeSession, isNull);
+    expect(controller.logicState, 'Two-hour window closed.');
   });
 
   test('test control closes the visit and arms the next detection', () async {
@@ -704,6 +737,9 @@ class _FakeSuccessCache implements SmartAttendanceCheckInCache {
 }
 
 class _SessionCheckInClient implements SmartAttendanceCheckInClient {
+  _SessionCheckInClient({this.windowDuration = const Duration(hours: 6)});
+
+  final Duration windowDuration;
   final checkOutCalls = <DateTime>[];
   DateTime? firstPresence;
   int checkInCalls = 0;
@@ -727,7 +763,7 @@ class _SessionCheckInClient implements SmartAttendanceCheckInClient {
       attendanceLogId: 91,
       checkedInAt: firstPresence,
       lastPresenceAt: detection.detectedAt,
-      attendanceWindowEndsAt: firstPresence!.add(const Duration(hours: 6)),
+      attendanceWindowEndsAt: firstPresence!.add(windowDuration),
     );
   }
 

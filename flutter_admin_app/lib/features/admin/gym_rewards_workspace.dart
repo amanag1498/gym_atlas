@@ -15,7 +15,6 @@ import 'admin_repository.dart';
 import 'attendance_entry_card.dart';
 import 'attendance_member_picker.dart';
 import 'member_task_sheet.dart';
-import 'team_roster_summary.dart';
 
 class GymRewardsWorkspace extends StatefulWidget {
   const GymRewardsWorkspace({
@@ -415,9 +414,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                           currentDate: indiaToday(),
                           context: context,
                           firstDate: indiaNow(),
-                          lastDate: indiaNow().add(
-                            const Duration(days: 730),
-                          ),
+                          lastDate: indiaNow().add(const Duration(days: 730)),
                           initialDate: selectedDate ?? indiaNow(),
                         );
                         if (date != null) {
@@ -825,27 +822,62 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     }
   }
 
-  Widget _buildOverviewKpis() {
-    final summary = Map<String, dynamic>.from(
-      _overview['summary'] as Map? ?? _overview,
-    );
-    return TeamRosterSummary(
-      metrics: {
-        'Active members':
-            summary['active_members'] ??
-            summary['active_members_count'] ??
-            _overview['active_members'],
-        '30-day gym points':
-            summary['gym_points'] ??
-            summary['rolling_30d_points'] ??
-            summary['gym_points_30d'] ??
-            summary['points_30d'] ??
-            summary['total_30d_points'],
-        'Owner awards':
-            summary['owner_awards'] ??
-            summary['owner_awards_30d'] ??
-            _overview['awards_this_month'],
-      },
+  Widget _programOverview() {
+    final summary = _overview['summary'] as Map? ?? const {};
+    final status = _overview['enabled'] != true
+        ? 'Platform paused'
+        : (_rewardsActive ? 'Active' : 'Gym paused');
+    return MemberSheetPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          Row(
+            children: [
+              const AttendanceEntryIcon(icon: Icons.stars_rounded),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Rewards program',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    StatusBadge(
+                      label: status,
+                      color: _rewardsActive
+                          ? AppColors.success
+                          : AppColors.warning,
+                    ),
+                  ],
+                ),
+              ),
+              AdminHeaderActionButton(
+                tooltip: 'Rewards settings',
+                icon: Icons.settings_outlined,
+                onTap: () {
+                  if (!_saving) _openRewardSettings();
+                },
+              ),
+            ],
+          ),
+          AdminMetricStrip(
+            metrics: [
+              (
+                label: 'Active members',
+                value: '${summary['active_members'] ?? '—'}',
+              ),
+              (label: 'Gym points', value: '${summary['gym_points'] ?? '—'}'),
+              (
+                label: 'Owner awards',
+                value: '${summary['owner_awards'] ?? '—'}',
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -969,7 +1001,6 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
     final (actionLabel, actionIcon, action) = switch (_section) {
       0 => ('Award points', Icons.stars_outlined, _awardMember),
       2 => ('Add perk', Icons.card_giftcard_outlined, _addPerk),
@@ -990,53 +1021,8 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.only(bottom: 24),
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        Text('Rewards overview', style: text.titleMedium),
-                        StatusBadge(
-                          label: _rewardsActive ? 'Enabled' : 'Paused',
-                        ),
-                      ],
-                    ),
-                  ),
-                  AdminHeaderActionButton(
-                    tooltip: 'Rewards settings',
-                    icon: Icons.settings_outlined,
-                    onTap: () {
-                      if (!_saving) _openRewardSettings();
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              _buildOverviewKpis(),
-              const Divider(height: 1, color: AppColors.stroke),
-              const SizedBox(height: 12),
-              if (actionLabel != null) ...[
-                GradientButton(
-                  label: actionLabel,
-                  icon: actionIcon,
-                  expanded: true,
-                  onPressed: _saving || (_section == 0 && !_rewardsActive)
-                      ? null
-                      : action,
-                ),
-                if (_section == 0 && !_rewardsActive)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      'Awards are available when gym and platform rewards are enabled.',
-                      style: text.bodySmall,
-                    ),
-                  ),
-                const SizedBox(height: 12),
-              ],
+              _programOverview(),
+              const SizedBox(height: 16),
               _tabs(
                 const ['Points', 'Referrals', 'Perks', 'Closures'],
                 _section,
@@ -1051,6 +1037,17 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                 ),
               ],
               const SizedBox(height: 16),
+              if (actionLabel != null) ...[
+                GradientButton(
+                  label: actionLabel,
+                  icon: actionIcon,
+                  expanded: true,
+                  onPressed: _saving || (_section == 0 && !_rewardsActive)
+                      ? null
+                      : action,
+                ),
+                const SizedBox(height: 12),
+              ],
               ...switch (_section) {
                 1 => _referralsContent(context),
                 2 => _perkContent(context),
@@ -1323,50 +1320,87 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
   ];
 
   List<Widget> _leaderboardContent(BuildContext context) {
-    final ranking = (_overview['leaderboard'] as List? ?? const [])
+    final standings = (_overview['leaderboard'] as List? ?? const [])
         .whereType<Map>()
+        .map((entry) => Map<String, dynamic>.from(entry))
         .toList();
     return [
-      _heading(context, '30-day leaderboard'),
-      if (ranking.isEmpty)
-        const EmptyState(
-          title: 'Leaderboard is empty',
-          message: 'Member point rankings and visit streaks will appear here.',
+      _heading(context, '30-day standings'),
+      if (standings.isEmpty)
+        EmptyState(
+          title: 'No ranked members',
+          message: _rewardsActive
+              ? 'Active members appear here when they earn gym points in the last 30 days.'
+              : 'Rewards are paused. Standings show any points earned by active members in the last 30 days.',
           icon: Icons.leaderboard_outlined,
-        ),
-      for (final (index, member) in ranking.indexed)
-        _record(
-          title:
-              (member['display_name'] ??
-                      member['member_name'] ??
-                      member['name'] ??
-                      'Member')
-                  .toString(),
-          icon: Icons.leaderboard_outlined,
-          leading: AttendanceMemberAvatar(
-            member: Map<String, dynamic>.from(member),
-            name:
-                (member['display_name'] ??
-                        member['member_name'] ??
-                        member['name'] ??
-                        'Member')
-                    .toString(),
-          ),
-          badge: '#${member['rank'] ?? index + 1}',
-          badgeColor: AppColors.primaryBright,
-          details: AdminMetricStrip(
-            metrics: [
-              (
-                label: '30-day points',
-                value:
-                    '${member['rolling_30d_points'] ?? member['gym_points_30d'] ?? member['gym_points'] ?? member['points'] ?? '—'}',
-              ),
-              if (member['visit_days'] case final days?)
-                (label: 'Visit days', value: '$days'),
+        )
+      else
+        MemberSheetPanel(
+          child: Column(
+            children: [
+              for (final (index, member) in standings.indexed) ...[
+                if (index != 0)
+                  const Divider(height: 16, color: AppColors.stroke),
+                _standingRow(context, member, index),
+              ],
             ],
           ),
         ),
     ];
+  }
+
+  Widget _standingRow(
+    BuildContext context,
+    Map<String, dynamic> member,
+    int index,
+  ) {
+    final name = member['display_name']?.toString() ?? 'Member';
+    final score = (member['points'] as num?)?.toInt();
+    final text = Theme.of(context).textTheme;
+    final lead = index == 0;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+      decoration: lead
+          ? BoxDecoration(
+              color: AppColors.primary.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+            )
+          : null,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 30,
+            child: Text(
+              '${member['rank'] ?? index + 1}',
+              style: text.labelLarge,
+              textAlign: TextAlign.center,
+            ),
+          ),
+          AttendanceMemberAvatar(member: member, name: name),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name, style: text.titleSmall),
+                if (member['visit_days'] case final days?)
+                  Text('$days visit days', style: text.bodySmall),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              score == null
+                  ? '—'
+                  : '${NumberFormat.decimalPattern().format(score)} pts',
+              textAlign: TextAlign.end,
+              style: text.labelLarge,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   List<Widget> _referralsContent(BuildContext context) {

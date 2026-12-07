@@ -180,6 +180,9 @@ class AttendanceController extends Controller
             404,
         );
 
+        $this->attendanceService->autoCheckoutExpiredVisits(memberId: $request->user()->id);
+        $attendanceLog->refresh();
+
         return $this->success([
             'exists' => true,
             'attendance' => AttendanceLogResource::make($attendanceLog->load(['gym', 'branch'])),
@@ -216,6 +219,7 @@ class AttendanceController extends Controller
 
     public function history(Request $request)
     {
+        $this->attendanceService->autoCheckoutExpiredVisits(memberId: $request->user()->id);
         $profile = $this->memberAppService->memberProfileFor($request->user());
         $attendanceStatus = $this->memberAppService->attendanceStatusFor($request->user(), $profile);
 
@@ -246,6 +250,7 @@ class AttendanceController extends Controller
 
     public function status(Request $request)
     {
+        $this->attendanceService->autoCheckoutExpiredVisits(memberId: $request->user()->id);
         $profile = $this->memberAppService->memberProfileFor($request->user());
 
         return $this->success(

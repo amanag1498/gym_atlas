@@ -346,7 +346,10 @@ class GymReportService
         if ($status === 'expiring-soon') {
             $query->whereBetween('expiry_date', [$filters['start_date']->toDateString(), $filters['end_date']->toDateString()])
                 ->where('status', 'active');
-        } elseif (in_array($status, ['active', 'expired', 'frozen', 'cancelled'], true)) {
+        } elseif ($status === 'expired') {
+            $query->unrenewedExpired()
+                ->whereBetween('expiry_date', [$filters['start_date']->toDateString(), $filters['end_date']->toDateString()]);
+        } elseif (in_array($status, ['active', 'frozen', 'cancelled'], true)) {
             $query->where('status', $status)
                 ->whereBetween('expiry_date', [$filters['start_date']->toDateString(), $filters['end_date']->toDateString()]);
         } else {

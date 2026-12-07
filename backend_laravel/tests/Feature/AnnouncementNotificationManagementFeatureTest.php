@@ -451,6 +451,39 @@ class AnnouncementNotificationManagementFeatureTest extends TestCase
         $this->assertSame('sent', $announcement->fresh()->status);
     }
 
+    public function test_mobile_can_select_a_recipient_and_schedule_using_a_utc_instant(): void
+    {
+        [$owner, $gym, $branch, $member] = $this->makeGymScope();
+        $headers = ['X-Gym-Id' => (string) $gym->id, 'X-Branch-Id' => (string) $branch->id];
+        $this->travelTo(now()->startOfDay()->addHours(8));
+        $delivery = now()->addHours(2);
+
+        $this->actingAs($owner, 'sanctum')
+            ->getJson('/api/gym/announcements/member-options', $headers)
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $member->id);
+
+        $announcement = $this->postJson('/api/gym/announcements', [
+            'branch_id' => $branch->id,
+            'audience_type' => 'selected_members',
+            'member_ids' => [$member->id],
+            'title' => 'Tomorrow opening',
+            'message' => 'The gym opens at 7 AM tomorrow.',
+            'send_at' => $delivery->copy()->utc()->toIso8601String(),
+        ], $headers)->assertCreated()
+            ->assertJsonPath('data.status', 'scheduled')
+            ->assertJsonPath('data.recipient_count', 1)
+            ->assertJsonPath('data.send_at', $delivery->toIso8601String())
+            ->json('data.id');
+
+        $this->travelTo($delivery->copy()->subMinute());
+        $this->artisan('communications:dispatch-announcements')->assertSuccessful();
+        $this->assertDatabaseMissing('notifications', ['announcement_id' => $announcement]);
+        $this->travelTo($delivery);
+        $this->artisan('communications:dispatch-announcements')->assertSuccessful();
+        $this->assertDatabaseHas('notifications', ['announcement_id' => $announcement, 'user_id' => $member->id]);
+    }
+
     /**
      * @return array{0: User, 1: Gym, 2: Branch, 3: User}
      */

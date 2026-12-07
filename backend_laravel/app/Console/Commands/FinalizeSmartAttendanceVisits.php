@@ -13,8 +13,8 @@ class FinalizeSmartAttendanceVisits extends Command
 
     public function handle(AttendanceService $attendance): int
     {
-        $count = $attendance->finalizeStaleSmartAttendanceVisits();
-        $this->info("Finalized {$count} Smart Attendance visit(s).");
+        $count = $attendance->autoCheckoutExpiredVisits();
+        $this->info("Finalized {$count} expired attendance visit(s).");
 
         return self::SUCCESS;
     }

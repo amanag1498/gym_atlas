@@ -88,6 +88,27 @@ class GymRewardOperationsTest extends TestCase
         $this->assertSame(1, ActivityLog::query()->where('event', 'gym.rewards.achievement.reversed')->count());
     }
 
+    public function test_owner_standings_include_members_who_keep_their_public_rank_private(): void
+    {
+        [$owner, $gym, $branch, $plan] = $this->gym();
+        $member = $this->member($gym, $branch, $plan);
+        $headers = ['X-Gym-Id' => (string) $gym->id];
+
+        $this->actingAs($owner, 'sanctum')->postJson('/api/gym/rewards/awards', [
+            'member_id' => $member->id, 'points' => 35, 'achievement_type' => 'milestone',
+            'reason' => 'Completed a gym challenge', 'reference' => (string) Str::uuid(),
+        ], $headers)->assertOk();
+
+        $this->getJson('/api/gym/rewards/overview', $headers)
+            ->assertOk()
+            ->assertJsonPath('data.leaderboard.0.display_name', $member->name)
+            ->assertJsonPath('data.leaderboard.0.points', 35);
+
+        $public = app(\App\Services\Rewards\MemberRewardRankingService::class)->gym($gym->id, $member->id);
+        $this->assertSame([], $public['top_ten']);
+        $this->assertSame(35, $public['points']);
+    }
+
     public function test_monthly_limit_and_member_picker_reflect_reversals(): void
     {
         [$owner, $gym, $branch, $plan] = $this->gym();

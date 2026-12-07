@@ -65,8 +65,39 @@ class AttendanceCorrectionService
 
             if ($request->attendanceLog) {
                 $log = $request->attendanceLog;
+                $windowEndsAt = $this->attendanceService->resolveWindowEndsAt($requestedAt);
+                $checkedOutAt = $log->checked_out_at;
+                $checkoutSource = $log->checkout_source;
+                $checkedOutBy = $log->checked_out_by;
+
+                if ($checkedOutAt === null) {
+                    if ($windowEndsAt->lte(now())) {
+                        $checkedOutAt = $windowEndsAt;
+                        $checkoutSource = AttendanceService::CHECKOUT_SOURCE_SYSTEM_AUTO;
+                        $checkedOutBy = null;
+                    }
+                } elseif ($checkoutSource === AttendanceService::CHECKOUT_SOURCE_SYSTEM_AUTO) {
+                    if ($windowEndsAt->lte(now())) {
+                        $checkedOutAt = $windowEndsAt;
+                    } else {
+                        $checkedOutAt = null;
+                        $checkoutSource = null;
+                        $checkedOutBy = null;
+                    }
+                } else {
+                    if ($checkedOutAt->lt($requestedAt)) {
+                        $checkedOutAt = $requestedAt;
+                    } elseif ($checkedOutAt->gt($windowEndsAt)) {
+                        $checkedOutAt = $windowEndsAt;
+                    }
+                }
+
                 $log->forceFill([
                     'checked_in_at' => $requestedAt,
+                    'attendance_window_ends_at' => $windowEndsAt,
+                    'checked_out_at' => $checkedOutAt,
+                    'checkout_source' => $checkoutSource,
+                    'checked_out_by' => $checkedOutBy,
                     'notes' => trim(implode("\n", array_filter([
                         $log->notes,
                         'Correction approved: '.($notes ?: $request->reason),

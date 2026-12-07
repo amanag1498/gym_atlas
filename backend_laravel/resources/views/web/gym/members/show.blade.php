@@ -421,7 +421,15 @@
                                 @forelse ($attendanceHistory->take(5) as $log)
                                     <tr>
                                         <td>{{ optional($log->checked_in_at)->format('d M Y H:i') }}</td>
-                                        <td>{{ optional($log->checked_out_at)->format('d M Y H:i') ?? ($log->check_in_method === 'smart_attendance' ? 'Active' : '—') }}</td>
+                                        <td>
+                                            @if ($log->checked_out_at)
+                                                {{ $log->checked_out_at->format('d M Y H:i') }}{{ $log->checkout_source === 'system_auto' ? ' (Auto)' : '' }}
+                                            @elseif ($log->isOpenVisit())
+                                                In gym
+                                            @else
+                                                —
+                                            @endif
+                                        </td>
                                         <td>{{ $log->branch?->name ?? 'N/A' }}</td>
                                         <td>{{ $log->checkedInByUser?->name ?? 'System' }}</td>
                                     </tr>

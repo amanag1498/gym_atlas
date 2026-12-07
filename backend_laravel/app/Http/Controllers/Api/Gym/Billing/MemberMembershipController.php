@@ -74,13 +74,24 @@ class MemberMembershipController extends Controller
                 }
 
                 if ($status === 'expired') {
-                    $builder->where(function (Builder $query): void {
-                        $query->where('status', MembershipStatus::Expired->value)
-                            ->orWhere(function (Builder $nested): void {
-                                $nested->where('status', MembershipStatus::Active->value)
-                                    ->whereDate('expiry_date', '<', now()->toDateString());
-                            });
-                    });
+                    if ($request->boolean('include_renewed')) {
+                        $builder->where(function (Builder $query): void {
+                            $query->where('status', MembershipStatus::Expired->value)
+                                ->orWhere(function (Builder $nested): void {
+                                    $nested->where('status', MembershipStatus::Active->value)
+                                        ->whereDate('expiry_date', '<', now()->toDateString());
+                                });
+                        });
+                    } else {
+                        $builder->unrenewedExpired();
+                    }
+
+                    return;
+                }
+
+                if ($status === MembershipStatus::Active->value) {
+                    $builder->where('status', MembershipStatus::Active->value)
+                        ->whereDate('expiry_date', '>=', now()->toDateString());
 
                     return;
                 }
@@ -110,6 +121,7 @@ class MemberMembershipController extends Controller
         }
 
         $memberships = $query->paginate((int) $request->integer('per_page', 15));
+        $this->annotateOperationalSiblingFlags($memberships->getCollection());
 
         return $this->paginated($memberships, MemberMembershipResource::collection($memberships->getCollection()), 'Member memberships fetched successfully.');
     }
@@ -265,6 +277,7 @@ class MemberMembershipController extends Controller
                 ->where('status', 'active')
                 ->with('recipient:id,name,email,phone,avatar'),
         ]);
+        $this->annotateOperationalSiblingFlags(collect([$membership]));
 
         return $this->success([
             'member_membership' => MemberMembershipResource::make($membership),
@@ -788,5 +801,43 @@ class MemberMembershipController extends Controller
             MemberMembershipResource::make($membership->fresh(['member', 'membershipPlan'])),
             $message
         );
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, MemberMembership>  $memberships
+     */
+    private function annotateOperationalSiblingFlags($memberships): void
+    {
+        if ($memberships->isEmpty()) {
+            return;
+        }
+
+        $today = now()->toDateString();
+        $memberIds = $memberships->pluck('member_id')->filter()->unique()->values();
+        $gymIds = $memberships->pluck('gym_id')->filter()->unique()->values();
+
+        if ($memberIds->isEmpty() || $gymIds->isEmpty()) {
+            return;
+        }
+
+        $operationalByKey = MemberMembership::query()
+            ->whereIn('gym_id', $gymIds)
+            ->whereIn('member_id', $memberIds)
+            ->where(function (Builder $query) use ($today): void {
+                $query->where('status', MembershipStatus::Frozen->value)
+                    ->orWhere(function (Builder $active) use ($today): void {
+                        $active->where('status', MembershipStatus::Active->value)
+                            ->whereDate('expiry_date', '>=', $today);
+                    });
+            })
+            ->get(['id', 'gym_id', 'member_id'])
+            ->groupBy(fn (MemberMembership $m): string => $m->gym_id.':'.$m->member_id);
+
+        foreach ($memberships as $membership) {
+            $key = $membership->gym_id.':'.$membership->member_id;
+            $siblings = $operationalByKey->get($key, collect());
+            $hasNewer = $siblings->contains(fn (MemberMembership $other): bool => (int) $other->id !== (int) $membership->id);
+            $membership->setAttribute('has_newer_operational_cycle', $hasNewer);
+        }
     }
 }

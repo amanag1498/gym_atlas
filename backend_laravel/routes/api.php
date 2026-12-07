@@ -752,6 +752,8 @@ Route::prefix('gym')
         Route::post('events/{event}/cancel', [GymEventController::class, 'cancel'])->middleware('permission:event.manage');
         Route::get('events/{event}/bookings', [GymEventController::class, 'roster'])->middleware('permission:event_booking.view');
         Route::put('events/{event}/bookings/{booking}/attendance', [GymEventController::class, 'attendance'])->middleware('permission:event.check_in');
+        Route::get('announcements/member-options', [GymAnnouncementController::class, 'memberOptions'])
+            ->middleware('permission:announcement.view|announcement.manage|notification.manage');
         Route::get('announcements/{announcement}', [GymAnnouncementController::class, 'show'])
             ->middleware('permission:announcement.view|announcement.manage');
         Route::delete('announcements/{announcement}', [GymAnnouncementController::class, 'destroy'])

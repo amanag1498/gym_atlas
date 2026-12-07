@@ -20,6 +20,19 @@ use Illuminate\Validation\ValidationException;
 
 class AttendanceService
 {
+    public const MAX_VISIT_DURATION_HOURS = 2;
+
+    public const CHECKOUT_SOURCE_MANUAL = 'manual';
+
+    public const CHECKOUT_SOURCE_SMART_ATTENDANCE = 'smart_attendance';
+
+    public const CHECKOUT_SOURCE_SYSTEM_AUTO = 'system_auto';
+
+    public function resolveWindowEndsAt(Carbon $checkedInAt): Carbon
+    {
+        return $checkedInAt->copy()->addHours(self::MAX_VISIT_DURATION_HOURS);
+    }
+
     public function biometricCheckIn(Gym $gym, Branch $branch, string $biometricIdentifier, ?User $checkedInBy, ?string $notes = null, ?string $sourceDevice = null): AttendanceLog
     {
         $profile = MemberProfile::query()
@@ -209,10 +222,13 @@ class AttendanceService
 
                 if ($existingSmartVisit) {
                     $latestPresence = $existingSmartVisit->last_presence_at;
-                    if ($latestPresence === null || $checkedAt->gt($latestPresence)) {
+                    if ($existingSmartVisit->checkout_source !== self::CHECKOUT_SOURCE_MANUAL
+                        && ($latestPresence === null || $checkedAt->gt($latestPresence))) {
                         $existingSmartVisit->forceFill([
                             'last_presence_at' => $checkedAt,
                             'checked_out_at' => null,
+                            'checkout_source' => null,
+                            'checked_out_by' => null,
                             'smart_attendance_detection' => $this->mergeSmartDetection(
                                 $existingSmartVisit->smart_attendance_detection,
                                 $smartAttendanceDetection,
@@ -241,6 +257,9 @@ class AttendanceService
                 }
             }
 
+            $windowEndsAt = $this->resolveWindowEndsAt($checkedAt);
+            $autoCheckedOut = $windowEndsAt->lte(now());
+
             $attendance = AttendanceLog::query()->create([
                 'gym_id' => $gym->id,
                 'branch_id' => $branch->id,
@@ -249,9 +268,10 @@ class AttendanceService
                 'check_in_method' => $method,
                 'checked_in_at' => $checkedAt,
                 'last_presence_at' => $method === AttendanceCheckInMethod::SmartAttendance->value ? $checkedAt : null,
-                'attendance_window_ends_at' => $method === AttendanceCheckInMethod::SmartAttendance->value
-                    ? $checkedAt->copy()->addHours(6)
-                    : null,
+                'checked_out_at' => $autoCheckedOut ? $windowEndsAt : null,
+                'checkout_source' => $autoCheckedOut ? self::CHECKOUT_SOURCE_SYSTEM_AUTO : null,
+                'checked_out_by' => null,
+                'attendance_window_ends_at' => $windowEndsAt,
                 'notes' => $notes,
                 'source_device' => $sourceDevice ?: Str::limit((string) request()->userAgent(), 255, ''),
                 'scan_reference_hash' => $biometricDeviceEvent ? hash('sha256', $biometricDevice->id.':'.$biometricDeviceEvent->payload_hash) : null,
@@ -280,9 +300,13 @@ class AttendanceService
                 ]);
             }
 
+            if ($log->checked_out_at !== null && $log->checkout_source === self::CHECKOUT_SOURCE_MANUAL) {
+                return $log;
+            }
+
             $reportedPresence = $lastPresenceAt ? Carbon::parse($lastPresenceAt)->setTimezone(config('app.timezone')) : null;
             $storedPresence = $log->last_presence_at ?: $log->checked_in_at;
-            $windowEnd = $log->attendance_window_ends_at ?: $log->checked_in_at->copy()->addHours(6);
+            $windowEnd = $log->attendance_window_ends_at ?: $this->resolveWindowEndsAt($log->checked_in_at);
             if ($reportedPresence !== null && $storedPresence->gt($reportedPresence)) {
                 return $log;
             }
@@ -300,6 +324,8 @@ class AttendanceService
             $log->forceFill([
                 'last_presence_at' => $checkoutAt,
                 'checked_out_at' => $checkoutAt,
+                'checkout_source' => self::CHECKOUT_SOURCE_SMART_ATTENDANCE,
+                'checked_out_by' => null,
                 'attendance_window_ends_at' => $windowEnd,
             ])->save();
 
@@ -307,39 +333,58 @@ class AttendanceService
         });
     }
 
-    public function finalizeStaleSmartAttendanceVisits(): int
+    /**
+     * @param  list<int>|null  $branchIds
+     */
+    public function autoCheckoutExpiredVisits(?int $gymId = null, ?array $branchIds = null, ?int $memberId = null): int
     {
+        if ($branchIds === []) {
+            return 0;
+        }
+
+        $now = now();
+        $cutoff = $now->copy()->subHours(self::MAX_VISIT_DURATION_HOURS);
         $count = 0;
+
         AttendanceLog::query()
-            ->where('check_in_method', AttendanceCheckInMethod::SmartAttendance->value)
+            ->when($gymId !== null, fn ($query) => $query->where('gym_id', $gymId))
+            ->when($branchIds !== null, fn ($query) => $query->whereIn('branch_id', $branchIds))
+            ->when($memberId !== null, fn ($query) => $query->where('member_id', $memberId))
             ->whereNull('checked_out_at')
-            ->whereNotNull('last_presence_at')
-            ->where(function ($query): void {
-                $query->where(function ($absence): void {
-                    $absence->where('smart_attendance_exit_managed', false)
-                        ->where('last_presence_at', '<=', now()->subHours(2));
+            ->where(function ($query) use ($now, $cutoff): void {
+                $query->where(function ($windowed) use ($now): void {
+                    $windowed->whereNotNull('attendance_window_ends_at')
+                        ->where('attendance_window_ends_at', '<=', $now);
                 })
-                    ->orWhere('attendance_window_ends_at', '<=', now());
+                    ->orWhere(function ($unwindowed) use ($cutoff): void {
+                        $unwindowed->whereNull('attendance_window_ends_at')
+                            ->where('checked_in_at', '<=', $cutoff);
+                    });
             })
             ->orderBy('id')
             ->chunkById(200, function ($logs) use (&$count): void {
                 foreach ($logs as $log) {
                     $finalized = DB::transaction(function () use ($log): bool {
                         $locked = AttendanceLog::query()->lockForUpdate()->find($log->id);
-                        if (! $locked || $locked->checked_out_at !== null || $locked->last_presence_at === null) {
-                            return false;
-                        }
-                        $windowStillOpen = $locked->attendance_window_ends_at === null
-                            || $locked->attendance_window_ends_at->gt(now());
-                        $absenceNotReached = $locked->last_presence_at->gt(now()->subHours(2));
-                        if ($windowStillOpen && ($locked->smart_attendance_exit_managed || $absenceNotReached)) {
+                        if (! $locked || $locked->checked_out_at !== null || $locked->checked_in_at === null) {
                             return false;
                         }
 
-                        $locked->forceFill(['checked_out_at' => $locked->last_presence_at])->save();
+                        $windowEnd = $locked->attendance_window_ends_at ?: $this->resolveWindowEndsAt($locked->checked_in_at);
+                        if ($windowEnd->gt(now())) {
+                            return false;
+                        }
+
+                        $locked->forceFill([
+                            'attendance_window_ends_at' => $windowEnd,
+                            'checked_out_at' => $windowEnd,
+                            'checkout_source' => self::CHECKOUT_SOURCE_SYSTEM_AUTO,
+                            'checked_out_by' => null,
+                        ])->save();
 
                         return true;
                     });
+
                     if ($finalized) {
                         $count++;
                     }
@@ -347,6 +392,11 @@ class AttendanceService
             });
 
         return $count;
+    }
+
+    public function finalizeStaleSmartAttendanceVisits(): int
+    {
+        return $this->autoCheckoutExpiredVisits();
     }
 
     private function mergeSmartDetection(?array $current, ?array $latest): ?array

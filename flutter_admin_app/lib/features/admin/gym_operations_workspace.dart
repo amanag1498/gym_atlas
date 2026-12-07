@@ -16,6 +16,7 @@ import 'admin_metric_strip.dart';
 import 'admin_repository.dart';
 import 'attendance_entry_card.dart';
 import 'attendance_member_picker.dart';
+import 'biometric_enrollment_sheet.dart';
 import 'gym_media_manager.dart';
 import 'member_task_sheet.dart';
 import 'team_roster_summary.dart';
@@ -695,6 +696,21 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
     final existingConfig = Map<String, dynamic>.from(
       device?['configuration'] as Map? ?? const {},
     );
+    final vendor = TextEditingController(text: device?['vendor']?.toString());
+    final model = TextEditingController(text: device?['model']?.toString());
+    final firmware = TextEditingController(
+      text: device?['firmware_version']?.toString(),
+    );
+    final host = TextEditingController(
+      text: existingConfig['host']?.toString(),
+    );
+    final port = TextEditingController(
+      text: existingConfig['port']?.toString(),
+    );
+    final webhookPassword = TextEditingController();
+    var encrypted =
+        device == null || existingConfig['webhook_encryption_enabled'] == true;
+    var credentials = <String, dynamic>{};
     final name = TextEditingController(text: device?['name']?.toString() ?? '');
     final serial = TextEditingController(
       text: device?['serial_number']?.toString() ?? '',
@@ -732,7 +748,7 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
 
     final ok = await _formSheet(
       device == null ? 'Connect Biometric Device' : 'Edit Biometric Device',
-      '',
+      'Register the terminal, then configure its connector using the setup details.',
       Icons.fingerprint_rounded,
       (context, setSheet) {
         final allowedModalities = allowedModalitiesFor(adapter);
@@ -741,6 +757,18 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
             TextField(
               controller: name,
               decoration: const InputDecoration(labelText: 'Device name *'),
+            ),
+            TextField(
+              controller: vendor,
+              decoration: const InputDecoration(labelText: 'Vendor override'),
+            ),
+            TextField(
+              controller: model,
+              decoration: const InputDecoration(labelText: 'Exact model'),
+            ),
+            TextField(
+              controller: firmware,
+              decoration: const InputDecoration(labelText: 'Firmware version'),
             ),
             TextField(
               controller: serial,
@@ -806,36 +834,65 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
                         }
                       }),
               ),
+            if ((adapters[adapter] as Map?)?['instructions']
+                case final String instructions)
+              Text(instructions),
+            if (adapter != 'essl_ebioserver') ...[
+              TextField(
+                controller: host,
+                decoration: const InputDecoration(labelText: 'LAN host or IP'),
+              ),
+              TextField(
+                controller: port,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Port'),
+              ),
+            ],
+            TextField(
+              controller: serverUrl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'Connector server URL',
+                hintText: 'https://vendor.example.com/Webservice.asmx',
+              ),
+            ),
+            TextField(
+              controller: username,
+              decoration: const InputDecoration(labelText: 'API username'),
+            ),
+            TextField(
+              controller: password,
+              obscureText: true,
+              decoration: InputDecoration(
+                labelText: device == null
+                    ? 'API password'
+                    : 'API password (leave blank to keep current)',
+              ),
+            ),
             if (adapter == 'essl_ebioserver') ...[
-              TextField(
-                controller: serverUrl,
-                keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  labelText: 'eBioServer HTTPS URL *',
-                  hintText: 'https://ebio.example.com/iclock/Webservice.asmx',
-                ),
-              ),
-              TextField(
-                controller: username,
-                decoration: const InputDecoration(
-                  labelText: 'eBioServer username *',
-                ),
-              ),
-              TextField(
-                controller: password,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: device == null
-                      ? 'eBioServer password *'
-                      : 'eBioServer password (leave blank to keep current)',
-                ),
-              ),
               TextField(
                 controller: locationCode,
                 decoration: const InputDecoration(
                   labelText: 'eBioServer location code *',
                 ),
               ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Encrypt webhook payloads'),
+                value: encrypted,
+                onChanged: (value) => setSheet(() => encrypted = value),
+              ),
+              if (encrypted)
+                TextField(
+                  controller: webhookPassword,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: 'Webhook AES password',
+                    helperText: device == null
+                        ? 'Leave blank to generate one'
+                        : 'Leave blank to keep the saved password',
+                  ),
+                ),
             ],
           ]),
           _operationSection('Scan types', [
@@ -871,7 +928,18 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
         if (modalities.isEmpty) {
           return 'Select at least one modality.';
         }
+        final portNumber = int.tryParse(port.text.trim());
+        if (adapter != 'essl_ebioserver' &&
+            port.text.trim().isNotEmpty &&
+            (portNumber == null || portNumber < 1 || portNumber > 65535)) {
+          return 'Enter a port from 1 to 65535.';
+        }
         if (adapter == 'essl_ebioserver') {
+          if (encrypted &&
+              webhookPassword.text.isNotEmpty &&
+              webhookPassword.text.length != 32) {
+            return 'Enter a 32-character webhook AES password.';
+          }
           if (serial.text.trim().isEmpty) {
             return 'Serial number is required for eSSL eBioServer.';
           }
@@ -892,43 +960,207 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
         return null;
       },
       saveLabel: device == null ? 'Connect device' : 'Save changes',
-      controllers: [name, serial, serverUrl, username, password, locationCode],
+      controllers: [
+        name,
+        vendor,
+        model,
+        firmware,
+        serial,
+        host,
+        port,
+        serverUrl,
+        username,
+        password,
+        locationCode,
+        webhookPassword,
+      ],
+      onSave: () async {
+        final resolvedVendor = [
+          vendor.text.trim(),
+          (adapters[adapter] as Map?)?['vendor']?.toString() ?? '',
+          'Generic',
+        ].firstWhere((value) => value.isNotEmpty);
+        final payload = <String, dynamic>{
+          'name': name.text.trim(),
+          'vendor': resolvedVendor,
+          'model': model.text.trim().isEmpty ? null : model.text.trim(),
+          'firmware_version': firmware.text.trim().isEmpty
+              ? null
+              : firmware.text.trim(),
+          'serial_number': serial.text.trim().isEmpty
+              ? null
+              : serial.text.trim(),
+          'modalities': modalities.toList(),
+          'configuration': <String, dynamic>{
+            if (host.text.trim().isNotEmpty && adapter != 'essl_ebioserver')
+              'host': host.text.trim(),
+            if (port.text.trim().isNotEmpty && adapter != 'essl_ebioserver')
+              'port': int.parse(port.text.trim()),
+            if (serverUrl.text.trim().isNotEmpty)
+              'server_url': serverUrl.text.trim(),
+            if (username.text.trim().isNotEmpty)
+              'username': username.text.trim(),
+            if (password.text.isNotEmpty) 'password': password.text,
+            if (adapter == 'essl_ebioserver') ...{
+              'location_code': locationCode.text.trim(),
+              'webhook_encryption_enabled': encrypted,
+              if (encrypted && webhookPassword.text.isNotEmpty)
+                'webhook_encryption_password': webhookPassword.text,
+            },
+          },
+        };
+        if (device == null) {
+          credentials = await widget.repository.createBiometricDevice({
+            ...payload,
+            'gym_id': _gymId,
+            'branch_id': branchId,
+            'adapter_key': adapter,
+          });
+        } else {
+          await widget.repository.updateBiometricDevice(
+            _asInt(device['id'])!,
+            payload,
+          );
+        }
+      },
     );
-    if (ok != true || branchId == null) return;
-    final resolvedVendor =
-        [device?['vendor'], (adapters[adapter] as Map?)?['vendor']]
-            .map((v) => v?.toString().trim() ?? '')
-            .firstWhere((v) => v.isNotEmpty, orElse: () => 'Generic');
-    final payload = <String, dynamic>{
-      'name': name.text.trim(),
-      'vendor': resolvedVendor,
-      'branch_id': branchId,
-      'serial_number': serial.text.trim().isEmpty ? null : serial.text.trim(),
-      'adapter_key': adapter,
-      'modalities': modalities.toList(),
-      if (adapter == 'essl_ebioserver')
-        'configuration': <String, dynamic>{
-          'server_url': serverUrl.text.trim(),
-          'username': username.text.trim(),
-          if (password.text.trim().isNotEmpty) 'password': password.text.trim(),
-          'location_code': locationCode.text.trim(),
-        },
+    if (ok != true || !mounted) return;
+    if (device == null) await _showDeviceSetup(credentials);
+    if (mounted) await _load();
+  }
+
+  Future<void> _showDeviceSetup(Map<String, dynamic> data) async {
+    final device = Map<String, dynamic>.from(data['device'] as Map? ?? data);
+    final setup = Map<String, dynamic>.from(
+      device['setup'] as Map? ?? const {},
+    );
+    final instructions = _deviceData['device_instructions'] as Map?;
+    final adapter =
+        (_deviceData['adapters'] as Map?)?[device['adapter_key']] as Map?;
+    final guide = instructions?['${device['id']}'] ?? adapter?['instructions'];
+    final secret = data['device_secret'];
+    final webhook = data['ebioserver_webhook_url'];
+    final fields = <String, Object?>{
+      if (webhook != null) 'eBioServer webhook URL': webhook,
+      if (webhook == null) 'Device token (X-GymAtlas-Device-Token)': secret,
+      'Webhook AES password': data['ebioserver_webhook_encryption_password'],
+      if (webhook == null)
+        'Webhook URL template': setup['webhook_url_template'],
+      'Event endpoint':
+          setup['event_endpoint'] ??
+          (webhook == null ? data['event_endpoint'] : null),
+      'Heartbeat endpoint': setup['heartbeat_endpoint'],
+      'Commands endpoint': setup['commands_endpoint'],
+      'Device UUID': device['uuid'],
     };
-    if (device == null) payload['gym_id'] = _gymId;
-    await _mutate(() async {
-      if (device == null) {
-        final result = await widget.repository.createBiometricDevice(payload);
-        await _showSecret(
-          result['device_secret']?.toString(),
-          'Save this device secret',
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) => MemberTaskSheet(
+        title: 'Device setup',
+        sections: [
+          if (secret != null)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text(
+                'Copy the credentials now. They are shown only once.',
+              ),
+            ),
+          if (guide != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(guide.toString()),
+            ),
+          for (final field in fields.entries.where(
+            (field) => field.value != null,
+          ))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: MemberSheetPanel(
+                title: field.key,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SelectableText(field.value.toString()),
+                    TextButton.icon(
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: field.value.toString()),
+                        );
+                        if (sheetContext.mounted) {
+                          ScaffoldMessenger.of(sheetContext).showSnackBar(
+                            SnackBar(content: Text('${field.key} copied.')),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.copy_outlined),
+                      label: Text('Copy ${field.key}'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+        footer: GradientButton(
+          label: 'Done',
+          onPressed: () => Navigator.pop(sheetContext),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _selectMemberForDevice(Map<String, dynamic> device) async {
+    final deviceId = _asInt(device['id']);
+    if (deviceId == null) return;
+    Future<PaginatedResponse<AttendanceMember>> load() =>
+        widget.repository.fetchCollection(
+          '/gym/members',
+          perPage: 100,
+          queryParameters: {'branch_id': _asInt(device['branch_id'])},
         );
-      } else {
-        await widget.repository.updateBiometricDevice(
-          (device['id'] as num).toInt(),
-          payload,
-        );
-      }
-    });
+    var request = load();
+    final memberId = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, update) => AttendanceSheetFrame(
+          title: 'Select member for terminal',
+          child: FutureBuilder<PaginatedResponse<AttendanceMember>>(
+            future: request,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const LoadingState(label: 'Loading branch members…');
+              }
+              if (snapshot.hasError) {
+                return ErrorState(
+                  message: userFacingError(snapshot.error!),
+                  onRetry: () => update(() => request = load()),
+                );
+              }
+              return AttendanceMemberList(
+                members: snapshot.data?.items ?? const [],
+                onSelected: (member) => Navigator.pop(
+                  sheetContext,
+                  attendanceRecordId(member['id']),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    if (!mounted || memberId == null) return;
+    await showMemberBiometricEnrollment(
+      context,
+      repository: widget.repository,
+      memberId: memberId,
+      deviceId: deviceId,
+    );
+    if (mounted) await _load();
   }
 
   Future<void> _editHub([Map<String, dynamic>? hub]) async {
@@ -1017,6 +1249,7 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
     String? Function()? validate,
     String saveLabel = 'Save changes',
     List<ChangeNotifier> controllers = const [],
+    Future<void> Function()? onSave,
   }) {
     if (_isEvents || _isDevices) {
       return _operationTaskSheet(
@@ -1026,6 +1259,7 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
         validate,
         controllers,
         saveLabel,
+        onSave,
       );
     }
     String? validationError;
@@ -1131,19 +1365,24 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
     String? Function()? validate,
     List<ChangeNotifier> controllers,
     String saveLabel,
+    Future<void> Function()? onSave,
   ) {
     String? error;
+    var saving = false;
     return showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       clipBehavior: Clip.antiAlias,
+      isDismissible: onSave == null,
+      enableDrag: onSave == null,
       builder: (sheetContext) => DisposableControllerScope(
         controllers: controllers,
         child: StatefulBuilder(
           builder: (context, update) => MemberTaskSheet(
             title: title,
+            busy: saving,
             sections: [
               if (subtitle.isNotEmpty) ...[
                 Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
@@ -1152,7 +1391,7 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
               ...fields(context, update).map(
                 (field) => Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: field,
+                  child: AbsorbPointer(absorbing: saving, child: field),
                 ),
               ),
             ],
@@ -1174,14 +1413,33 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
                   label: saveLabel,
                   icon: Icons.check_rounded,
                   expanded: true,
-                  onPressed: () {
-                    final issue = validate?.call();
-                    if (issue != null) {
-                      update(() => error = issue);
-                    } else {
-                      Navigator.pop(sheetContext, true);
-                    }
-                  },
+                  loading: saving,
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final issue = validate?.call();
+                          if (issue != null) {
+                            update(() => error = issue);
+                            return;
+                          }
+                          update(() {
+                            error = null;
+                            saving = true;
+                          });
+                          try {
+                            await onSave?.call();
+                            if (sheetContext.mounted) {
+                              Navigator.pop(sheetContext, true);
+                            }
+                          } catch (failure) {
+                            if (sheetContext.mounted) {
+                              update(() {
+                                saving = false;
+                                error = userFacingError(failure);
+                              });
+                            }
+                          }
+                        },
                 ),
               ],
             ),
@@ -1268,7 +1526,7 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
     int? memberId;
     var resolving = false;
     String? error;
-    final mapped = await showModalBottomSheet<bool>(
+    final mapped = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -1342,13 +1600,13 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
                                       error = null;
                                     });
                                     try {
-                                      await widget.repository
+                                      final result = await widget.repository
                                           .resolveBiometricDeviceEvent(
                                             eventId,
                                             memberId: selected,
                                           );
                                       if (sheetContext.mounted) {
-                                        Navigator.pop(sheetContext, true);
+                                        Navigator.pop(sheetContext, result);
                                       }
                                     } catch (failure) {
                                       if (sheetContext.mounted) {
@@ -1371,15 +1629,22 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
         ),
       ),
     );
-    if (mapped == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Biometric scan mapped to member.')),
-      );
+    if (mapped != null && mounted) {
+      final status = mapped['status']?.toString();
+      final message = status == 'accepted'
+          ? 'Member linked and attendance recorded.'
+          : (status == null
+                ? 'Biometric scan mapped to member.'
+                : 'Member linked. Attendance result: ${_label(status)}.');
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
       await _load();
     }
   }
 
   Future<void> _mutate(Future<void> Function() action) async {
+    if (!mounted || _saving) return;
     setState(() => _saving = true);
     try {
       await action();
@@ -1821,8 +2086,14 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
             (label: 'Serial number', value: '$serial'),
           if (item['member_links_count'] case final count?)
             (label: 'Linked members', value: '$count'),
+          if (item['model'] case final model?)
+            (label: 'Model', value: '$model'),
+          if (item['firmware_version'] case final firmware?)
+            (label: 'Firmware', value: '$firmware'),
           if (lastSeen != null)
             (label: 'Last seen', value: prettyDateTime(lastSeen)),
+          if (item['last_error'] case final error?)
+            (label: 'Connection error', value: '$error'),
         ],
       ),
       actions: _asInt(item['id']) == null
@@ -1831,6 +2102,10 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
               alignment: WrapAlignment.end,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                TextButton(
+                  onPressed: _saving ? null : () => _showDeviceSetup(item),
+                  child: const Text('Setup'),
+                ),
                 TextButton(
                   onPressed: _saving ? null : () => _editDevice(item),
                   child: const Text('Edit device'),
@@ -1848,6 +2123,11 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
                     const PopupMenuItem(
                       value: 'test',
                       child: Text('Test connection'),
+                    ),
+                  if (item['is_active'] == true)
+                    const PopupMenuItem(
+                      value: 'enroll',
+                      child: Text('Manage member enrollment'),
                     ),
                   const PopupMenuItem(
                     value: 'rotate',
@@ -2147,11 +2427,28 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
       return;
     }
     if (action == 'toggle') {
+      if (_isDevices && item['is_active'] == true) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (_) => const ConfirmationDialog(
+            title: 'Disable this device?',
+            message:
+                'New scans from this terminal will be rejected until it is enabled again.',
+            confirmLabel: 'Disable device',
+            isDestructive: true,
+          ),
+        );
+        if (!mounted || confirmed != true) return;
+      }
       await _mutate(
         () => widget.title == 'Smart Attendance'
             ? widget.repository.toggleSmartAttendanceHub(id)
             : widget.repository.toggleBiometricDevice(id),
       );
+      return;
+    }
+    if (action == 'enroll') {
+      await _selectMemberForDevice(item);
       return;
     }
     if (action == 'rotate') {
@@ -2172,25 +2469,35 @@ class _GymOperationsWorkspaceState extends State<GymOperationsWorkspace> {
         final result = isHub
             ? await widget.repository.rotateSmartAttendanceHubSecret(id)
             : await widget.repository.rotateBiometricDeviceSecret(id);
-        await _showSecret(
-          result['device_secret']?.toString(),
-          'Save the new device secret',
-        );
+        if (!mounted) return;
+        if (isHub) {
+          await _showSecret(
+            result['device_secret']?.toString(),
+            'Save the new device secret',
+          );
+        } else {
+          await _showDeviceSetup(result);
+        }
       });
     }
     if (action == 'test') {
       await _mutate(() async {
-        final result = await widget.repository.testBiometricDeviceConnection(
-          id,
-        );
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                result['message']?.toString() ?? 'Connection test finished.',
-              ),
-            ),
+        try {
+          final result = await widget.repository.testBiometricDeviceConnection(
+            id,
           );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  result['message']?.toString() ?? 'Connection test finished.',
+                ),
+              ),
+            );
+          }
+        } catch (error) {
+          if (mounted) await _load();
+          rethrow;
         }
       });
     }

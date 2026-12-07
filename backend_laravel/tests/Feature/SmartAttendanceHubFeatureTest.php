@@ -391,7 +391,7 @@ class SmartAttendanceHubFeatureTest extends TestCase
             'type' => NotificationType::SmartAttendanceCheckIn->value,
         ]);
 
-        $this->travel(6)->hours();
+        $this->travel(2)->hours();
         $nextWindow = $this->actingAs($member, 'sanctum')->postJson('/api/member/attendance/smart-check-in', [
             'hub_public_id' => $create->json('data.hub.public_id'),
             'protocol_version' => 1,
@@ -413,8 +413,8 @@ class SmartAttendanceHubFeatureTest extends TestCase
             ->assertCreated();
         $this->markHubOnline((int) $create->json('data.hub.id'));
         $headers = ['X-Gym-Id' => (string) $gym->id, 'X-Branch-Id' => (string) $branch->id];
-        $firstPresence = now()->subHours(3)->startOfSecond();
-        $lastPresence = now()->subHours(2)->subMinute()->startOfSecond();
+        $firstPresence = now()->subMinutes(90)->startOfSecond();
+        $lastPresence = now()->subMinutes(60)->startOfSecond();
 
         $checkIn = $this->actingAs($member, 'sanctum')->postJson('/api/member/attendance/smart-check-in', [
             'hub_public_id' => $create->json('data.hub.public_id'),
@@ -427,11 +427,13 @@ class SmartAttendanceHubFeatureTest extends TestCase
             'detected_at' => $lastPresence->toIso8601String(),
         ], $headers)->assertOk();
 
-        $this->artisan('attendance:finalize-smart-visits')->assertSuccessful();
-        $this->assertDatabaseHas('attendance_logs', [
-            'id' => $checkIn->json('data.attendance.id'),
-            'checked_out_at' => $lastPresence->format('Y-m-d H:i:s'),
-        ]);
+        $this->actingAs($member, 'sanctum')->postJson('/api/member/attendance/smart-check-out', [
+            'attendance_log_id' => $checkIn->json('data.attendance.id'),
+            'last_presence_at' => $lastPresence->toIso8601String(),
+        ], $headers)
+            ->assertOk()
+            ->assertJsonPath('data.attendance.checked_out_at', $lastPresence->toIso8601String())
+            ->assertJsonPath('data.attendance.checkout_source', 'smart_attendance');
 
         $returnPresence = now()->startOfSecond();
         $this->actingAs($member, 'sanctum')->postJson('/api/member/attendance/smart-check-in', [
@@ -451,7 +453,7 @@ class SmartAttendanceHubFeatureTest extends TestCase
             ->assertJsonPath('data.attendance.checked_out_at', $returnPresence->toIso8601String());
     }
 
-    public function test_ios_beacon_visit_uses_hub_id_and_waits_for_exit(): void
+    public function test_ios_beacon_visit_uses_hub_id_and_waits_for_exit_within_two_hours(): void
     {
         [$owner, $member, $gym, $branch] = $this->makeGymScope();
         $create = $this->actingAs($owner, 'sanctum')
@@ -464,7 +466,7 @@ class SmartAttendanceHubFeatureTest extends TestCase
         $hubId = (int) $create->json('data.hub.id');
         $this->markHubOnline($hubId);
         $headers = ['X-Gym-Id' => (string) $gym->id, 'X-Branch-Id' => (string) $branch->id];
-        $entry = now()->subHours(3)->startOfSecond();
+        $entry = now()->subMinutes(90)->startOfSecond();
 
         $checkIn = $this->actingAs($member, 'sanctum')
             ->postJson('/api/member/attendance/smart-check-in', [

@@ -91,14 +91,18 @@
                 <x-form-select name="status" label="Lifecycle" :selected="$activeFilter ?? request('status')" :options="['' => 'All', 'active' => 'Active', 'expired' => 'Expired', 'expiring-soon' => 'Expiring Soon', 'frozen' => 'Frozen', 'cancelled' => 'Cancelled']" />
                 <x-form-select name="payment_status" label="Payment" :selected="request('payment_status')" :options="['' => 'All payments', 'paid' => 'Paid', 'partial' => 'Partial', 'unpaid' => 'Unpaid', 'overdue' => 'Overdue']" />
                 <x-form-select name="billing_period" label="Cadence" :selected="request('billing_period')" :options="['' => 'All cadence'] + $billingPeriods->mapWithKeys(fn ($period) => [$period => str($period)->replace('_', ' ')->title()])->all()" />
-                <div class="flex items-end gap-2">
-                    <label class="flex w-full items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                <div class="flex flex-wrap items-end gap-2">
+                    <label class="flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
                         <input type="checkbox" name="custom_fee_only" value="1" @checked(request()->boolean('custom_fee_only'))>
                         Custom fee only
                     </label>
-                    <label class="flex w-full items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                    <label class="flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
                         <input type="checkbox" name="due_only" value="1" @checked(request()->boolean('due_only'))>
                         Due only
+                    </label>
+                    <label class="flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                        <input type="checkbox" name="include_renewed" value="1" @checked(request()->boolean('include_renewed'))>
+                        Include renewed
                     </label>
                 </div>
                 <div class="xl:col-span-7 flex flex-wrap gap-2">
@@ -143,6 +147,10 @@
                                         : 'No cadence';
                                     $isExpiredCycle = $membership->status === 'expired'
                                         || ($membership->status === 'active' && $membership->expiry_date && $membership->expiry_date->isPast());
+                                    $isSupersededExpired = $isExpiredCycle && (
+                                        $membership->renewed_by_membership_id !== null
+                                        || (bool) $membership->getAttribute('has_newer_operational_cycle')
+                                    );
                                 @endphp
                                 <tr>
                                     <td>
@@ -203,9 +211,14 @@
                                     </td>
                                     <td>
                                         <div class="flex min-w-[10rem] flex-wrap gap-1.5">
-                                            <x-status-badge :label="ucfirst((string) $membership->status)" :tone="match((string) $membership->status) { 'active' => 'success', 'frozen' => 'warning', 'cancelled' => 'danger', 'expired' => 'neutral', default => 'info' }" />
-                                            @if ($membership->expiry_date && $membership->expiry_date->isPast() && $membership->status === 'active')
-                                                <x-status-badge label="Expired by date" tone="danger" />
+                                            @if ($isSupersededExpired)
+                                                <x-status-badge label="Renewed" tone="info" />
+                                                <x-status-badge label="Past cycle" tone="neutral" />
+                                            @else
+                                                <x-status-badge :label="ucfirst((string) $membership->status)" :tone="match((string) $membership->status) { 'active' => 'success', 'frozen' => 'warning', 'cancelled' => 'danger', 'expired' => 'neutral', default => 'info' }" />
+                                                @if ($membership->expiry_date && $membership->expiry_date->isPast() && $membership->status === 'active')
+                                                    <x-status-badge label="Expired by date" tone="danger" />
+                                                @endif
                                             @endif
                                         </div>
                                     </td>
@@ -219,7 +232,7 @@
                                             @if ($canCollectPayments && (float) $membership->due_amount > 0 && $membership->status !== 'cancelled')
                                                 <x-action-button as="a" variant="secondary" href="{{ route('web.gym.payments.create', array_merge(request()->only(['gym', 'branch']), ['member_membership_id' => $membership->id])) }}">Collect</x-action-button>
                                             @endif
-                                            @if ($canManageMemberships)
+                                            @if ($canManageMemberships && ! $isSupersededExpired)
                                                 @if ($isExpiredCycle || $membership->status === 'cancelled')
                                                     <x-action-button as="a" href="{{ route('web.gym.memberships.show', ['membership' => $membership->id, ...request()->only(['gym', 'branch']), 'flow' => 'lifecycle', 'action' => 'renew']).'#renew-membership' }}">Renew</x-action-button>
                                                 @endif

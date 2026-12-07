@@ -1103,10 +1103,24 @@ class _AttendanceHistoryRow extends StatelessWidget {
       if (method.isNotEmpty) method,
     ].join(' • ');
     final checkedInAt = _formatDateTime(entry['checked_in_at']);
+    final windowEndRaw = entry['attendance_window_ends_at']?.toString() ?? '';
+    final checkedInRaw = entry['checked_in_at']?.toString() ?? '';
+    final windowEnd = windowEndRaw.isNotEmpty
+        ? DateTime.tryParse(windowEndRaw)?.toUtc()
+        : (checkedInRaw.isNotEmpty
+              ? DateTime.tryParse(checkedInRaw)
+                    ?.toUtc()
+                    .add(const Duration(hours: 2))
+              : null);
+    final isStillInWindow =
+        windowEnd != null && windowEnd.isAfter(DateTime.now().toUtc());
+    final isSystemAuto =
+        entry['checkout_source'] == 'system_auto' ||
+        entry['auto_checked_out'] == true;
     final checkedOutAt = entry['checked_out_at'] != null
-        ? _formatDateTime(entry['checked_out_at'])
-        : entry['check_in_method'] == 'smart_attendance'
-        ? 'Active visit'
+        ? '${_formatDateTime(entry['checked_out_at'])}${isSystemAuto ? ' (Auto)' : ''}'
+        : isStillInWindow
+        ? 'In gym'
         : 'Not recorded';
 
     return Semantics(

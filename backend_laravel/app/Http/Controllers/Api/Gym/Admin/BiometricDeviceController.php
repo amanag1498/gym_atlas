@@ -133,11 +133,13 @@ class BiometricDeviceController extends Controller
     public function member(Request $request, User $member)
     {
         [$gym, $profile] = $this->profile($request, $member);
-        $links = $profile->biometricMemberLinks()->with('device.branch')->latest()->get();
+        $branchIds = $this->scope->branchesQuery($request->user())->where('gym_id', $gym->id)->pluck('branches.id');
+        $links = $profile->biometricMemberLinks()->whereIn('branch_id', $branchIds)->with('device.branch')->latest()->get();
 
         return $this->success([
             'member_id' => $member->id,
             'gym_id' => $gym->id,
+            'branch_id' => $profile->branch_id,
             'links' => $links->map(fn (BiometricMemberLink $link): array => $this->linkPayload($link)),
         ], 'Member biometric setup fetched successfully.');
     }
@@ -177,6 +179,9 @@ class BiometricDeviceController extends Controller
             'device' => $this->devicePayload($device->fresh(['branch'])),
             'device_secret' => $secret,
             'event_endpoint' => url("/api/biometric/devices/{$device->uuid}/events"),
+            'ebioserver_webhook_url' => $device->adapter_key === 'essl_ebioserver'
+                ? url("/api/integrations/essl/ebioserver/{$device->uuid}/{$secret}")
+                : null,
         ], 'Device secret rotated. Update the connector immediately.');
     }
 
@@ -245,6 +250,7 @@ class BiometricDeviceController extends Controller
         $link->loadMissing(['branch', 'memberProfile.user', 'device']);
         [$gym, $profile] = $this->profile($request, $link->memberProfile->user);
         abort_unless((int) $link->gym_id === (int) $gym->id && (int) $link->member_profile_id === (int) $profile->id, 404);
+        abort_unless($this->scope->canAccessBranch($request->user(), $link->branch_id), 404);
 
         return [$gym, $profile];
     }
@@ -272,6 +278,21 @@ class BiometricDeviceController extends Controller
             'last_event_at' => $device->last_event_at?->toIso8601String(),
             'connector_version' => $device->connector_version,
             'clock_skew_seconds' => $device->clock_skew_seconds,
+            'configuration' => [
+                'host' => data_get($device->configuration, 'host'),
+                'port' => data_get($device->configuration, 'port'),
+                'server_url' => data_get($device->configuration, 'server_url'),
+                'username' => data_get($device->configuration, 'username'),
+                'location_code' => data_get($device->configuration, 'location_code'),
+                'webhook_encryption_enabled' => (bool) data_get($device->configuration, 'webhook_encryption_enabled'),
+            ],
+            'setup' => $device->adapter_key === 'essl_ebioserver' ? [
+                'webhook_url_template' => url("/api/integrations/essl/ebioserver/{$device->uuid}").'/{SECRET}',
+            ] : [
+                'event_endpoint' => url("/api/biometric/devices/{$device->uuid}/events"),
+                'heartbeat_endpoint' => url("/api/biometric/devices/{$device->uuid}/heartbeat"),
+                'commands_endpoint' => url("/api/biometric/devices/{$device->uuid}/commands"),
+            ],
             'last_error' => $device->last_error,
         ];
     }
@@ -283,6 +304,7 @@ class BiometricDeviceController extends Controller
             'device_name' => $link->device?->name, 'external_user_id' => $link->external_user_id,
             'modalities' => $link->modalities, 'enrollment_method' => $link->enrollment_method,
             'status' => $link->status, 'sync_error' => $link->sync_error,
+            'device_instructions' => $link->device ? $this->enrollments->instructions($link->device) : null,
             'enrolled_at' => $link->enrolled_at?->toIso8601String(),
             'last_synced_at' => $link->last_synced_at?->toIso8601String(),
         ];

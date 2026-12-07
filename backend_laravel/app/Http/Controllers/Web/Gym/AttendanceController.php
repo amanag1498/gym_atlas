@@ -48,6 +48,7 @@ class AttendanceController extends Controller
         $this->gymWebPanelService->assertPermission($request, PermissionName::AttendanceView->value, $gym);
         $this->assertAttendanceViewAccess($request, $gym, $request->integer('branch_id') ?: null);
         $branchIds = $this->gymWebPanelService->selectedBranchIds($request, $gym);
+        $this->attendanceService->autoCheckoutExpiredVisits($gym->id, $branchIds);
         $query = $this->buildAttendanceQuery($request, $gym, $branchIds);
         $summaryQuery = clone $query;
         $dailyTrend = $this->dailyTrend($gym->id, $branchIds);
@@ -69,7 +70,7 @@ class AttendanceController extends Controller
         if ($request->string('export')->toString() === 'csv') {
             return $this->csvStreamService->download(
                 'gym-attendance-'.$gym->id.'-'.now()->format('Ymd-His').'.csv',
-                ['Member', 'Branch', 'Check-in Method', 'Checked In At', 'Checked Out At', 'Duration Minutes', 'Checked In By', 'Notes', 'Source Device'],
+                ['Member', 'Branch', 'Check-in Method', 'Checked In At', 'Checked Out At', 'Duration Minutes', 'Checked In By', 'Notes', 'Source Device', 'Checkout Source'],
                 (clone $query)->latest('checked_in_at')->get()->map(fn (AttendanceLog $log) => [
                     $log->member?->name ?? '',
                     $log->branch?->name ?? '',
@@ -82,6 +83,7 @@ class AttendanceController extends Controller
                     $log->checkedInByUser?->name ?? 'System',
                     $log->notes ?? '',
                     $log->source_device ?? '',
+                    $log->checkout_source ?? '',
                 ]),
             );
         }
@@ -293,17 +295,36 @@ class AttendanceController extends Controller
         }
 
         $before = $attendanceLog->toArray();
-        $checkoutAt = now();
-        if ($attendanceLog->attendance_window_ends_at?->lt($checkoutAt)) {
-            $checkoutAt = $attendanceLog->attendance_window_ends_at;
-        }
+        $windowEnd = $attendanceLog->attendance_window_ends_at
+            ?: $this->attendanceService->resolveWindowEndsAt($attendanceLog->checked_in_at);
+        $now = now();
 
-        $attendanceLog->forceFill([
-            'checked_out_at' => $checkoutAt,
-            'last_presence_at' => $attendanceLog->check_in_method === 'smart_attendance'
-                ? $checkoutAt
-                : $attendanceLog->last_presence_at,
-        ])->save();
+        if ($windowEnd->lte($now)) {
+            $attendanceLog->forceFill([
+                'attendance_window_ends_at' => $windowEnd,
+                'checked_out_at' => $windowEnd,
+                'checkout_source' => AttendanceService::CHECKOUT_SOURCE_SYSTEM_AUTO,
+                'checked_out_by' => null,
+            ])->save();
+        } else {
+            $checkoutAt = $now;
+            if ($checkoutAt->lt($attendanceLog->checked_in_at)) {
+                $checkoutAt = $attendanceLog->checked_in_at;
+            }
+            if ($checkoutAt->gt($windowEnd)) {
+                $checkoutAt = $windowEnd;
+            }
+
+            $attendanceLog->forceFill([
+                'attendance_window_ends_at' => $windowEnd,
+                'checked_out_at' => $checkoutAt,
+                'checkout_source' => AttendanceService::CHECKOUT_SOURCE_MANUAL,
+                'checked_out_by' => $request->user()?->id,
+                'last_presence_at' => $attendanceLog->check_in_method === 'smart_attendance'
+                    ? $checkoutAt
+                    : $attendanceLog->last_presence_at,
+            ])->save();
+        }
 
         $this->auditLogService->log(
             event: 'web.gym.attendance.checked_out',
@@ -595,9 +616,7 @@ class AttendanceController extends Controller
     }
 
     /**
-     * Open visits are limited to the six-hour attendance window. Smart
-     * Attendance visits also require a presence update within the last two
-     * hours so a delayed finalizer never inflates live occupancy.
+     * Open visits are limited to the two-hour attendance window.
      *
      * @param  list<int>  $branchIds
      * @return Collection<int, AttendanceLog>
@@ -608,15 +627,7 @@ class AttendanceController extends Controller
             ->with(['member', 'branch', 'smartAttendanceHub'])
             ->where('gym_id', $gymId)
             ->whereIn('branch_id', $branchIds)
-            ->whereNull('checked_out_at')
-            ->where('checked_in_at', '>=', now()->subHours(6))
-            ->where(function ($query): void {
-                $query->where('check_in_method', '!=', 'smart_attendance')
-                    ->orWhere(function ($smart): void {
-                        $smart->where('check_in_method', 'smart_attendance')
-                            ->where('last_presence_at', '>', now()->subHours(2));
-                    });
-            })
+            ->currentlyInGym()
             ->latest('checked_in_at')
             ->get()
             ->unique('member_id')

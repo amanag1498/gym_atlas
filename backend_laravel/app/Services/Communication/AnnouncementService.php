@@ -36,7 +36,7 @@ class AnnouncementService
 
             $this->assertAnnouncementScope($actor, $data['audience_type'], $gym, $branch, $data['member_ids'] ?? []);
 
-            $sendAt = isset($data['send_at']) ? now()->parse($data['send_at']) : now();
+            $sendAt = isset($data['send_at']) ? now()->parse($data['send_at'])->setTimezone(config('app.timezone')) : now();
             $isScheduled = $sendAt->isFuture();
             $announcement = Announcement::query()->create([
                 'gym_id' => $gym?->id,
@@ -293,8 +293,11 @@ class AnnouncementService
         }
 
         if ($memberIds !== []) {
-            $accessibleMemberIds = $this->accessibleMemberProfiles($gym, $branch)
-                ->whereIn('user_id', $memberIds)
+            $profiles = $this->accessibleMemberProfiles($gym, $branch);
+            if ($actor->active_role === RoleName::GymStaff->value) {
+                $this->restrictToActorBranches($profiles, $actor, $gym);
+            }
+            $accessibleMemberIds = $profiles->whereIn('user_id', $memberIds)
                 ->pluck('user_id')
                 ->map(fn ($id): int => (int) $id)
                 ->all();
@@ -306,16 +309,16 @@ class AnnouncementService
             }
         }
 
-        if ($actor->active_role === RoleName::BranchManager->value && ! $branch) {
-            throw ValidationException::withMessages([
-                'branch_id' => ['Branch managers can notify only their own branch.'],
-            ]);
-        }
-
         if ($actor->active_role === RoleName::BranchManager->value
             && $audienceType === AnnouncementAudienceType::GymWide->value) {
             throw ValidationException::withMessages([
                 'audience_type' => ['Branch managers cannot send gym-wide announcements.'],
+            ]);
+        }
+
+        if ($actor->active_role === RoleName::BranchManager->value && ! $branch) {
+            throw ValidationException::withMessages([
+                'branch_id' => ['Branch managers can notify only their own branch.'],
             ]);
         }
 
@@ -332,6 +335,25 @@ class AnnouncementService
                 ]);
             }
         }
+    }
+
+    public function recipientOptions(User $actor, Gym $gym, ?Branch $branch): Builder
+    {
+        $profiles = $this->accessibleMemberProfiles($gym, $branch);
+        if (in_array($actor->active_role, [RoleName::BranchManager->value, RoleName::GymStaff->value, RoleName::Trainer->value], true)) {
+            $this->restrictToActorBranches($profiles, $actor, $gym);
+        }
+        if ($actor->active_role === RoleName::Trainer->value) {
+            $profiles->where('assigned_trainer_user_id', $actor->id);
+        }
+
+        return User::query()->whereIn('id', $profiles->select('user_id'))->orderBy('name')->orderBy('id');
+    }
+
+    private function restrictToActorBranches(Builder $profiles, User $actor, Gym $gym): void
+    {
+        $branchIds = $this->scopeResolver->branchesQuery($actor)->where('gym_id', $gym->id)->select('branches.id');
+        $profiles->whereIn('branch_id', $branchIds);
     }
 
     private function resolveRecipients(User $actor, string $audienceType, ?Gym $gym, ?Branch $branch, array $memberIds): Collection

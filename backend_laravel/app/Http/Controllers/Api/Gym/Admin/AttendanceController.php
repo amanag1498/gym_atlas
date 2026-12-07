@@ -44,12 +44,18 @@ class AttendanceController extends Controller
         $gym = $this->resolveGym($request);
         $scopedBranch = $this->scopeResolver->resolveBranch($request, false);
         $this->assertAttendanceViewAccess($request, $gym, $scopedBranch?->id);
+        $accessibleBranchIds = $this->accessibleBranchIds($request, $gym);
+        $targetBranchId = $request->integer('branch_id') ?: $scopedBranch?->id;
+        $this->attendanceService->autoCheckoutExpiredVisits(
+            $gym->id,
+            $targetBranchId ? [$targetBranchId] : $accessibleBranchIds,
+        );
         $searchInput = trim($request->string('member_search')->toString() ?: $request->string('search')->toString());
         $query = AttendanceLog::query()
             ->with(['member', 'checkedInByUser', 'branch'])
             ->where('gym_id', $gym->id)
-            ->whereIn('branch_id', $this->accessibleBranchIds($request, $gym))
-            ->when($request->filled('branch_id') || $scopedBranch, fn ($builder) => $builder->where('branch_id', $request->integer('branch_id') ?: $scopedBranch?->id))
+            ->whereIn('branch_id', $accessibleBranchIds)
+            ->when($request->filled('branch_id') || $scopedBranch, fn ($builder) => $builder->where('branch_id', $targetBranchId))
             ->when($request->filled('member_id'), fn ($builder) => $builder->where('member_id', $request->integer('member_id')))
             ->when($request->filled('check_in_method'), fn ($builder) => $builder->where('check_in_method', $request->string('check_in_method')))
             ->when($searchInput !== '', function ($builder) use ($searchInput): void {
@@ -78,6 +84,7 @@ class AttendanceController extends Controller
         $branch = $this->scopeResolver->resolveBranch($request);
         $this->assertAttendanceViewAccess($request, $gym, $branch?->id);
         $scopedBranchIds = $branch ? [(int) $branch->id] : $this->accessibleBranchIds($request, $gym);
+        $this->attendanceService->autoCheckoutExpiredVisits($gym->id, $scopedBranchIds);
 
         [$dayStart, $dayEnd] = $this->attendanceService->localDayBounds($gym, $branch);
         $query = AttendanceLog::query()
@@ -151,17 +158,36 @@ class AttendanceController extends Controller
         }
 
         $before = $attendanceLog->toArray();
-        $checkoutAt = now();
-        if ($attendanceLog->attendance_window_ends_at?->lt($checkoutAt)) {
-            $checkoutAt = $attendanceLog->attendance_window_ends_at;
-        }
+        $windowEnd = $attendanceLog->attendance_window_ends_at
+            ?: $this->attendanceService->resolveWindowEndsAt($attendanceLog->checked_in_at);
+        $now = now();
 
-        $attendanceLog->forceFill([
-            'checked_out_at' => $checkoutAt,
-            'last_presence_at' => $attendanceLog->check_in_method === 'smart_attendance'
-                ? $checkoutAt
-                : $attendanceLog->last_presence_at,
-        ])->save();
+        if ($windowEnd->lte($now)) {
+            $attendanceLog->forceFill([
+                'attendance_window_ends_at' => $windowEnd,
+                'checked_out_at' => $windowEnd,
+                'checkout_source' => AttendanceService::CHECKOUT_SOURCE_SYSTEM_AUTO,
+                'checked_out_by' => null,
+            ])->save();
+        } else {
+            $checkoutAt = $now;
+            if ($checkoutAt->lt($attendanceLog->checked_in_at)) {
+                $checkoutAt = $attendanceLog->checked_in_at;
+            }
+            if ($checkoutAt->gt($windowEnd)) {
+                $checkoutAt = $windowEnd;
+            }
+
+            $attendanceLog->forceFill([
+                'attendance_window_ends_at' => $windowEnd,
+                'checked_out_at' => $checkoutAt,
+                'checkout_source' => AttendanceService::CHECKOUT_SOURCE_MANUAL,
+                'checked_out_by' => $request->user()?->id,
+                'last_presence_at' => $attendanceLog->check_in_method === 'smart_attendance'
+                    ? $checkoutAt
+                    : $attendanceLog->last_presence_at,
+            ])->save();
+        }
 
         $this->auditLogService->log(
             event: 'gym.attendance.checked_out',
@@ -450,6 +476,8 @@ class AttendanceController extends Controller
             'Member not found in accessible scope.'
         );
 
+        $this->attendanceService->autoCheckoutExpiredVisits($gym->id, $accessibleBranchIds, $member->id);
+
         $query = AttendanceLog::query()
             ->with(['checkedInByUser', 'branch'])
             ->where('gym_id', $gym->id)
@@ -588,15 +616,7 @@ class AttendanceController extends Controller
             ->with(['member', 'branch', 'checkedInByUser', 'smartAttendanceHub'])
             ->where('gym_id', $gymId)
             ->whereIn('branch_id', $branchIds)
-            ->whereNull('checked_out_at')
-            ->where('checked_in_at', '>=', now()->subHours(6))
-            ->where(function ($query): void {
-                $query->where('check_in_method', '!=', 'smart_attendance')
-                    ->orWhere(function ($smart): void {
-                        $smart->where('check_in_method', 'smart_attendance')
-                            ->where('last_presence_at', '>', now()->subHours(2));
-                    });
-            })
+            ->currentlyInGym()
             ->latest('checked_in_at')
             ->get()
             ->unique('member_id')

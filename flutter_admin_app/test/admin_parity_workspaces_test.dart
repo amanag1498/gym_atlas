@@ -1711,11 +1711,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Device roster'), findsOneWidget);
     expect(find.text('Front Desk Terminal'), findsOneWidget);
+    await tester.tap(find.text('Setup'));
+    await tester.pumpAndSettle();
+    expect(find.text('Device setup'), findsOneWidget);
+    expect(find.text('https://gym.test/api/biometric/devices/demo/events'), findsOneWidget);
+    await tester.tap(find.text('Done').hitTestable());
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Edit device'));
     await tester.pumpAndSettle();
     expect(find.text('Device details'), findsOneWidget);
     expect(find.text('Scan types'), findsWidgets);
     await tester.tap(find.byTooltip('Close edit biometric device'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Actions for Front Desk Terminal'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage member enrollment'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Meera Booking').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Prepare enrollment').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(repo.enrollment, (91, 201, 'fingerprint'));
+    expect(find.text('Waiting for capture'), findsOneWidget);
+    await tester.tap(find.text('Confirm capture').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm enrollment').hitTestable());
+    await tester.pumpAndSettle();
+    expect(repo.confirmedEnrollment, 401);
+    expect(find.text('Enrolled'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close member biometrics'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Connect device').hitTestable());
+    await tester.pumpAndSettle();
+    final setupForm = find.byType(BottomSheet);
+    await tester.enterText(find.widgetWithText(TextField, 'Device name *'), 'Secondary terminal');
+    await tester.tap(find.descendant(of: setupForm, matching: find.text('Connect device')).hitTestable());
+    await tester.pumpAndSettle();
+    expect(repo.createdDevice?['name'], 'Secondary terminal');
+    expect(find.text('Device token (X-GymAtlas-Device-Token)'), findsOneWidget);
+    expect(find.text('one-time-test-token'), findsOneWidget);
+    await tester.tap(find.text('Done').hitTestable());
     await tester.pumpAndSettle();
 
     await tester.tap(find.bySemanticsLabel('Unmatched tab'));
@@ -2196,38 +2233,31 @@ void main() {
       expect(tester.takeException(), isNull);
 
       expect(find.text('Announcements'), findsOneWidget);
-      expect(find.text('Compose'), findsOneWidget);
       expect(find.text('History (1)'), findsOneWidget);
-      expect(find.text('Create announcement'), findsOneWidget);
-      expect(find.text('2 reachable'), findsOneWidget);
+      expect(find.text('Sunday recovery stretch session'), findsOneWidget);
+      await tester.tap(find.text('New announcement'));
+      await tester.pumpAndSettle();
 
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Title'),
+        find.widgetWithText(TextField, 'Title'),
         'Holiday hours this Sunday',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Message'),
+        find.widgetWithText(TextField, 'Message'),
         'Club opens from 7 AM to 2 PM this Sunday.',
       );
-      await tester.scrollUntilVisible(
-        find.text('Send Announcement'),
-        160,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Send Announcement'));
+      await tester.tap(find.text('Send announcement'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
       expect(repo.lastPublishedAnnouncement?['title'], 'Holiday hours this Sunday');
+      expect(repo.lastPublishedAnnouncement?['branch_id'], isNull);
       expect(find.text('History (2)'), findsOneWidget);
-
-      // Switch to History tab and verify broadcast cards render cleanly.
-      await tester.tap(find.text('History (2)'));
+      await tester.tap(find.text('Holiday hours this Sunday'));
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
-      expect(find.text('Holiday hours this Sunday'), findsOneWidget);
-      expect(find.text('Sunday recovery stretch session'), findsOneWidget);
+      expect(find.text('Club opens from 7 AM to 2 PM this Sunday.'), findsWidgets);
+      await tester.tap(find.byTooltip('Close holiday hours this sunday'));
+      await tester.pumpAndSettle();
 
       // Side Nav Drawer has no filter input, lists Announcements (no Notifications), and navigates back to Overview.
       await tester.tap(find.byTooltip('Open navigation menu'));
@@ -3716,17 +3746,48 @@ void main() {
       expect(find.text('Meera Expiring'), findsOneWidget);
       expect(find.text('Rohan Active'), findsNothing);
 
-      // Filter by Expired tab shows only Kabir Expired.
+      // Filter by Expired tab shows only genuinely unrenewed Kabir Expired (hides Vikram's renewed old cycle).
       await tester.tap(
         find.descendant(of: pillTabs, matching: find.text('Expired')),
       );
       await tester.pumpAndSettle();
       expect(find.text('Kabir Expired'), findsOneWidget);
       expect(find.text('Meera Expiring'), findsNothing);
+      expect(find.text('Vikram Renewed'), findsNothing);
 
       // Back to All -> tap Rohan Active to open detail sheet with commission allocations, then Extend.
       await tester.tap(
         find.descendant(of: pillTabs, matching: find.text('All')),
+      );
+      await tester.pumpAndSettle();
+      final mainScroll = find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Old Monthly Cycle · North Branch'),
+        220,
+        scrollable: mainScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Renewed'), findsOneWidget);
+      await tester.tap(find.text('Old Monthly Cycle · North Branch'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('already been renewed into a newer membership'),
+        findsOneWidget,
+      );
+      expect(find.text('Extend'), findsNothing);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Rohan Active'),
+        -220,
+        scrollable: mainScroll,
       );
       await tester.pumpAndSettle();
       await tester.tap(find.text('Rohan Active'));
@@ -3752,6 +3813,12 @@ void main() {
       expect(repo.extendedPayload, containsPair('extra_days', 15));
 
       // Open Assign membership sheet with AttendanceMemberList picker and submit.
+      await tester.scrollUntilVisible(
+        find.text('Assign membership'),
+        -220,
+        scrollable: mainScroll,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Assign membership'));
       await tester.pumpAndSettle();
       expect(find.byType(AttendanceMemberList), findsOneWidget);
@@ -3771,6 +3838,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(repo.assignedMemberId, 31);
       expect(repo.assignedPayload, containsPair('membership_plan_id', 901));
+      expect(repo.assignedPayload, containsPair('joining_fee_waived', true));
       expect(repo.assignedPayload, containsPair('start_date', repo.dateStr(4)));
       expect(repo.assignedPayload!.containsKey('replace_existing'), isFalse);
 
@@ -4852,6 +4920,50 @@ class _MembershipsWorkspaceTestRepository extends _FakeAdminRepository {
           'membership_plan': {'id': 902, 'name': 'Basic Starter'},
           'branch': {'id': 21, 'name': 'North Branch'},
         },
+        {
+          'id': 504,
+          'gym_id': 10,
+          'branch_id': 21,
+          'member_id': 33,
+          'membership_plan_id': 902,
+          'status': 'expired',
+          'renewed_by_membership_id': 505,
+          'is_renewed': true,
+          'payment_status': 'paid',
+          'start_date': dateStr(-70),
+          'expiry_date': dateStr(-10),
+          'final_payable_amount': 2500,
+          'amount_paid': 2500,
+          'due_amount': 0,
+          'member': {
+            'id': 33,
+            'name': 'Vikram Renewed',
+            'email': 'vikram.renewed@example.com',
+          },
+          'membership_plan': {'id': 902, 'name': 'Old Monthly Cycle'},
+          'branch': {'id': 21, 'name': 'North Branch'},
+        },
+        {
+          'id': 505,
+          'gym_id': 10,
+          'branch_id': 21,
+          'member_id': 33,
+          'membership_plan_id': 901,
+          'status': 'active',
+          'payment_status': 'paid',
+          'start_date': dateStr(-9),
+          'expiry_date': dateStr(21),
+          'final_payable_amount': 4000,
+          'amount_paid': 4000,
+          'due_amount': 0,
+          'member': {
+            'id': 33,
+            'name': 'Vikram Active Cycle',
+            'email': 'vikram.renewed@example.com',
+          },
+          'membership_plan': {'id': 901, 'name': 'Quarterly Gold'},
+          'branch': {'id': 21, 'name': 'North Branch'},
+        },
       ];
       final memberFilter = queryParameters?['member_id'] as int?;
       final filtered = memberFilter == null
@@ -5063,6 +5175,47 @@ class _OperationsRosterTestRepository extends _FakeAdminRepository {
   final pages = <int>[];
   (int, int, String)? attendance;
   (int, int)? mapped;
+  Map<String, dynamic>? createdDevice;
+  (int, int, String)? enrollment;
+  int? confirmedEnrollment;
+
+  @override
+  Future<Map<String, dynamic>> fetchMemberBiometricEnrollments(int memberId) async => {
+    'branch_id': 20,
+    'links': [
+      if (enrollment != null)
+        {
+          'id': 401,
+          'device_name': 'Front Desk Terminal',
+          'external_user_id': '100091',
+          'modalities': ['fingerprint'],
+          'status': confirmedEnrollment == null ? 'pending_capture' : 'enrolled',
+        },
+    ],
+  };
+
+  @override
+  Future<void> requestMemberBiometricEnrollment(int memberId, {
+    required List<int> deviceIds,
+    required List<String> modalities,
+  }) async {
+    enrollment = (memberId, deviceIds.single, modalities.single);
+  }
+
+  @override
+  Future<void> confirmBiometricEnrollment(int linkId) async {
+    confirmedEnrollment = linkId;
+  }
+
+  @override
+  Future<Map<String, dynamic>> createBiometricDevice(Map<String, dynamic> payload) async {
+    createdDevice = payload;
+    return {
+      'device': {'id': 202, 'uuid': 'new-terminal', 'adapter_key': 'generic_manual'},
+      'device_secret': 'one-time-test-token',
+      'event_endpoint': 'https://gym.test/api/biometric/devices/new-terminal/events',
+    };
+  }
 
   @override
   Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
@@ -5133,6 +5286,7 @@ class _OperationsRosterTestRepository extends _FakeAdminRepository {
         'branch_name': 'Downtown Branch', 'is_active': true,
         'adapter_key': 'generic_manual', 'status': 'online',
         'modalities': ['fingerprint'], 'member_links_count': 14,
+        'setup': {'event_endpoint': 'https://gym.test/api/biometric/devices/demo/events'},
       },
     ],
     'recent_events': [

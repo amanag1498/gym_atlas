@@ -32,6 +32,7 @@ class MemberMembership extends Model
         'start_date',
         'expiry_date',
         'status',
+        'renewed_by_membership_id',
         'paused_at',
         'total_paused_days',
         'last_resumed_at',
@@ -152,6 +153,16 @@ class MemberMembership extends Model
         return $this->hasMany(WorkoutPlan::class, 'member_id', 'member_id');
     }
 
+    public function renewedBy(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'renewed_by_membership_id');
+    }
+
+    public function renewedFrom(): HasOne
+    {
+        return $this->hasOne(self::class, 'renewed_by_membership_id');
+    }
+
     public function scopeCurrentFirst(Builder $query): Builder
     {
         return $query
@@ -170,5 +181,34 @@ class MemberMembership extends Model
         return $query
             ->whereDate('start_date', '<=', $expiryDate)
             ->whereDate('expiry_date', '>=', $startDate);
+    }
+
+    public function scopeUnrenewedExpired(Builder $query, ?string $asOfDate = null): Builder
+    {
+        $date = $asOfDate ?? now()->toDateString();
+
+        return $query
+            ->where(function (Builder $builder) use ($date): void {
+                $builder->where('status', 'expired')
+                    ->orWhere(function (Builder $nested) use ($date): void {
+                        $nested->where('status', 'active')
+                            ->whereDate('expiry_date', '<', $date);
+                    });
+            })
+            ->whereNull('renewed_by_membership_id')
+            ->whereNotExists(function ($sub) use ($date): void {
+                $sub->selectRaw('1')
+                    ->from('member_memberships as newer')
+                    ->whereColumn('newer.gym_id', 'member_memberships.gym_id')
+                    ->whereColumn('newer.member_id', 'member_memberships.member_id')
+                    ->whereColumn('newer.id', '!=', 'member_memberships.id')
+                    ->where(function ($op) use ($date): void {
+                        $op->where('newer.status', 'frozen')
+                            ->orWhere(function ($active) use ($date): void {
+                                $active->where('newer.status', 'active')
+                                    ->whereDate('newer.expiry_date', '>=', $date);
+                            });
+                    });
+            });
     }
 }

@@ -109,17 +109,37 @@ class MemberMembershipController extends Controller
             'member.memberProfile.branch',
             'membershipPlan',
             'branch',
+            'renewedBy.membershipPlan',
             'payments.receipt',
             'payments.collector',
             'customFeeAuditLogs.changer',
             'approver',
         ]);
+        $this->annotateOperationalSiblingFlags(collect([$membership]));
+        $activeReplacementMembership = $membership->renewedBy;
+        if ($activeReplacementMembership === null && (bool) $membership->getAttribute('has_newer_operational_cycle')) {
+            $activeReplacementMembership = MemberMembership::query()
+                ->with('membershipPlan')
+                ->where('gym_id', $membership->gym_id)
+                ->where('member_id', $membership->member_id)
+                ->where('id', '!=', $membership->id)
+                ->where(function (Builder $query): void {
+                    $query->where('status', MembershipStatus::Frozen->value)
+                        ->orWhere(function (Builder $active): void {
+                            $active->where('status', MembershipStatus::Active->value)
+                                ->whereDate('expiry_date', '>=', today()->toDateString());
+                        });
+                })
+                ->currentFirst()
+                ->first();
+        }
 
         return view('web.gym.memberships.show', [
             'pageTitle' => 'Membership Detail',
             'breadcrumbs' => ['Gym', 'Memberships', 'Membership Detail'],
             'gym' => $gym,
             'membership' => $membership,
+            'activeReplacementMembership' => $activeReplacementMembership,
             'activityTimeline' => $this->auditTimelineService->forActivityLogs($activityLogs),
             'customFeeTimeline' => $this->auditTimelineService->forCustomFeeAudits($membership->customFeeAuditLogs),
             'commissionAllocations' => $membership->commissionAllocations()->with('recipient')->where('status', 'active')->get(),
@@ -658,14 +678,21 @@ class MemberMembershipController extends Controller
             $query->where('status', MembershipStatus::Active->value)
                 ->whereBetween('expiry_date', [now()->toDateString(), now()->addDays(7)->toDateString()]);
         } elseif ($statusFilter === 'expired') {
-            $query->where(function (Builder $builder): void {
-                $builder->where('status', MembershipStatus::Expired->value)
-                    ->orWhere(function (Builder $nested): void {
-                        $nested->where('status', MembershipStatus::Active->value)
-                            ->whereDate('expiry_date', '<', now()->toDateString());
-                    });
-            });
-        } elseif (in_array($statusFilter, [MembershipStatus::Active->value, MembershipStatus::Frozen->value, MembershipStatus::Cancelled->value], true)) {
+            if ($request->boolean('include_renewed')) {
+                $query->where(function (Builder $builder): void {
+                    $builder->where('status', MembershipStatus::Expired->value)
+                        ->orWhere(function (Builder $nested): void {
+                            $nested->where('status', MembershipStatus::Active->value)
+                                ->whereDate('expiry_date', '<', now()->toDateString());
+                        });
+                });
+            } else {
+                $query->unrenewedExpired();
+            }
+        } elseif ($statusFilter === MembershipStatus::Active->value) {
+            $query->where('status', MembershipStatus::Active->value)
+                ->whereDate('expiry_date', '>=', now()->toDateString());
+        } elseif (in_array($statusFilter, [MembershipStatus::Frozen->value, MembershipStatus::Cancelled->value], true)) {
             $query->where('status', $statusFilter);
         }
 
@@ -705,6 +732,7 @@ class MemberMembershipController extends Controller
 
         $membershipSummaryQuery = clone $query;
         $memberships = $query->latest('id')->paginate(15)->withQueryString();
+        $this->annotateOperationalSiblingFlags($memberships->getCollection());
         $plans = MembershipPlan::query()
             ->where('gym_id', $gym->id)
             ->where('status', 'active')
@@ -863,5 +891,43 @@ class MemberMembershipController extends Controller
         }
 
         return $query;
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, MemberMembership>  $memberships
+     */
+    private function annotateOperationalSiblingFlags(Collection $memberships): void
+    {
+        if ($memberships->isEmpty()) {
+            return;
+        }
+
+        $today = now()->toDateString();
+        $memberIds = $memberships->pluck('member_id')->filter()->unique()->values();
+        $gymIds = $memberships->pluck('gym_id')->filter()->unique()->values();
+
+        if ($memberIds->isEmpty() || $gymIds->isEmpty()) {
+            return;
+        }
+
+        $operationalByKey = MemberMembership::query()
+            ->whereIn('gym_id', $gymIds)
+            ->whereIn('member_id', $memberIds)
+            ->where(function (Builder $query) use ($today): void {
+                $query->where('status', MembershipStatus::Frozen->value)
+                    ->orWhere(function (Builder $active) use ($today): void {
+                        $active->where('status', MembershipStatus::Active->value)
+                            ->whereDate('expiry_date', '>=', $today);
+                    });
+            })
+            ->get(['id', 'gym_id', 'member_id'])
+            ->groupBy(fn (MemberMembership $m): string => $m->gym_id.':'.$m->member_id);
+
+        foreach ($memberships as $membership) {
+            $key = $membership->gym_id.':'.$membership->member_id;
+            $siblings = $operationalByKey->get($key, collect());
+            $hasNewer = $siblings->contains(fn (MemberMembership $other): bool => (int) $other->id !== (int) $membership->id);
+            $membership->setAttribute('has_newer_operational_cycle', $hasNewer);
+        }
     }
 }
