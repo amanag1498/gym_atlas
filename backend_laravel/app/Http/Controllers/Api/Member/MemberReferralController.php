@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\Member;
 
 use App\Http\Controllers\Controller;
+use App\Models\MemberReferralUse;
 use App\Services\Rewards\MemberReferralService;
 use App\Services\Rewards\MemberRewardService;
 use Illuminate\Http\Request;
@@ -37,7 +38,19 @@ class MemberReferralController extends Controller
             return $this->error('Rewards not enabled.', 422);
         }
         $accepted = $this->referrals->applyCode($request->user(), $data['code']);
+        $use = $accepted
+            ? MemberReferralUse::query()->where('referee_id', $request->user()->id)->first()
+            : null;
+        $appEligible = (bool) ($use?->app_eligible ?? false);
+        $message = ! $accepted
+            ? 'Code invalid, belongs to you, or already used.'
+            : ($appEligible
+                ? 'Code applied. Your friend earns 20 global points after your first eligible activity, plus 50 gym points when you join their gym.'
+                : 'Code applied for gym referrals. App signup bonus is only for new members before their first activity.');
 
-        return $this->success(['accepted' => $accepted], $accepted ? 'Referral code applied.' : 'Code invalid or already used.');
+        return $this->success([
+            'accepted' => $accepted,
+            'app_eligible' => $appEligible,
+        ], $message);
     }
 }

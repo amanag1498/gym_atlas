@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Member;
 
+use App\Services\Gym\GymOperatingStatusService;
 use App\Support\Profiles\TrainerProfilePresenter;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -11,25 +12,33 @@ class MemberGymRelationshipResource extends JsonResource
     public function toArray(Request $request): array
     {
         $membership = $this->resource->getRelation('activeMembership');
+        $effectiveBranch = $this->branch ?? $membership?->branch;
         $trainer = $this->assignedTrainer;
+        $statusSummary = $this->gym
+            ? app(GymOperatingStatusService::class)->summaryForRelationship($this->gym, $effectiveBranch)
+            : null;
 
         return [
             'gym_id' => $this->gym_id,
-            'branch_id' => $this->branch_id,
+            'branch_id' => $this->branch_id ?? $effectiveBranch?->id,
             'profile_id' => $this->id,
             'gym' => $this->gym ? [
                 'id' => $this->gym->id,
                 'name' => $this->gym->name,
                 'slug' => $this->gym->slug,
                 'logo_url' => $this->gym->logo_url,
+                'contact_number' => $this->gym->contact_number,
             ] : null,
-            'branch' => $this->branch ? [
-                'id' => $this->branch->id,
-                'name' => $this->branch->name,
-                'slug' => $this->branch->slug,
-                'address_line' => $this->branch->address_line,
-                'city' => $this->branch->city,
+            'branch' => $effectiveBranch ? [
+                'id' => $effectiveBranch->id,
+                'name' => $effectiveBranch->name,
+                'slug' => $effectiveBranch->slug,
+                'address_line' => $effectiveBranch->address_line,
+                'city' => $effectiveBranch->city,
             ] : null,
+            'operating_status' => $statusSummary['operating_status'] ?? null,
+            'live_occupancy' => $statusSummary['live_occupancy'] ?? null,
+            'upcoming_closure' => $statusSummary['upcoming_closure'] ?? null,
             'membership' => $membership ? [
                 'id' => $membership->id,
                 'status' => $membership->status,

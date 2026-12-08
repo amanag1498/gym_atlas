@@ -19,15 +19,41 @@ class GymRewardPerkController extends Controller
     public function index(Request $request)
     {
         $gym = $this->gym($request);
-        $perks = DB::table('gym_reward_perks')->where('gym_id', $gym->id)->orderByDesc('created_at')->get();
+        $rawPerks = DB::table('gym_reward_perks')->where('gym_id', $gym->id)->orderByDesc('created_at')->get();
+        $claimStats = $rawPerks->isEmpty()
+            ? collect()
+            : DB::table('member_reward_perk_claims')
+                ->whereIn('perk_id', $rawPerks->pluck('id'))
+                ->selectRaw("perk_id, COUNT(*) as claims_count, SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending_claims_count")
+                ->groupBy('perk_id')
+                ->get()
+                ->keyBy('perk_id');
+        $perks = $rawPerks->map(function ($perk) use ($claimStats): array {
+            $stats = $claimStats->get($perk->id);
+
+            return [
+                ...((array) $perk),
+                'claims_count' => (int) ($stats->claims_count ?? 0),
+                'pending_claims_count' => (int) ($stats->pending_claims_count ?? 0),
+            ];
+        })->values();
         $claims = DB::table('member_reward_perk_claims as claims')
             ->join('gym_reward_perks as perks', 'perks.id', '=', 'claims.perk_id')
             ->join('users', 'users.id', '=', 'claims.member_id')
             ->where('perks.gym_id', $gym->id)->orderByDesc('claims.created_at')
             ->limit(100)->get(['claims.id', 'claims.status', 'claims.created_at', 'claims.fulfilled_at',
-                'perks.title as perk_title', 'users.name as member_name']);
+                'perks.title as perk_title', 'users.name as member_name', 'users.email as member_email']);
+        $pendingClaimsCount = DB::table('member_reward_perk_claims as claims')
+            ->join('gym_reward_perks as perks', 'perks.id', '=', 'claims.perk_id')
+            ->where('perks.gym_id', $gym->id)
+            ->where('claims.status', 'pending')
+            ->count();
 
-        return $this->success(['perks' => $perks, 'claims' => $claims]);
+        return $this->success([
+            'perks' => $perks,
+            'claims' => $claims,
+            'pending_claims_count' => $pendingClaimsCount,
+        ]);
     }
 
     public function store(Request $request)

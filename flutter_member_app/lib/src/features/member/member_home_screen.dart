@@ -30,6 +30,7 @@ import 'member_notifications_screen.dart';
 import 'member_onboarding_flow.dart';
 import 'member_profile_screen.dart';
 import 'member_progress_screen.dart';
+import 'member_gym_details_sheet.dart';
 import 'member_gym_discovery_screen.dart';
 import 'member_settings_screen.dart';
 import 'member_trial_requests_screen.dart';
@@ -40,6 +41,7 @@ import 'workout_day_selection.dart';
 import 'services/step_sync_service.dart';
 import 'socket_service.dart';
 import 'health/step_health_types.dart';
+import 'widgets/gym_status_widgets.dart';
 import 'widgets/step_dashboard_widget.dart';
 
 Map<String, dynamic> _recordMap(dynamic value) {
@@ -374,6 +376,18 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
           _stepPermissionStatus = result.snapshot.permissionStatus.name;
           _latestStepSyncResult = result;
         });
+        if (!result.throttled &&
+            result.snapshot.canSync &&
+            _recordMap(_contextData['capabilities'])['rewards'] == true) {
+          final updatedRewards = await _safeMapRequest(
+            _memberRepository.fetchRewards,
+            label: 'rewards',
+          );
+          final data = _recordMap(updatedRewards['data']);
+          if (mounted && data.isNotEmpty) {
+            setState(() => _rewards = data);
+          }
+        }
       }
       if (mounted &&
           token != null &&
@@ -617,6 +631,18 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
     );
   }
 
+  Future<void> _openGymDetailsSheet(Map<String, dynamic> relationship) async {
+    final previewGymDetails = widget.storePreviewData?['gym_details'];
+    await showMemberGymDetailsSheet(
+      context,
+      repository: _memberRepository,
+      initialRelationship: relationship,
+      initialData: previewGymDetails is Map
+          ? Map<String, dynamic>.from(previewGymDetails)
+          : null,
+    );
+  }
+
   Future<void> _openAttendanceScreen() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -841,6 +867,7 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
         gymRelationships: gymRelationships,
         selectedGymId: selectedGymId,
         onSwitchGym: _openGymSwitcher,
+        onOpenGymDetails: _openGymDetailsSheet,
       ),
       _WorkoutPage(
         key: ValueKey('member-workout-gym-$selectedGymId'),
@@ -1430,12 +1457,14 @@ class _MemberWorkspaceIdentity extends StatelessWidget {
     required this.relationshipCount,
     required this.isTrialUser,
     required this.onSwitchGym,
+    this.onOpenGymDetails,
   });
 
   final Map<String, dynamic> relationship;
   final int relationshipCount;
   final bool isTrialUser;
   final VoidCallback? onSwitchGym;
+  final VoidCallback? onOpenGymDetails;
 
   @override
   Widget build(BuildContext context) {
@@ -1444,6 +1473,15 @@ class _MemberWorkspaceIdentity extends StatelessWidget {
     );
     final branch = Map<String, dynamic>.from(
       relationship['branch'] as Map? ?? const {},
+    );
+    final operatingStatus = Map<String, dynamic>.from(
+      relationship['operating_status'] as Map? ?? const {},
+    );
+    final liveOccupancy = Map<String, dynamic>.from(
+      relationship['live_occupancy'] as Map? ?? const {},
+    );
+    final upcomingClosure = Map<String, dynamic>.from(
+      relationship['upcoming_closure'] as Map? ?? const {},
     );
     final hasGym = relationship.isNotEmpty;
     final title = gym['name']?.toString().trim().isNotEmpty == true
@@ -1468,6 +1506,19 @@ class _MemberWorkspaceIdentity extends StatelessWidget {
         ? 'TRIAL JOURNEY'
         : 'INDEPENDENT TRAINING';
     final canSwitch = hasGym && relationshipCount > 1 && onSwitchGym != null;
+    final todayHours = operatingStatus['today_hours_label']?.toString().trim();
+    final state = operatingStatus['state']?.toString().toLowerCase() ?? '';
+    final showTodayHours =
+        hasGym &&
+        todayHours != null &&
+        todayHours.isNotEmpty &&
+        state != 'holiday' &&
+        state != 'weekly_off' &&
+        state != 'unconfigured';
+    final showClosureBanner =
+        hasGym &&
+        upcomingClosure.isNotEmpty &&
+        !(state == 'holiday' && upcomingClosure['is_today'] == true);
 
     return Semantics(
       container: true,
@@ -1475,77 +1526,170 @@ class _MemberWorkspaceIdentity extends StatelessWidget {
         builder: (context, constraints) {
           final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.3;
           final compact = constraints.maxWidth < 350 || largeText;
+          final headerRow = Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (hasGym)
+                _GymWorkspaceLogo(
+                  imageUrl: gym['logo_url']?.toString().trim(),
+                  gymName: title,
+                  size: compact ? 58 : 66,
+                )
+              else
+                _PersonalWorkspaceIcon(
+                  isTrialUser: isTrialUser,
+                  size: compact ? 58 : 66,
+                ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _WorkspaceLabel(label: label),
+                    const SizedBox(height: 7),
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        height: 1.05,
+                        letterSpacing: -0.35,
+                      ),
+                    ),
+                    if (detail.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            hasGym
+                                ? Icons.location_on_outlined
+                                : isTrialUser
+                                ? Icons.explore_outlined
+                                : Icons.bolt_rounded,
+                            size: 15,
+                            color: AppColors.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              detail,
+                              maxLines: largeText ? 2 : 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(
+                                    color: AppColors.textSecondary,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (hasGym && onOpenGymDetails != null) ...[
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: 'View gym hours & details',
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSoft,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.stroke),
+                    ),
+                    child: const Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          );
+
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  if (hasGym)
-                    _GymWorkspaceLogo(
-                      imageUrl: gym['logo_url']?.toString().trim(),
-                      gymName: title,
-                      size: compact ? 58 : 66,
-                    )
-                  else
-                    _PersonalWorkspaceIcon(
-                      isTrialUser: isTrialUser,
-                      size: compact ? 58 : 66,
-                    ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _WorkspaceLabel(label: label),
-                        const SizedBox(height: 7),
-                        Text(
-                          title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleLarge
-                              ?.copyWith(
-                                color: AppColors.textPrimary,
-                                fontWeight: FontWeight.w900,
-                                height: 1.05,
-                                letterSpacing: -0.35,
-                              ),
-                        ),
-                        if (detail.isNotEmpty) ...[
-                          const SizedBox(height: 5),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(
-                                hasGym
-                                    ? Icons.location_on_outlined
-                                    : isTrialUser
-                                    ? Icons.explore_outlined
-                                    : Icons.bolt_rounded,
-                                size: 15,
-                                color: AppColors.textSecondary,
-                              ),
-                              const SizedBox(width: 4),
-                              Expanded(
-                                child: Text(
-                                  detail,
-                                  maxLines: largeText ? 2 : 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelMedium
-                                      ?.copyWith(
-                                        color: AppColors.textSecondary,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ],
+              if (hasGym && onOpenGymDetails != null)
+                Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    key: const ValueKey('home-gym-info-trigger'),
+                    onTap: onOpenGymDetails,
+                    borderRadius: BorderRadius.circular(18),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: headerRow,
                     ),
                   ),
+                )
+              else
+                headerRow,
+              if (hasGym &&
+                  (operatingStatus.isNotEmpty ||
+                      liveOccupancy.isNotEmpty ||
+                      showTodayHours)) ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (operatingStatus.isNotEmpty)
+                      GymOpeningStatusPill(
+                        operatingStatus: operatingStatus,
+                        compact: true,
+                      ),
+                    if (liveOccupancy.isNotEmpty)
+                      LiveGymCrowdPill(
+                        liveOccupancy: liveOccupancy,
+                        compact: true,
+                      ),
+                  ],
+                ),
+                if (showTodayHours) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 1),
+                        child: Icon(
+                          Icons.schedule_rounded,
+                          size: 14,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Today: $todayHours',
+                          maxLines: largeText ? 2 : 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: AppColors.textSecondary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
-              ),
+              ],
+              if (showClosureBanner) ...[
+                const SizedBox(height: 10),
+                UpcomingClosureBanner(
+                  closure: upcomingClosure,
+                  onTap: onOpenGymDetails,
+                ),
+              ],
               if (canSwitch) ...[
                 const SizedBox(height: 12),
                 SizedBox(
@@ -1674,6 +1818,7 @@ class _DashboardPage extends StatelessWidget {
     required this.gymRelationships,
     required this.selectedGymId,
     required this.onSwitchGym,
+    required this.onOpenGymDetails,
   });
 
   final String userName;
@@ -1703,6 +1848,7 @@ class _DashboardPage extends StatelessWidget {
   final List<Map<String, dynamic>> gymRelationships;
   final int? selectedGymId;
   final VoidCallback onSwitchGym;
+  final ValueChanged<Map<String, dynamic>> onOpenGymDetails;
 
   @override
   Widget build(BuildContext context) {
@@ -1904,6 +2050,9 @@ class _DashboardPage extends StatelessWidget {
                   relationshipCount: gymRelationships.length,
                   isTrialUser: isTrialUser,
                   onSwitchGym: gymRelationships.length > 1 ? onSwitchGym : null,
+                  onOpenGymDetails: selectedGymRelationship.isNotEmpty
+                      ? () => onOpenGymDetails(selectedGymRelationship)
+                      : null,
                 ),
                 title: heroTitle,
                 subtitle: heroSubtitle,

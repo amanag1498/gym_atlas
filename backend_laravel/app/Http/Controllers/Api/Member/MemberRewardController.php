@@ -14,6 +14,14 @@ class MemberRewardController extends Controller
         return $this->success($rewards->summary($request->user()));
     }
 
+    public function events(Request $request, MemberRewardReadService $rewards)
+    {
+        $page = max(1, (int) $request->integer('page', 1));
+        $perPage = max(1, min(50, (int) $request->integer('per_page', 20)));
+
+        return $this->success($rewards->events($request->user(), $page, $perPage));
+    }
+
     public function updateProfile(Request $request)
     {
         $data = $request->validate([

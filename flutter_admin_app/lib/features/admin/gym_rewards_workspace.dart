@@ -65,6 +65,8 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
   int _ledgerPage = 1;
   int _lastLedgerPage = 1;
   String _ledgerSearch = '';
+  String? _ledgerType;
+  String _claimsFilter = 'all';
   final TextEditingController _ledgerSearchController = TextEditingController();
   int? _gymId;
   Map<String, dynamic> _overview = const {};
@@ -135,6 +137,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
         widget.repository.fetchRewardLedger(
           gymId,
           page: _ledgerPage,
+          sourceType: _ledgerType,
           search: _ledgerSearch,
         ),
       ]);
@@ -173,6 +176,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
       final ledger = await widget.repository.fetchRewardLedger(
         gymId,
         page: _ledgerPage,
+        sourceType: _ledgerType,
         search: _ledgerSearch,
       );
       if (!mounted || _gymId != gymId || request != _ledgerRequest) return;
@@ -548,8 +552,9 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     List<Map<String, dynamic>> matches = const [];
     Map<String, dynamic>? member;
     String achievementType = 'milestone';
-    bool searching = false;
-    bool searched = false;
+    var searching = false;
+    var searched = false;
+    var initialized = false;
     String? searchError;
 
     final result = await showModalBottomSheet<Map<String, dynamic>>(
@@ -561,9 +566,9 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
         controllers: [search, reason, points],
         child: StatefulBuilder(
           builder: (context, update) {
-            Future<void> findMembers() async {
+            Future<void> findMembers({bool allowEmpty = false}) async {
               final query = search.text.trim();
-              if (searching || query.isEmpty) return;
+              if (searching || (!allowEmpty && query.isEmpty)) return;
               update(() {
                 searching = true;
                 searchError = null;
@@ -587,6 +592,15 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                   });
                 }
               }
+            }
+
+            if (!initialized) {
+              initialized = true;
+              Future.microtask(() {
+                if (context.mounted) {
+                  findMembers(allowEmpty: true);
+                }
+              });
             }
 
             final selected = member;
@@ -622,12 +636,14 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                         TextField(
                           controller: search,
                           textInputAction: TextInputAction.search,
-                          onSubmitted: (_) => findMembers(),
+                          onSubmitted: (_) => findMembers(allowEmpty: true),
                           decoration: InputDecoration(
                             labelText: 'Search members',
                             suffixIcon: IconButton(
                               tooltip: 'Search members',
-                              onPressed: searching ? null : findMembers,
+                              onPressed: searching
+                                  ? null
+                                  : () => findMembers(allowEmpty: true),
                               icon: const Icon(Icons.search_rounded),
                             ),
                           ),
@@ -724,6 +740,20 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                           }
                           return null;
                         },
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final preset in const [10, 20, 30, 50])
+                            ActionChip(
+                              label: Text('+$preset pts'),
+                              onPressed: () {
+                                points.text = '$preset';
+                                update(() {});
+                              },
+                            ),
+                        ],
                       ),
                       TextFormField(
                         controller: reason,
@@ -833,8 +863,18 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     }
   }
 
+  int get _pendingClaimsCount {
+    final fromPerks = _perks['pending_claims_count'];
+    if (fromPerks is num) return fromPerks.toInt();
+    final fromSummary = (_overview['summary'] as Map?)?['pending_claims'];
+    if (fromSummary is num) return fromSummary.toInt();
+    final claims = (_perks['claims'] as List? ?? const []).whereType<Map>();
+    return claims.where((c) => c['status'] == 'pending').length;
+  }
+
   Widget _summary() {
     final summary = _overview['summary'] as Map? ?? const {};
+    final pending = _pendingClaimsCount;
     return _surface(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -846,6 +886,8 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
               value: _number(summary['active_members']),
             ),
             (label: 'Awards', value: _number(summary['owner_awards'])),
+            if (pending > 0)
+              (label: 'Pending claims', value: _number(pending)),
           ],
         ),
       ),
@@ -948,54 +990,124 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     }
   }
 
-  Widget _navigation() => Row(
+  Widget _navigation() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Expanded(
-        child: PopupMenuButton<_RewardsSection>(
-          tooltip: 'Switch rewards section',
-          initialValue: _section,
-          padding: EdgeInsets.zero,
-          onSelected: (section) => setState(() => _section = section),
-          itemBuilder: (_) => [
-            for (final section in _RewardsSection.values)
-              PopupMenuItem(
-                value: section,
-                child: Row(
-                  children: [
-                    Icon(section.icon, size: 20),
-                    const SizedBox(width: 12),
-                    Expanded(child: Text(section.label)),
-                    if (section == _section)
-                      const Icon(Icons.check_rounded, size: 18),
-                  ],
-                ),
-              ),
-          ],
-          child: _surface(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              child: Row(
-                children: [
-                  Icon(_section.icon, size: 20, color: AppColors.primary),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      _section.label,
-                      style: Theme.of(context).textTheme.titleSmall,
+      Row(
+        children: [
+          Expanded(
+            child: PopupMenuButton<_RewardsSection>(
+              tooltip: 'Switch rewards section',
+              initialValue: _section,
+              padding: EdgeInsets.zero,
+              onSelected: (section) => setState(() => _section = section),
+              itemBuilder: (_) => [
+                for (final section in _RewardsSection.values)
+                  PopupMenuItem(
+                    value: section,
+                    child: Row(
+                      children: [
+                        Icon(section.icon, size: 20),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            section == _RewardsSection.perks &&
+                                    _pendingClaimsCount > 0
+                                ? '${section.label} ($_pendingClaimsCount pending)'
+                                : section.label,
+                          ),
+                        ),
+                        if (section == _section)
+                          const Icon(Icons.check_rounded, size: 18),
+                      ],
                     ),
                   ),
-                  const Icon(Icons.expand_more_rounded, size: 20),
-                ],
+              ],
+              child: _surface(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(_section.icon, size: 20, color: AppColors.primary),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _section.label,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      if (_pendingClaimsCount > 0 &&
+                          _section != _RewardsSection.perks) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.warning.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '$_pendingClaimsCount pending',
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: AppColors.warning,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      const Icon(Icons.expand_more_rounded, size: 20),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
-        ),
+          const SizedBox(width: 8),
+          IconButton.outlined(
+            tooltip: 'Refresh rewards',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: _saving ? null : _load,
+          ),
+          const SizedBox(width: 6),
+          IconButton.outlined(
+            tooltip: 'Rewards settings',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: _saving ? null : _openRewardSettings,
+          ),
+        ],
       ),
-      const SizedBox(width: 8),
-      IconButton.outlined(
-        tooltip: 'Rewards settings',
-        icon: const Icon(Icons.settings_outlined),
-        onPressed: _saving ? null : _openRewardSettings,
+      const SizedBox(height: 10),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (final section in _RewardsSection.values) ...[
+              ChoiceChip(
+                avatar: Icon(
+                  section.icon,
+                  size: 16,
+                  color: _section == section
+                      ? AppColors.primary
+                      : AppColors.textSecondary,
+                ),
+                label: Text(
+                  section == _RewardsSection.perks && _pendingClaimsCount > 0
+                      ? '${section.label} ($_pendingClaimsCount)'
+                      : section.label,
+                ),
+                selected: _section == section,
+                onSelected: (_) => setState(() => _section = section),
+              ),
+              const SizedBox(width: 8),
+            ],
+          ],
+        ),
       ),
     ],
   );
@@ -1219,16 +1331,38 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
 
   List<Widget> _perkContent() {
     final perks = (_perks['perks'] as List? ?? const []).whereType<Map>();
-    final claims = (_perks['claims'] as List? ?? const []).whereType<Map>();
+    final allClaims = (_perks['claims'] as List? ?? const [])
+        .whereType<Map>()
+        .toList();
+    final filteredClaims = switch (_claimsFilter) {
+      'pending' =>
+        allClaims.where((c) => c['status'] == 'pending').toList(),
+      'fulfilled' =>
+        allClaims.where((c) => c['status'] == 'fulfilled').toList(),
+      _ => allClaims,
+    };
+    final pendingCount =
+        allClaims.where((c) => c['status'] == 'pending').length;
+
     return [
       _sectionHeader(
         'Gym-funded perks',
+        subtitle: 'Unlocked by members with active 30-day gym points',
         actionLabel: 'Add perk',
         onAction: _addPerk,
       ),
       _records(
         perks.map((perk) {
           final active = perk['is_active'] == true || perk['is_active'] == 1;
+          final claimsCount = (perk['claims_count'] as num?)?.toInt();
+          final pendingPerkClaims =
+              (perk['pending_claims_count'] as num?)?.toInt() ?? 0;
+          final limit = (perk['claim_limit'] as num?)?.toInt();
+          final capacityText = limit != null
+              ? '${claimsCount ?? 0} / ${_number(limit)} claimed'
+              : (claimsCount != null && claimsCount > 0
+                    ? '${_number(claimsCount)} claimed'
+                    : null);
           return _record(
             title: perk['title']?.toString() ?? 'Perk',
             value: active ? 'Active' : 'Inactive',
@@ -1237,8 +1371,8 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
               [
                 if (perk['required_points'] case final points?)
                   '${_number(points)} points',
-                if (perk['claim_limit'] case final limit?)
-                  'Claim limit ${_number(limit)}',
+                if (capacityText != null) capacityText,
+                if (pendingPerkClaims > 0) '$pendingPerkClaims pending',
               ].join(' · '),
               if (perk['description'] case final description?)
                 description.toString(),
@@ -1250,18 +1384,66 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
         emptyMessage: 'No perks yet.',
       ),
       const SizedBox(height: 24),
-      _sectionHeader('Member claims'),
+      _sectionHeader(
+        'Member claims',
+        subtitle: pendingCount > 0
+            ? '$pendingCount pending desk fulfillment'
+            : null,
+      ),
+      if (allClaims.isNotEmpty) ...[
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final filter in const [
+              (value: 'all', label: 'All claims'),
+              (value: 'pending', label: 'Pending'),
+              (value: 'fulfilled', label: 'Fulfilled'),
+            ])
+              FilterChip(
+                label: Text(
+                  filter.value == 'pending' && pendingCount > 0
+                      ? '${filter.label} ($pendingCount)'
+                      : filter.label,
+                ),
+                selected: _claimsFilter == filter.value,
+                onSelected: (_) =>
+                    setState(() => _claimsFilter = filter.value),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+      ],
       _records(
-        claims.map(
-          (claim) => _record(
+        filteredClaims.map((claim) {
+          final isPending = claim['status'] == 'pending';
+          final isFulfilled = claim['status'] == 'fulfilled';
+          return _record(
             title: claim['member_name']?.toString() ?? 'Member',
             value: _title(claim['status']?.toString() ?? 'Unknown'),
-            details: [claim['perk_title']?.toString() ?? 'Gym perk'],
-            actionLabel: claim['status'] == 'pending' ? 'Fulfill claim' : null,
+            valueColor: isFulfilled
+                ? AppColors.success
+                : isPending
+                ? AppColors.warning
+                : AppColors.textSecondary,
+            details: [
+              claim['perk_title']?.toString() ?? 'Gym perk',
+              [
+                if (claim['member_email'] case final email?)
+                  email.toString(),
+                if (claim['created_at'] != null)
+                  'Requested ${prettyDate(claim['created_at'])}',
+                if (claim['fulfilled_at'] != null)
+                  'Fulfilled ${prettyDate(claim['fulfilled_at'])}',
+              ].join(' · '),
+            ],
+            actionLabel: isPending ? 'Fulfill claim' : null,
             action: () => _confirmFulfillClaim(claim),
-          ),
-        ),
-        emptyMessage: 'No member claims yet.',
+          );
+        }),
+        emptyMessage: _claimsFilter == 'all'
+            ? 'No member claims yet.'
+            : 'No $_claimsFilter claims found.',
       ),
     ];
   }
@@ -1357,8 +1539,94 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
     final standings = (_overview['leaderboard'] as List? ?? const [])
         .whereType<Map>()
         .map((entry) => Map<String, dynamic>.from(entry));
+    final pendingClaims = _pendingClaimsCount;
+    final awardsThisMonth = _overview['awards_this_month'];
+    final monthlyLimit = _overview['monthly_member_limit'];
     return [
       _summary(),
+      if (awardsThisMonth != null || monthlyLimit != null) ...[
+        const SizedBox(height: 10),
+        Text(
+          '${_number(awardsThisMonth)} awards this month · Max ${_number(_overview['award_limit'] ?? 50)} pts/award · ${_number(monthlyLimit ?? 100)} monthly limit per member',
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
+        ),
+      ],
+      if (pendingClaims > 0) ...[
+        const SizedBox(height: 12),
+        Material(
+          color: AppColors.warning.withValues(alpha: 0.10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: AppColors.warning.withValues(alpha: 0.32)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.card_giftcard_rounded,
+                  color: AppColors.warning,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '$pendingClaims perk ${pendingClaims == 1 ? 'claim' : 'claims'} waiting for fulfillment',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _section = _RewardsSection.perks;
+                    _claimsFilter = 'pending';
+                  }),
+                  child: const Text('Review'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+      if (!_rewardsActive) ...[
+        const SizedBox(height: 12),
+        Material(
+          color: AppColors.error.withValues(alpha: 0.08),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: AppColors.error.withValues(alpha: 0.25)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.pause_circle_outline_rounded,
+                  color: AppColors.error,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _overview['enabled'] == true
+                        ? 'Gym rewards are paused for this club.'
+                        : 'Platform rewards are currently paused.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                if (_overview['enabled'] == true)
+                  TextButton(
+                    onPressed: _saving ? null : _openRewardSettings,
+                    child: const Text('Enable'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
       const SizedBox(height: 20),
       _sectionHeader(
         'Standings',
@@ -1366,15 +1634,6 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
         actionLabel: _rewardsActive ? 'Award points' : null,
         onAction: _awardMember,
       ),
-      if (!_rewardsActive) ...[
-        Text(
-          _overview['enabled'] == true
-              ? 'Gym rewards are paused.'
-              : 'Platform rewards are paused.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 8),
-      ],
       _records(
         standings.indexed.map((entry) => _standingRow(entry.$2, entry.$1)),
         emptyMessage: 'No members have earned points in this period.',
@@ -1385,24 +1644,40 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
   Widget _standingRow(Map<String, dynamic> member, int index) {
     final theme = Theme.of(context).textTheme;
     final name = member['display_name']?.toString() ?? 'Member';
-    final rank = member['rank'] ?? index + 1;
+    final rank = (member['rank'] as num?)?.toInt() ?? index + 1;
     final score = _number(member['points']);
+    final rankColor = switch (rank) {
+      1 => AppColors.warning,
+      2 => AppColors.textSecondary,
+      3 => const Color(0xFFB45309),
+      _ => AppColors.textSecondary,
+    };
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       child: Row(
         children: [
-          SizedBox(
-            width: 28,
+          Container(
+            width: 30,
+            height: 30,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: rank <= 3
+                  ? rankColor.withValues(alpha: 0.14)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
             child: Text(
               '$rank',
               textAlign: TextAlign.center,
               style: theme.labelLarge?.copyWith(
-                color: index == 0 ? AppColors.primary : AppColors.textSecondary,
+                color: rank <= 3 ? rankColor : AppColors.textSecondary,
+                fontWeight: FontWeight.w800,
               ),
               semanticsLabel: 'Rank $rank',
             ),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 6),
           AttendanceMemberAvatar(member: member, name: name),
           const SizedBox(width: 8),
           Expanded(
@@ -1425,7 +1700,10 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
             child: Text(
               score == '—' ? score : '$score pts',
               textAlign: TextAlign.end,
-              style: theme.labelLarge,
+              style: theme.labelLarge?.copyWith(
+                color: AppColors.primary,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],
@@ -1463,6 +1741,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                         'Referred member')
                     .toString(),
             value: points == null ? null : '+${_number(points)} pts',
+            valueColor: AppColors.success,
             details: [
               [
                 if ((item['inviter_name'] ?? (item['inviter'] as Map?)?['name'])
@@ -1509,6 +1788,36 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                 },
                 icon: const Icon(Icons.close_rounded),
               ),
+      ),
+    ),
+    const SizedBox(height: 10),
+    SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final filter in const [
+            (value: null, label: 'All activity'),
+            (value: 'attendance', label: 'Visits'),
+            (value: 'workout', label: 'Workouts'),
+            (value: 'owner_achievement', label: 'Achievements'),
+            (value: 'gym_referral', label: 'Referrals'),
+          ]) ...[
+            ChoiceChip(
+              label: Text(filter.label),
+              selected: _ledgerType == filter.value,
+              onSelected: _ledgerLoading
+                  ? null
+                  : (_) {
+                      setState(() {
+                        _ledgerType = filter.value;
+                        _ledgerPage = 1;
+                      });
+                      _loadLedger();
+                    },
+            ),
+            const SizedBox(width: 8),
+          ],
+        ],
       ),
     ),
     const SizedBox(height: 12),

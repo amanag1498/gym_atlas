@@ -3,12 +3,16 @@
 namespace App\Services\Discovery;
 
 use App\Models\Gym;
+use App\Services\Gym\GymOperatingStatusService;
 use App\Support\Scheduling\OperatingHours;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 
 class GymDiscoveryService
 {
+    public function __construct(
+        private readonly ?GymOperatingStatusService $operatingStatusService = null,
+    ) {}
     public function list(array $filters): LengthAwarePaginator
     {
         $latitude = $this->nullableFloat($filters['latitude'] ?? null);
@@ -225,40 +229,18 @@ class GymDiscoveryService
 
     private function isGymOpenNow(Gym $gym): bool
     {
-        if ($this->isLocationOpenNow(
-            $gym->timings,
-            $gym->weekly_off ?? [],
-            $gym->opening_time,
-            $gym->closing_time,
-        )) {
+        $statusService = $this->operatingStatusService ?? app(GymOperatingStatusService::class);
+        if ($statusService->statusFor($gym)['operating_status']['is_open_now'] === true) {
             return true;
         }
 
-        return $gym->branches->contains(fn ($branch): bool => $branch->is_active
-            && $this->isLocationOpenNow(
-                $branch->timings,
-                $branch->weekly_off ?? [],
-                $branch->opening_time,
-                $branch->closing_time,
-            ));
-    }
+        return $gym->branches->contains(function ($branch) use ($gym, $statusService): bool {
+            if (! $branch->is_active) {
+                return false;
+            }
 
-    private function isLocationOpenNow(
-        ?array $timings,
-        array $weeklyOff,
-        ?string $openingTime,
-        ?string $closingTime,
-    ): bool {
-        $schedule = OperatingHours::normalize($timings, $weeklyOff);
-        if (collect($schedule)->flatten(1)->isEmpty()) {
-            $schedule = OperatingHours::buildFromFlat(
-                $openingTime,
-                $closingTime,
-                $weeklyOff,
-            );
-        }
-
-        return OperatingHours::isOpenNow($schedule, config('app.timezone'));
+            return $statusService->statusFor($gym, $branch)['operating_status']['is_open_now'] === true;
+        });
     }
 
     private function paginateCollection(Collection $items, int $perPage, int $page): LengthAwarePaginator

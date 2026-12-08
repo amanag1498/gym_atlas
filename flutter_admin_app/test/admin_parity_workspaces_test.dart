@@ -441,6 +441,32 @@ class _FakeAdminRepository extends AdminRepository {
       const PaginatedResponse(items: [], currentPage: 1, lastPage: 1, total: 0);
 
   @override
+  Future<List<Map<String, dynamic>>> searchRewardMembers(
+    int gymId,
+    String search,
+  ) async {
+    const members = [
+      {
+        'id': 11,
+        'name': 'Neha Kapoor',
+        'email': 'neha@example.com',
+        'monthly_remaining_points': 80,
+      },
+      {
+        'id': 12,
+        'name': 'Rohan Das',
+        'email': 'rohan@example.com',
+        'monthly_remaining_points': 100,
+      },
+    ];
+    final q = search.trim().toLowerCase();
+    if (q.isEmpty) return members;
+    return members
+        .where((m) => m['name'].toString().toLowerCase().contains(q))
+        .toList();
+  }
+
+  @override
   Future<PaginatedResponse<Map<String, dynamic>>> fetchRewardLedger(
     int gymId, {
     int page = 1,
@@ -1802,6 +1828,9 @@ void main() {
       await tester.tap(find.text('Award points').hitTestable());
       await tester.pumpAndSettle();
       expect(find.text('Find an active member'), findsOneWidget);
+      // Pre-loaded active members and quick point presets render cleanly.
+      expect(find.text('Neha Kapoor'), findsWidgets);
+      expect(find.text('+20 pts'), findsOneWidget);
       await tester.tap(find.byTooltip('Close award points'));
       await tester.pumpAndSettle();
 
@@ -1830,6 +1859,50 @@ void main() {
       await tester.tap(find.text('Edit closed days').hitTestable());
       await tester.pumpAndSettle();
       expect(find.text('Monday'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Rewards surfaces pending perk claims banner, claim filters, and ledger type filters',
+    (tester) async {
+      _setPhoneViewport(tester);
+
+      final repo = _RichRewardsTestRepository();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: Scaffold(
+            body: GymRewardsWorkspace(appUser: _ownerUser(), repository: repo),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('1 perk claim waiting for fulfillment'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+      expect(find.text('Gym-funded perks'), findsOneWidget);
+      expect(find.text('Aarav Shah'), findsOneWidget);
+      expect(find.text('Priya Nair'), findsNothing);
+
+      await tester.tap(find.widgetWithText(FilterChip, 'Fulfilled'));
+      await tester.pumpAndSettle();
+      expect(find.text('Priya Nair'), findsOneWidget);
+      expect(find.text('Aarav Shah'), findsNothing);
+
+      final ledgerChip = find.widgetWithText(ChoiceChip, 'Points ledger');
+      await tester.ensureVisible(ledgerChip);
+      await tester.pumpAndSettle();
+      await tester.tap(ledgerChip);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Visits'));
+      await tester.pumpAndSettle();
+      expect(repo.lastLedgerSourceType, 'attendance');
       expect(tester.takeException(), isNull);
     },
   );
@@ -2019,7 +2092,13 @@ void main() {
       );
       await tester.pump();
       expect(tester.takeException(), isNull);
-      expect(find.text('ADMIN'), findsOneWidget);
+      expect(find.text('Atlas'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(
+          'Gym Atlas Admin is getting ready. Start your Atlas journey.',
+        ),
+        findsOneWidget,
+      );
     },
   );
 
@@ -5286,4 +5365,83 @@ class _RewardsRosterTestRepository extends _FakeAdminRepository {
       {'id': 20, 'name': 'Downtown Branch', 'weekly_off': ['sunday']},
     ],
   };
+}
+
+class _RichRewardsTestRepository extends _RewardsRosterTestRepository {
+  String? lastLedgerSourceType;
+
+  @override
+  Future<Map<String, dynamic>> fetchRewardOverview(int gymId) async {
+    final base = await super.fetchRewardOverview(gymId);
+    final summary = Map<String, dynamic>.from(base['summary'] as Map);
+    summary['pending_claims'] = 1;
+    return {
+      ...base,
+      'awards_this_month': 4,
+      'award_limit': 50,
+      'monthly_member_limit': 100,
+      'summary': summary,
+      'conversions': [
+        {
+          'id': 1,
+          'inviter_name': 'Neha Kapoor',
+          'invitee_name': 'Rohan Das',
+          'awarded_at': '2026-12-01T10:00:00+05:30',
+          'points_awarded': 50,
+        },
+      ],
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchRewardPerks(int gymId) async => {
+    'pending_claims_count': 1,
+    'perks': [
+      {
+        'id': 5,
+        'title': 'Free Shake',
+        'description': 'Complimentary whey shake',
+        'required_points': 100,
+        'claim_limit': 10,
+        'claims_count': 2,
+        'pending_claims_count': 1,
+        'is_active': true,
+      },
+    ],
+    'claims': [
+      {
+        'id': 91,
+        'status': 'pending',
+        'member_name': 'Aarav Shah',
+        'member_email': 'aarav@example.com',
+        'perk_title': 'Free Shake',
+        'created_at': '2026-12-06T09:00:00+05:30',
+      },
+      {
+        'id': 92,
+        'status': 'fulfilled',
+        'member_name': 'Priya Nair',
+        'member_email': 'priya@example.com',
+        'perk_title': 'Free Shake',
+        'created_at': '2026-12-04T09:00:00+05:30',
+        'fulfilled_at': '2026-12-05T11:00:00+05:30',
+      },
+    ],
+  };
+
+  @override
+  Future<PaginatedResponse<Map<String, dynamic>>> fetchRewardLedger(
+    int gymId, {
+    int page = 1,
+    String? sourceType,
+    String? search,
+  }) async {
+    lastLedgerSourceType = sourceType;
+    return super.fetchRewardLedger(
+      gymId,
+      page: page,
+      sourceType: sourceType,
+      search: search,
+    );
+  }
 }

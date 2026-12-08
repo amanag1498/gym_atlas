@@ -16,6 +16,7 @@ use App\Models\User;
 use App\Services\Rewards\MemberRewardService;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class MemberRewardApiTest extends TestCase
@@ -199,6 +200,79 @@ class MemberRewardApiTest extends TestCase
             ->assertOk()->assertJsonPath('data.gym.points', 25)->assertJsonPath('data.global.points', 15);
         $this->actingAs($viewer, 'sanctum')->getJson('/api/member/rewards', ['X-Gym-Id' => (string) $secondGym->id])
             ->assertOk()->assertJsonPath('data.gym.points', 10)->assertJsonPath('data.global.points', 15);
+    }
+
+    public function test_enhanced_member_rewards_summary_exposes_perk_limits_self_flag_badges_catalog_and_paginated_events(): void
+    {
+        $member = $this->member('Maya');
+        $other = $this->member('Noah');
+        [$gym, $branch, $plan] = $this->gym();
+        $this->attachGym($member, $gym, $branch);
+        $this->attachGym($other, $gym, $branch);
+        $memberMembership = $this->membership($member, $gym, $branch, $plan, '2026-10-01', '2026-11-30', 'active');
+        $otherMembership = $this->membership($other, $gym, $branch, $plan, '2026-10-01', '2026-11-30', 'active');
+
+        MemberRewardProfile::query()->create(['member_id' => $member->id, 'leaderboard_visible' => true, 'display_name' => 'Maya M']);
+        MemberRewardProfile::query()->create(['member_id' => $other->id, 'leaderboard_visible' => true, 'display_name' => 'Noah N']);
+
+        $this->gymEvent($member, $gym, $memberMembership, 'm-gym-pts', 60, '2026-10-20 12:00:00');
+        $this->gymEvent($other, $gym, $otherMembership, 'o-gym-pts', 80, '2026-10-20 12:00:00');
+
+        for ($i = 1; $i <= 23; $i++) {
+            $this->event($member, "global-evt-$i", 1, 'steps');
+        }
+
+        $exhaustedPerkId = DB::table('gym_reward_perks')->insertGetId([
+            'gym_id' => $gym->id,
+            'created_by_user_id' => $gym->owner_user_id,
+            'title' => 'Limited Bottle',
+            'description' => 'One per limit',
+            'required_points' => 50,
+            'claim_limit' => 1,
+            'is_active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('member_reward_perk_claims')->insert([
+            'perk_id' => $exhaustedPerkId,
+            'member_id' => $other->id,
+            'status' => 'pending',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAs($member, 'sanctum')->getJson('/api/member/rewards')
+            ->assertOk()
+            ->assertJsonPath('data.gym_status', 'active')
+            ->assertJsonPath('data.events_has_more', true)
+            ->assertJsonCount(5, 'data.badges_catalog')
+            ->assertJsonPath('data.gym.top_ten.0.is_current_user', false)
+            ->assertJsonPath('data.gym.top_ten.1.is_current_user', true)
+            ->assertJsonPath('data.perks.0.is_exhausted', true)
+            ->assertJsonPath('data.perks.0.remaining_claims', 0)
+            ->assertJsonPath('data.perks.0.can_claim', false);
+
+        $this->actingAs($member, 'sanctum')->getJson('/api/member/rewards/events?page=2&per_page=20')
+            ->assertOk()
+            ->assertJsonPath('data.current_page', 2)
+            ->assertJsonPath('data.has_more', false)
+            ->assertJsonCount(4, 'data.items');
+    }
+
+    public function test_referral_apply_reports_app_eligibility_honestly_after_prior_activity(): void
+    {
+        $referrer = $this->member('Referrer');
+        $referee = $this->member('Referee');
+        $codeResponse = $this->actingAs($referrer, 'sanctum')->getJson('/api/member/referral')->assertOk();
+        $code = $codeResponse->json('data.referral_code');
+
+        // Referee already had workout_global activity before applying the code.
+        $this->event($referee, 'prior-workout', 5, 'workout_global');
+
+        $this->actingAs($referee, 'sanctum')->postJson('/api/member/referral/apply', ['code' => $code])
+            ->assertOk()
+            ->assertJsonPath('data.accepted', true)
+            ->assertJsonPath('data.app_eligible', false);
     }
 
     private function member(string $name): User

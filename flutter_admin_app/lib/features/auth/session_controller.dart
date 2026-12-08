@@ -188,10 +188,12 @@ class SessionController extends ChangeNotifier {
     }
     if (session.user.adminRoles.isEmpty) {
       _apiClient.setBearerToken(session.token);
-      await repository.logout();
-      throw Exception(
-        'This app is only for gym owners, branch managers, and gym staff.',
-      );
+      try {
+        await repository.logout();
+      } catch (_) {
+        // Local cleanup still runs and the access error should be visible.
+      }
+      throw AdminAccountAccessException.missingAccess;
     }
 
     _apiClient.setBearerToken(session.token);
@@ -324,14 +326,12 @@ class SessionController extends ChangeNotifier {
 
   void _ensureEligibleAdmin(AppUser currentUser) {
     if (!currentUser.isActive) {
-      throw Exception(
-        'Your admin account is inactive. Please contact support.',
-      );
+      throw AdminAccountAccessException.inactive;
     }
 
     if (!_allowedRoles.contains(currentUser.activeRole) &&
         currentUser.adminRoles.isEmpty) {
-      throw Exception('This Google account is not allowed in the Admin App.');
+      throw AdminAccountAccessException.missingAccess;
     }
   }
 

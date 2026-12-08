@@ -74,6 +74,7 @@ class GymRewardController extends Controller
                 'inviter_name' => $row->inviter_name,
                 'invitee_id' => (int) $row->invitee_id,
                 'invitee_name' => $row->invitee_name,
+                'points_awarded' => 50,
             ])
             ->values()
             ->all();
@@ -97,6 +98,11 @@ class GymRewardController extends Controller
                 'gym_points' => (int) (clone $activeEvents)->sum('gym_points'),
                 'owner_awards' => (clone $activeEvents)->where('type', 'owner_achievement')->count(),
                 'referrals' => DB::table('member_gym_referral_conversions')->where('gym_id', $gym->id)->count(),
+                'pending_claims' => DB::table('member_reward_perk_claims as claims')
+                    ->join('gym_reward_perks as perks', 'perks.id', '=', 'claims.perk_id')
+                    ->where('perks.gym_id', $gym->id)
+                    ->where('claims.status', 'pending')
+                    ->count(),
             ],
             'leaderboard' => $this->rankings->gym((int) $gym->id, 0, ownerView: true)['top_ten'],
             'conversions' => $conversions,

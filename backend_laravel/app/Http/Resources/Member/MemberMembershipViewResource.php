@@ -3,6 +3,7 @@
 namespace App\Http\Resources\Member;
 
 use App\Models\MemberProfile;
+use App\Services\Gym\GymOperatingStatusService;
 use App\Support\Profiles\TrainerProfilePresenter;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -38,12 +39,18 @@ class MemberMembershipViewResource extends JsonResource
             )
             : null;
 
+        $statusSummary = $this->gym
+            ? app(GymOperatingStatusService::class)->summaryForRelationship($this->gym, $this->branch)
+            : null;
+
         return [
             'id' => $this->id,
             'current_gym' => $this->gym ? [
                 'id' => $this->gym->id,
                 'name' => $this->gym->name,
                 'slug' => $this->gym->slug,
+                'logo_url' => $this->gym->logo_url,
+                'contact_number' => $this->gym->contact_number,
             ] : null,
             'branch' => $this->branch ? [
                 'id' => $this->branch->id,
@@ -52,7 +59,13 @@ class MemberMembershipViewResource extends JsonResource
                 'address_line' => $this->branch->address_line,
                 'city' => $this->branch->city,
                 'timings' => $this->branch->timings ?? [],
+                'weekly_off' => $this->branch->weekly_off ?? [],
+                'opening_time' => $this->branch->opening_time,
+                'closing_time' => $this->branch->closing_time,
             ] : null,
+            'operating_status' => $statusSummary['operating_status'] ?? null,
+            'live_occupancy' => $statusSummary['live_occupancy'] ?? null,
+            'upcoming_closure' => $statusSummary['upcoming_closure'] ?? null,
             'membership_plan' => $this->membershipPlan ? [
                 'id' => $this->membershipPlan->id,
                 'name' => $this->membershipPlan->name,

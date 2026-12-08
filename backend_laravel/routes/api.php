@@ -44,6 +44,7 @@ use App\Http\Controllers\Api\Member\FavoriteGymController;
 use App\Http\Controllers\Api\Member\GymSelfEnrollmentController;
 use App\Http\Controllers\Api\Member\IndependentTrainerController;
 use App\Http\Controllers\Api\Member\MemberContextController;
+use App\Http\Controllers\Api\Member\MemberGymController;
 use App\Http\Controllers\Api\Member\MemberGymInvitationController;
 use App\Http\Controllers\Api\Member\MemberMembershipController as MemberAppMembershipController;
 use App\Http\Controllers\Api\Member\MemberProfileController;
@@ -995,6 +996,7 @@ Route::prefix('member')
         Route::post('independent-trainers/{relationship}/revoke', [IndependentTrainerController::class, 'revoke']);
         Route::get('context', MemberContextController::class);
         Route::get('rewards', [MemberRewardController::class, 'show']);
+        Route::get('rewards/events', [MemberRewardController::class, 'events']);
         Route::put('rewards/profile', [MemberRewardController::class, 'updateProfile']);
         Route::post('rewards/perks/{perk}/claim', [MemberRewardPerkController::class, 'claim']);
         Route::get('referral', [MemberReferralController::class, 'show']);
@@ -1030,6 +1032,7 @@ Route::prefix('member')
         Route::get('favorite-gyms', [FavoriteGymController::class, 'index']);
         Route::post('favorite-gyms/{publicGym}', [FavoriteGymController::class, 'store']);
         Route::delete('favorite-gyms/{publicGym}', [FavoriteGymController::class, 'destroy']);
+        Route::get('gym', [MemberGymController::class, 'show']);
         Route::get('membership', [MemberAppMembershipController::class, 'show']);
         Route::post('membership/leave', [MemberAppMembershipController::class, 'leave']);
         Route::get('trainer', [MemberTrainerController::class, 'show']);

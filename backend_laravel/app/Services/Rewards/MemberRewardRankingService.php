@@ -111,7 +111,7 @@ class MemberRewardRankingService
             ->join('users', 'users.id', '=', 'ranked.member_id')
             ->orderBy('ranked.score_rank')
             ->limit(10)
-            ->get(['ranked.points', 'profiles.display_name', 'users.name']);
+            ->get(['ranked.member_id', 'ranked.points', 'profiles.display_name', 'users.name']);
 
         return [
             'points' => (int) ($self?->points ?? 0),
@@ -121,6 +121,7 @@ class MemberRewardRankingService
                 'rank' => $index + 1,
                 'display_name' => filled($entry->display_name) ? $entry->display_name : $entry->name,
                 'points' => (int) $entry->points,
+                'is_current_user' => (int) $entry->member_id === $memberId,
             ])->all(),
         ];
     }

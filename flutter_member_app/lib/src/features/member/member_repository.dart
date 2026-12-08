@@ -13,6 +13,13 @@ class MemberRepository implements SmartAttendanceCheckInClient {
       _client.get('/member/context');
   Future<Map<String, dynamic>> fetchRewards() async =>
       _client.get('/member/rewards');
+  Future<Map<String, dynamic>> fetchRewardEvents({
+    int page = 1,
+    int perPage = 20,
+  }) async => _client.get(
+    '/member/rewards/events',
+    queryParameters: {'page': page, 'per_page': perPage},
+  );
   Future<Map<String, dynamic>> applyReferralCode(String code) =>
       _client.post('/member/referral/apply', data: {'code': code});
   Future<Map<String, dynamic>> claimRewardPerk(int perkId) =>
@@ -148,6 +155,7 @@ class MemberRepository implements SmartAttendanceCheckInClient {
 
   Future<Map<String, dynamic>> fetchMembership() async =>
       _client.get('/member/membership');
+  Future<Map<String, dynamic>> fetchMyGym() async => _client.get('/member/gym');
   Future<Map<String, dynamic>> leaveCurrentGym() async =>
       _client.post('/member/membership/leave');
   Future<Map<String, dynamic>> fetchMemberTrainer() async =>

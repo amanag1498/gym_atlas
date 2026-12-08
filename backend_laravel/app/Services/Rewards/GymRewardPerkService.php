@@ -3,6 +3,7 @@
 namespace App\Services\Rewards;
 
 use App\Models\User;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -19,19 +20,55 @@ class GymRewardPerkService
             return [];
         }
         $points = $this->rankings->gym($gymId, (int) $member->id)['points'];
-
-        return DB::table('gym_reward_perks as perks')
+        $perks = DB::table('gym_reward_perks as perks')
             ->leftJoin('member_reward_perk_claims as claims', function ($join) use ($member): void {
                 $join->on('claims.perk_id', '=', 'perks.id')->where('claims.member_id', '=', $member->id);
             })
             ->where('perks.gym_id', $gymId)->where('perks.is_active', true)
-            ->orderBy('perks.required_points')->get(['perks.id', 'perks.title', 'perks.description',
-                'perks.required_points', 'claims.status as claim_status'])
-            ->map(fn ($perk) => [
-                'id' => $perk->id, 'title' => $perk->title, 'description' => $perk->description,
-                'required_points' => $perk->required_points, 'current_points' => $points,
-                'unlocked' => $points >= $perk->required_points, 'claim_status' => $perk->claim_status,
-            ])->all();
+            ->orderBy('perks.required_points')->get([
+                'perks.id',
+                'perks.title',
+                'perks.description',
+                'perks.required_points',
+                'perks.claim_limit',
+                'claims.status as claim_status',
+                'claims.created_at as claimed_at',
+                'claims.fulfilled_at',
+            ]);
+
+        $claimCounts = $perks->isEmpty()
+            ? collect()
+            : DB::table('member_reward_perk_claims')
+                ->whereIn('perk_id', $perks->pluck('id'))
+                ->selectRaw('perk_id, COUNT(*) as total')
+                ->groupBy('perk_id')
+                ->pluck('total', 'perk_id');
+
+        return $perks->map(function ($perk) use ($points, $claimCounts): array {
+            $required = (int) $perk->required_points;
+            $claimLimit = $perk->claim_limit !== null ? (int) $perk->claim_limit : null;
+            $claimsCount = (int) ($claimCounts[$perk->id] ?? 0);
+            $remainingClaims = $claimLimit !== null ? max(0, $claimLimit - $claimsCount) : null;
+            $isExhausted = $claimLimit !== null && $claimsCount >= $claimLimit;
+            $unlocked = $points >= $required;
+
+            return [
+                'id' => $perk->id,
+                'title' => $perk->title,
+                'description' => $perk->description,
+                'required_points' => $required,
+                'current_points' => $points,
+                'unlocked' => $unlocked,
+                'claim_status' => $perk->claim_status,
+                'claim_limit' => $claimLimit,
+                'claims_count' => $claimsCount,
+                'remaining_claims' => $remainingClaims,
+                'is_exhausted' => $isExhausted,
+                'can_claim' => $perk->claim_status === null && $unlocked && ! $isExhausted,
+                'claimed_at' => $perk->claimed_at ? Carbon::parse($perk->claimed_at)->toIso8601String() : null,
+                'fulfilled_at' => $perk->fulfilled_at ? Carbon::parse($perk->fulfilled_at)->toIso8601String() : null,
+            ];
+        })->all();
     }
 
     public function claim(User $member, int $perkId): void

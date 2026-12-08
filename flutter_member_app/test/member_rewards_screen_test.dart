@@ -57,6 +57,301 @@ void main() {
     expect(find.text('+20 gym'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'rewards supports perk claim confirmation, exhausted state, referral validation, how-it-works sheet, self highlight, and pagination',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final repository = _RichRewardsRepository();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: MemberRewardsScreen(repository: repository),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open "How rewards work" sheet
+      await tester.tap(find.byTooltip('How rewards work'));
+      await tester.pumpAndSettle();
+      expect(find.text('How rewards work'), findsOneWidget);
+      expect(find.text('Gym check-ins & streaks'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close rewards guide'));
+      await tester.pumpAndSettle();
+
+      // Perk section: one claimable, one exhausted
+      await tester.scrollUntilVisible(
+        find.text('Protein Shake'),
+        220,
+        scrollable: find.descendant(
+          of: find.byKey(const PageStorageKey<String>('overview')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(find.text('Ready to claim'), findsOneWidget);
+      expect(find.text('3 left'), findsOneWidget);
+      expect(find.text('Limited Mug'), findsOneWidget);
+      expect(find.text('Limit reached'), findsOneWidget);
+      expect(find.text('Claim perk'), findsOneWidget); // Only 1 active button
+
+      // Confirm claim dialog
+      await tester.ensureVisible(find.text('Claim perk'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Claim perk'));
+      await tester.pumpAndSettle();
+      expect(find.text('Claim gym perk?'), findsOneWidget);
+      await tester.tap(find.text('Confirm claim'));
+      await tester.pumpAndSettle();
+      expect(repository.claimedPerkId, 11);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      // Referral dialog validation & honest backend feedback
+      await tester.scrollUntilVisible(
+        find.text('Have a friend’s code?'),
+        220,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const PageStorageKey<String>('overview')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.ensureVisible(find.text('Have a friend’s code?'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Have a friend’s code?'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'SHORT');
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter an 8-character referral code'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextFormField), 'FRIEND99');
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(repository.appliedCode, 'FRIEND99');
+      expect(
+        find.textContaining('Code applied for gym referrals.'),
+        findsOneWidget,
+      );
+
+      // Rankings highlights current user
+      await tester.tap(find.text('Rankings'));
+      await tester.pumpAndSettle();
+      expect(find.text('You'), findsOneWidget);
+      expect(find.text('Global: Rank #1 of 40'), findsOneWidget);
+
+      // Activity pagination
+      await tester.tap(find.text('Activity'));
+      await tester.pumpAndSettle();
+      expect(find.text('Load more activity'), findsOneWidget);
+      await tester.tap(find.text('Load more activity'));
+      await tester.pumpAndSettle();
+      expect(find.text('Older workout bonus'), findsOneWidget);
+      expect(find.text('Load more activity'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('home rewards card highlights claimable perks cleanly', (
+    tester,
+  ) async {
+    var tapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: MemberRewardsHomeCard(
+              rewards: {
+                'enabled': true,
+                'global': {'points': 540, 'private_rank': 2},
+                'gym': {
+                  'gym_name': 'Atlas Club',
+                  'points': 160,
+                  'private_rank': 3,
+                  'streak': {'current_days': 5, 'best_days': 7},
+                },
+                'global_streak': {'current_days': 5, 'best_days': 9},
+                'today_steps': {
+                  'steps': 6500,
+                  'points': 7,
+                  'next_target': 9000,
+                  'next_target_points': 10,
+                },
+                'weekly_quest': {'visits': 2, 'target': 3},
+                'perks': [
+                  {
+                    'id': 1,
+                    'title': 'Free Locker Month',
+                    'unlocked': true,
+                    'can_claim': true,
+                    'claim_status': null,
+                  },
+                ],
+              },
+              onTap: () => tapped = true,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('1 gym perk ready to claim'), findsOneWidget);
+    expect(find.text('Weekly gym goal'), findsOneWidget);
+    await tester.tap(find.text('1 gym perk ready to claim'));
+    expect(tapped, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _RichRewardsRepository extends MemberRepository {
+  _RichRewardsRepository() : super(MemberApiClient());
+
+  int? claimedPerkId;
+  String? appliedCode;
+
+  @override
+  Future<Map<String, dynamic>> fetchRewards() async => {
+    'data': {
+      'enabled': true,
+      'leaderboard_visible': true,
+      'display_name': 'Maya M',
+      'gym_status': 'active',
+      'global': {
+        'points': 420,
+        'private_rank': 1,
+        'participant_count': 40,
+        'top_ten': [
+          {
+            'rank': 1,
+            'display_name': 'Maya M',
+            'points': 420,
+            'is_current_user': true,
+          },
+        ],
+      },
+      'gym': {
+        'gym_name': 'Atlas Club',
+        'points': 120,
+        'private_rank': 2,
+        'participant_count': 12,
+        'top_ten': [
+          {
+            'rank': 1,
+            'display_name': 'Jordan',
+            'points': 180,
+            'is_current_user': false,
+          },
+        ],
+        'streak': {'current_days': 3, 'best_days': 6},
+      },
+      'today_steps': {
+        'steps': 3200,
+        'points': 3,
+        'next_target': 6000,
+        'next_target_points': 7,
+      },
+      'global_streak': {'current_days': 3, 'best_days': 6},
+      'weekly_quest': {'visits': 3, 'target': 3},
+      'perks': [
+        {
+          'id': 11,
+          'title': 'Protein Shake',
+          'description': 'Complimentary whey shake at reception.',
+          'current_points': 120,
+          'required_points': 100,
+          'unlocked': true,
+          'remaining_claims': 3,
+          'is_exhausted': false,
+          'can_claim': true,
+          'claim_status': null,
+        },
+        {
+          'id': 12,
+          'title': 'Limited Mug',
+          'description': 'Out of stock.',
+          'current_points': 120,
+          'required_points': 50,
+          'unlocked': true,
+          'remaining_claims': 0,
+          'is_exhausted': true,
+          'can_claim': false,
+          'claim_status': null,
+        },
+      ],
+      'badges_catalog': [
+        {
+          'slug': 'first_visit',
+          'title': 'First Visit',
+          'description': 'First visit',
+          'earned': true,
+        },
+        {
+          'slug': 'centurion',
+          'title': 'Centurion',
+          'description': '100 global points',
+          'earned': false,
+        },
+      ],
+      'referral': {
+        'code': 'MAYA1234',
+        'can_apply': appliedCode == null,
+        'applied': appliedCode != null,
+        'email_verified': true,
+        'invited_count': 2,
+        'converted_count': 1,
+      },
+      'events_has_more': true,
+      'recent_events': [
+        {
+          'type': 'attendance',
+          'description': 'Gym visit bonus',
+          'global_points': 10,
+          'gym_points': 10,
+        },
+      ],
+    },
+  };
+
+  @override
+  Future<Map<String, dynamic>> claimRewardPerk(int perkId) async {
+    claimedPerkId = perkId;
+    return {'data': {'claimed': true}};
+  }
+
+  @override
+  Future<Map<String, dynamic>> applyReferralCode(String code) async {
+    appliedCode = code;
+    return {
+      'message':
+          'Code applied for gym referrals. App signup bonus is only for new members before their first activity.',
+      'data': {'accepted': true, 'app_eligible': false},
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchRewardEvents({
+    int page = 1,
+    int perPage = 20,
+  }) async => {
+    'data': {
+      'current_page': page,
+      'last_page': 2,
+      'has_more': false,
+      'items': [
+        {
+          'type': 'workout_global',
+          'description': 'Older workout bonus',
+          'global_points': 5,
+          'gym_points': 0,
+        },
+      ],
+    },
+  };
 }
 
 class _RewardsRepository extends MemberRepository {

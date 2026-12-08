@@ -9,7 +9,9 @@ import '../../../core/theme/app_spacing.dart';
 import '../../../core/widgets/common_widgets.dart';
 import '../../core/pagination.dart';
 import '../../../core/widgets/premium_card.dart';
+import 'member_gym_details_sheet.dart';
 import 'member_repository.dart';
+import 'widgets/gym_status_widgets.dart';
 
 class MemberMembershipScreen extends StatefulWidget {
   const MemberMembershipScreen({
@@ -80,7 +82,42 @@ class _MemberMembershipScreenState extends State<MemberMembershipScreen> {
     final customFee = membership?['custom_fee_display'] is Map
         ? Map<String, dynamic>.from(membership!['custom_fee_display'] as Map)
         : const <String, dynamic>{};
+    final operatingStatus = membership?['operating_status'] is Map
+        ? Map<String, dynamic>.from(membership!['operating_status'] as Map)
+        : const <String, dynamic>{};
+    final liveOccupancy = membership?['live_occupancy'] is Map
+        ? Map<String, dynamic>.from(membership!['live_occupancy'] as Map)
+        : const <String, dynamic>{};
+    final upcomingClosure = membership?['upcoming_closure'] is Map
+        ? Map<String, dynamic>.from(membership!['upcoming_closure'] as Map)
+        : const <String, dynamic>{};
+    final operatingState = operatingStatus['state']?.toString().toLowerCase() ?? '';
     final hasCustomFee = customFee['custom_fee_enabled'] == true;
+    final operatingLabel = operatingStatus['label']?.toString().trim() ?? '';
+    final operatingDetail = operatingStatus['detail']?.toString().trim() ?? '';
+    final statusNowText = operatingLabel.isEmpty
+        ? null
+        : (operatingDetail.isNotEmpty
+              ? '$operatingLabel · $operatingDetail'
+              : operatingLabel);
+    final todayHoursText = operatingStatus['today_hours_label']
+        ?.toString()
+        .trim();
+    final showTodayHours =
+        todayHoursText != null &&
+        todayHoursText.isNotEmpty &&
+        operatingState != 'holiday' &&
+        operatingState != 'weekly_off' &&
+        operatingState != 'unconfigured';
+    final showClosureBanner =
+        upcomingClosure.isNotEmpty &&
+        !(operatingState == 'holiday' && upcomingClosure['is_today'] == true);
+    final occupancyCount = (liveOccupancy['members_in_gym_count'] as num?)
+        ?.toInt();
+    final occupancyBusyness = liveOccupancy['busyness_label']?.toString().trim();
+    final inGymText = occupancyCount != null
+        ? '$occupancyCount in gym · ${occupancyBusyness?.isNotEmpty == true ? occupancyBusyness : 'Quiet'}'
+        : null;
 
     final gymName = _stringValue(currentGym['name'], fallback: 'Current gym');
     final branchName = _stringValue(branch['name'], fallback: 'Branch pending');
@@ -189,6 +226,70 @@ class _MemberMembershipScreenState extends State<MemberMembershipScreen> {
                       ),
                     ),
                     const SizedBox(height: 25),
+                    if (showClosureBanner) ...<Widget>[
+                      _FitAnimatedSection(
+                        delay: const Duration(milliseconds: 95),
+                        child: UpcomingClosureBanner(
+                          closure: upcomingClosure,
+                          onTap: () => showMemberGymDetailsSheet(
+                            context,
+                            repository: widget.repository,
+                            initialRelationship: {
+                              'gym': currentGym,
+                              'branch': branch,
+                              'operating_status': operatingStatus,
+                              'live_occupancy': liveOccupancy,
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 15),
+                    ],
+                    if (currentGym.isNotEmpty) ...<Widget>[
+                      _FitAnimatedSection(
+                        delay: const Duration(milliseconds: 105),
+                        child: _FitGroup(
+                          title: 'My Gym & Hours',
+                          children: <Widget>[
+                            if (statusNowText != null)
+                              _FitValueRow(
+                                icon: Icons.access_time_filled_rounded,
+                                title: 'Status Now',
+                                value: statusNowText,
+                              ),
+                            if (showTodayHours)
+                              _FitValueRow(
+                                icon: Icons.schedule_rounded,
+                                title: "Today's Hours",
+                                value: todayHoursText,
+                              ),
+                            if (inGymText != null)
+                              _FitValueRow(
+                                icon: Icons.groups_2_rounded,
+                                title: 'In Gym Now',
+                                value: inGymText,
+                              ),
+                            _FitRow(
+                              icon: Icons.storefront_outlined,
+                              title: 'Hours, Holidays & Gym Details',
+                              subtitle:
+                                  'Full weekly schedule, directions & contact',
+                              onPressed: () => showMemberGymDetailsSheet(
+                                context,
+                                repository: widget.repository,
+                                initialRelationship: {
+                                  'gym': currentGym,
+                                  'branch': branch,
+                                  'operating_status': operatingStatus,
+                                  'live_occupancy': liveOccupancy,
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 25),
+                    ],
                     _FitAnimatedSection(
                       delay: const Duration(milliseconds: 120),
                       child: GuideTarget(

@@ -352,7 +352,7 @@ class Gym extends Model
             $value = substr($value, 1);
         }
 
-        if (preg_match('#^(?:https?://)?(?:www\.)?instagram\.com/([^/?#]+)#i', $value, $matches) === 1) {
+        if (preg_match('~^(?:https?://)?(?:www\.)?instagram\.com/([^/?#]+)~i', $value, $matches) === 1) {
             return 'https://instagram.com/'.trim($matches[1], '/');
         }
 
