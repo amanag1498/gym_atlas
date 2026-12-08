@@ -24,6 +24,7 @@ class RewardMigrationIdentifierTest extends TestCase
             'member_gym_referral_conversions',
             'gym_reward_perks',
             'member_reward_perk_claims',
+            'reward_goals',
         ];
 
         foreach ($tables as $table) {

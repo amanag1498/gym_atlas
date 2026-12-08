@@ -36,6 +36,7 @@ import 'gym_operations_workspace.dart';
 import 'gym_profile_workspace.dart';
 import 'gym_reports_workspace.dart';
 import 'gym_rewards_workspace.dart';
+import 'platform_rewards_workspace.dart';
 import 'gym_settings_workspace.dart';
 import 'public_listing_workspace.dart';
 import 'scheduled_reminders_workspace.dart';
@@ -1031,11 +1032,16 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
                         ),
                       )
                     : selected.title == 'Rewards'
-                    ? GymRewardsWorkspace(
-                        key: scopeKey,
-                        appUser: user,
-                        repository: _repository,
-                      )
+                    ? (user.activeRole == 'platform_admin'
+                          ? PlatformRewardsWorkspace(
+                              key: scopeKey,
+                              repository: _repository,
+                            )
+                          : GymRewardsWorkspace(
+                              key: scopeKey,
+                              appUser: user,
+                              repository: _repository,
+                            ))
                     : const {
                         'Events',
                         'Biometric Devices',

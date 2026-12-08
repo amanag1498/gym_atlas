@@ -43,7 +43,7 @@ class GymOperatingStatusService
                 'weekly_off' => OperatingHours::weeklyOffFromTimings($branchSchedule),
                 'opening_time' => $summary['opening_time'] ?? $branch->opening_time,
                 'closing_time' => $summary['closing_time'] ?? $branch->closing_time,
-                'timezone' => $branch->timezone ?: ($gym->timezone ?: config('app.timezone')),
+                'timezone' => $this->timezoneFor($gym, $branch),
                 'source' => 'branch',
             ];
         }
@@ -65,7 +65,7 @@ class GymOperatingStatusService
                 ->all(),
             'opening_time' => $summary['opening_time'] ?? $gym->opening_time,
             'closing_time' => $summary['closing_time'] ?? $gym->closing_time,
-            'timezone' => $branch?->timezone ?: ($gym->timezone ?: config('app.timezone')),
+            'timezone' => $this->timezoneFor($gym, $branch),
             'source' => 'gym',
         ];
     }
@@ -78,10 +78,11 @@ class GymOperatingStatusService
         ?Branch $branch = null,
         int $daysAhead = 30,
         ?Carbon $now = null,
+        int $daysBack = 0,
     ): Collection {
-        $timezone = $branch?->timezone ?: ($gym->timezone ?: config('app.timezone'));
+        $timezone = $this->timezoneFor($gym, $branch);
         $current = ($now ? $now->copy() : Carbon::now($timezone))->setTimezone($timezone);
-        $startDate = $current->toDateString();
+        $startDate = $current->copy()->subDays($daysBack)->toDateString();
         $endDate = $current->copy()->addDays($daysAhead)->toDateString();
 
         return GymClosure::query()
@@ -112,7 +113,7 @@ class GymOperatingStatusService
         $resolved = $this->resolveEffectiveSchedule($gym, $branch);
         $timezone = $resolved['timezone'];
         $current = ($now ? $now->copy() : Carbon::now($timezone))->setTimezone($timezone);
-        $closures = $this->upcomingClosuresFor($gym, $branch, 30, $current);
+        $closures = $this->upcomingClosuresFor($gym, $branch, 30, $current, daysBack: 1);
 
         $closuresByDate = [];
         foreach ($closures as $closure) {
@@ -144,23 +145,25 @@ class GymOperatingStatusService
             )
             : [];
 
-        $upcomingClosures = $closures->map(function (GymClosure $closure) use ($current): array {
-            $closedOn = $closure->closed_on->toDateString();
-            $daysAway = (int) $current->copy()->startOfDay()->diffInDays(
-                Carbon::parse($closedOn, $current->timezone)->startOfDay(),
-                false,
-            );
+        $upcomingClosures = $closures
+            ->filter(fn (GymClosure $closure): bool => $closure->closed_on->toDateString() >= $current->toDateString())
+            ->map(function (GymClosure $closure) use ($current): array {
+                $closedOn = $closure->closed_on->toDateString();
+                $daysAway = (int) $current->copy()->startOfDay()->diffInDays(
+                    Carbon::parse($closedOn, $current->timezone)->startOfDay(),
+                    false,
+                );
 
-            return [
-                'id' => $closure->id,
-                'closed_on' => $closedOn,
-                'reason' => $closure->reason,
-                'scope' => $closure->branch_id === null ? 'gym' : 'branch',
-                'branch_id' => $closure->branch_id,
-                'is_today' => $daysAway === 0,
-                'days_away' => $daysAway,
-            ];
-        })->values()->all();
+                return [
+                    'id' => $closure->id,
+                    'closed_on' => $closedOn,
+                    'reason' => $closure->reason,
+                    'scope' => $closure->branch_id === null ? 'gym' : 'branch',
+                    'branch_id' => $closure->branch_id,
+                    'is_today' => $daysAway === 0,
+                    'days_away' => $daysAway,
+                ];
+            })->values()->all();
 
         return [
             'operating_status' => $operatingStatus,
@@ -180,7 +183,7 @@ class GymOperatingStatusService
      */
     public function liveOccupancyFor(Gym $gym, ?Branch $branch = null, ?Carbon $now = null): array
     {
-        $timezone = $branch?->timezone ?: ($gym->timezone ?: config('app.timezone'));
+        $timezone = $this->timezoneFor($gym, $branch);
         $current = ($now ? $now->copy() : Carbon::now($timezone))->setTimezone($timezone);
         $appNow = $current->copy()->setTimezone(config('app.timezone'));
 
@@ -222,6 +225,20 @@ class GymOperatingStatusService
             'live_occupancy' => $occupancy,
             'upcoming_closure' => $soonClosure,
         ];
+    }
+
+    private function timezoneFor(Gym $gym, ?Branch $branch): string
+    {
+        $timezone = $branch?->timezone ?: ($gym->timezone ?: config('app.timezone'));
+        $country = strtolower(trim((string) ($branch?->country ?: $gym->country)));
+
+        // Older Indian branches may still carry the previous UTC default.
+        if (in_array($country, ['india', 'in', 'ind'], true)
+            && in_array($timezone, ['UTC', 'Etc/UTC', 'GMT', 'Etc/GMT'], true)) {
+            return 'Asia/Kolkata';
+        }
+
+        return $timezone;
     }
 
     private function recentDailyPeakFor(Gym $gym, ?Branch $branch, Carbon $current): int

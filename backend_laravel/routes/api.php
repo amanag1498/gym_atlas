@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\Gym\Admin\EventController as GymEventController;
 use App\Http\Controllers\Api\Gym\Admin\GymCatalogController;
 use App\Http\Controllers\Api\Gym\Admin\GymProfileController;
 use App\Http\Controllers\Api\Gym\Admin\GymRewardController;
+use App\Http\Controllers\Api\Gym\Admin\GymRewardGoalController;
 use App\Http\Controllers\Api\Gym\Admin\GymRewardPerkController;
 use App\Http\Controllers\Api\Gym\Admin\MemberController as GymMemberController;
 use App\Http\Controllers\Api\Gym\Admin\ReportController as GymReportController;
@@ -74,6 +75,7 @@ use App\Http\Controllers\Api\PlatformAdmin\GymOwnerController as PlatformGymOwne
 use App\Http\Controllers\Api\PlatformAdmin\IndependentTrainerVerificationController as PlatformIndependentTrainerVerificationController;
 use App\Http\Controllers\Api\PlatformAdmin\ListingController as PlatformListingController;
 use App\Http\Controllers\Api\PlatformAdmin\PlatformAdminContextController;
+use App\Http\Controllers\Api\PlatformAdmin\PlatformRewardController;
 use App\Http\Controllers\Api\PlatformAdmin\PrivacyRequestAdminController;
 use App\Http\Controllers\Api\PlatformAdmin\ReportController as PlatformReportController;
 use App\Http\Controllers\Api\PlatformAdmin\SettingController as PlatformSettingController;
@@ -223,6 +225,20 @@ Route::prefix('platform-admin')
         Route::put('settings', [PlatformSettingController::class, 'update'])
             ->middleware('permission:platform.dashboard.view');
         Route::get('audit-logs', [PlatformAuditLogController::class, 'index'])
+            ->middleware('permission:platform.dashboard.view');
+        Route::get('rewards/overview', [PlatformRewardController::class, 'overview'])
+            ->middleware('permission:platform.dashboard.view');
+        Route::put('rewards/gyms/{gym}', [PlatformRewardController::class, 'updateGym'])
+            ->middleware('permission:platform.dashboard.view');
+        Route::get('rewards/goals', [PlatformRewardController::class, 'goals'])
+            ->middleware('permission:platform.dashboard.view');
+        Route::post('rewards/goals', [PlatformRewardController::class, 'storeGoal'])
+            ->middleware('permission:platform.dashboard.view');
+        Route::put('rewards/goals/{goal}', [PlatformRewardController::class, 'updateGoal'])
+            ->middleware('permission:platform.dashboard.view');
+        Route::post('rewards/goals/{goal}/toggle', [PlatformRewardController::class, 'toggleGoal'])
+            ->middleware('permission:platform.dashboard.view');
+        Route::delete('rewards/goals/{goal}', [PlatformRewardController::class, 'destroyGoal'])
             ->middleware('permission:platform.dashboard.view');
         Route::get('context', PlatformAdminContextController::class);
         Route::get('communications/whatsapp', [PlatformWhatsAppConnectionController::class, 'show'])
@@ -493,6 +509,11 @@ Route::prefix('gym')
         Route::post('rewards/perks', [GymRewardPerkController::class, 'store']);
         Route::post('rewards/perks/{perk}/disable', [GymRewardPerkController::class, 'disable']);
         Route::post('rewards/perk-claims/{claim}/fulfill', [GymRewardPerkController::class, 'fulfill']);
+        Route::get('rewards/goals', [GymRewardGoalController::class, 'index']);
+        Route::post('rewards/goals', [GymRewardGoalController::class, 'store']);
+        Route::put('rewards/goals/{goal}', [GymRewardGoalController::class, 'update']);
+        Route::post('rewards/goals/{goal}/toggle', [GymRewardGoalController::class, 'toggle']);
+        Route::delete('rewards/goals/{goal}', [GymRewardGoalController::class, 'destroy']);
         Route::get('rewards/ledger', [GymRewardController::class, 'ledger']);
         Route::get('self-enrollment', [GymSelfEnrollmentApiController::class, 'index'])
             ->middleware('permission:member.manage');

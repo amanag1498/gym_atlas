@@ -366,6 +366,13 @@ class MemberRewardService
                 ])
                 ->get()
                 ->each(fn (WorkoutSession $session) => $this->awardWorkout($session, $revision));
+
+            app(RewardGoalService::class)->evaluateForMember(
+                $member,
+                (int) $attendance->gym_id,
+                ['gym_visits'],
+                $attendance->checked_in_at,
+            );
         });
     }
 
@@ -430,6 +437,12 @@ class MemberRewardService
             if (! $this->hasActiveAward((int) $session->member_id, 'workout_global', $date)) {
                 $this->record("workout:global:{$session->member_id}:{$date}{$suffix}", (int) $session->member_id, 'workout_global', 'workout_session', (int) $session->id, 15, 0, $date, $session->completed_at, 'In-gym workout · +15');
             }
+            app(RewardGoalService::class)->evaluateForMember(
+                $member,
+                (int) $attendance->gym_id,
+                ['in_gym_workouts'],
+                $session->completed_at,
+            );
         });
     }
 
@@ -458,6 +471,14 @@ class MemberRewardService
                     continue;
                 }
                 $this->record($key, (int) $step->user_id, 'steps', 'member_daily_step', (int) $step->id, $points, 0, $date, $step->synced_at ?: now(), "{$threshold} daily steps · +{$points}");
+            }
+            if ($eligible) {
+                app(RewardGoalService::class)->evaluateForMember(
+                    $member,
+                    $step->gym_id ? (int) $step->gym_id : null,
+                    ['daily_steps', 'total_steps'],
+                    $step->synced_at ?: now(),
+                );
             }
         });
     }

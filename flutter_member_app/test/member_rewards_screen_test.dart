@@ -41,10 +41,7 @@ void main() {
       ),
     );
     final toggle = find.byType(Switch);
-    await Scrollable.ensureVisible(
-      tester.element(toggle),
-      alignment: .5,
-    );
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .5);
     await tester.pumpAndSettle();
     await tester.tap(toggle);
     await tester.pumpAndSettle();
@@ -80,6 +77,20 @@ void main() {
       expect(find.text('Gym check-ins & streaks'), findsOneWidget);
       await tester.tap(find.byTooltip('Close rewards guide'));
       await tester.pumpAndSettle();
+
+      // Custom Global & Gym goals under Your goals
+      expect(find.text('Monthly 12 Visits'), findsOneWidget);
+      expect(find.text('7 of 12 visits'), findsOneWidget);
+      expect(
+        find.text('Show up three times every week · This month · +40 gym pts'),
+        findsOneWidget,
+      );
+      expect(find.text('Weekly 20k Steps'), findsOneWidget);
+      expect(find.text('22,000 of 20,000 steps'), findsOneWidget);
+      expect(find.text('This week · +25 global pts'), findsOneWidget);
+      expect(find.text('Gym'), findsWidgets);
+      expect(find.text('Global'), findsWidgets);
+      expect(find.text('Done'), findsNWidgets(2));
 
       // Perk section: one claimable, one exhausted
       await tester.scrollUntilVisible(
@@ -155,7 +166,7 @@ void main() {
     },
   );
 
-  testWidgets('home rewards card highlights claimable perks cleanly', (
+  testWidgets('home rewards card combines points, goals, and claimable perks', (
     tester,
   ) async {
     var tapped = false;
@@ -183,6 +194,13 @@ void main() {
                   'next_target_points': 10,
                 },
                 'weekly_quest': {'visits': 2, 'target': 3},
+                'goals': [
+                  {
+                    'title': 'Build consistency',
+                    'current_value': 2,
+                    'target_value': 4,
+                  },
+                ],
                 'perks': [
                   {
                     'id': 1,
@@ -201,8 +219,18 @@ void main() {
     );
 
     expect(find.text('1 gym perk ready to claim'), findsOneWidget);
+    expect(find.text('540'), findsOneWidget);
+    expect(find.text('Lifetime points'), findsOneWidget);
+    expect(find.text('160'), findsOneWidget);
+    expect(find.text('Gym points · 30 days'), findsOneWidget);
+    expect(find.text('Your goals'), findsOneWidget);
+    expect(find.text('6,500 / 9,000 steps · 10 pts at target'), findsOneWidget);
     expect(find.text('Weekly gym goal'), findsOneWidget);
-    await tester.tap(find.text('1 gym perk ready to claim'));
+    expect(find.text('2 / 3 visits'), findsOneWidget);
+    expect(find.text('Build consistency'), findsOneWidget);
+    expect(find.text('2 / 4'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNWidgets(3));
+    await tester.tap(find.text('Weekly gym goal'));
     expect(tapped, isTrue);
     expect(tester.takeException(), isNull);
   });
@@ -257,6 +285,35 @@ class _RichRewardsRepository extends MemberRepository {
       },
       'global_streak': {'current_days': 3, 'best_days': 6},
       'weekly_quest': {'visits': 3, 'target': 3},
+      'goals': [
+        {
+          'id': 101,
+          'scope': 'gym',
+          'title': 'Monthly 12 Visits',
+          'description': 'Show up three times every week',
+          'metric_type': 'gym_visits',
+          'cadence': 'monthly',
+          'current_value': 7,
+          'target_value': 12,
+          'global_points': 0,
+          'gym_points': 40,
+          'completed': false,
+          'period_label': 'This month',
+        },
+        {
+          'id': 102,
+          'scope': 'global',
+          'title': 'Weekly 20k Steps',
+          'metric_type': 'total_steps',
+          'cadence': 'weekly',
+          'current_value': 22000,
+          'target_value': 20000,
+          'global_points': 25,
+          'gym_points': 0,
+          'completed': true,
+          'period_label': 'This week',
+        },
+      ],
       'perks': [
         {
           'id': 11,
@@ -320,7 +377,9 @@ class _RichRewardsRepository extends MemberRepository {
   @override
   Future<Map<String, dynamic>> claimRewardPerk(int perkId) async {
     claimedPerkId = perkId;
-    return {'data': {'claimed': true}};
+    return {
+      'data': {'claimed': true},
+    };
   }
 
   @override

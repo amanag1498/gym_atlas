@@ -101,11 +101,15 @@ void main() {
     expect(find.byKey(const ValueKey('active-gym-logo')), findsOneWidget);
     expect(find.text('AP'), findsOneWidget);
     expect(find.byKey(const ValueKey('member-unified-hero')), findsOneWidget);
-    expect(find.text('ACTIVE GYM'), findsOneWidget);
+    expect(
+      find.text('Atlas Performance Club With A Long Name'),
+      findsOneWidget,
+    );
     expect(find.text("TODAY'S READINESS"), findsOneWidget);
     expect(find.text('Membership active'), findsNothing);
     expect(find.text('Profile ready'), findsNothing);
-    expect(find.text('Switch gym'), findsOneWidget);
+    expect(find.text('Switch'), findsOneWidget);
+    expect(find.byTooltip('Switch gym'), findsOneWidget);
     expect(find.text('More ways to manage your fitness'), findsNothing);
     expect(find.text('Coach connection'), findsNothing);
     expect(find.text('Today at a glance'), findsNothing);
@@ -128,7 +132,8 @@ void main() {
       350,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Training rhythm'), findsOneWidget);
+    expect(find.text('Last 7 days'), findsOneWidget);
+    expect(find.text('1 workout logged'), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp(r'.*, 1 session')), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Actual History Workout'),
@@ -279,10 +284,25 @@ void main() {
       find.byKey(const ValueKey('personal-workspace-icon')),
       findsOneWidget,
     );
-    expect(find.text('INDEPENDENT TRAINING'), findsOneWidget);
     expect(find.text('Your personal fitness space'), findsOneWidget);
+    expect(
+      find.text('Train your way and connect with a gym anytime'),
+      findsOneWidget,
+    );
     expect(find.text('ACTIVE GYM'), findsNothing);
-    expect(find.text('Switch gym'), findsNothing);
+    expect(find.text('Switch'), findsNothing);
+    final progress = find.byKey(const ValueKey('weekly-activity-chart'));
+    await tester.scrollUntilVisible(
+      progress,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('No workouts logged this week'), findsOneWidget);
+    expect(
+      find.descendant(of: progress, matching: find.text('View logbook')),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp(r'.*, 0 sessions')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:gym_flutter_core/gym_flutter_core.dart'
@@ -42,7 +40,6 @@ class _MemberLoginScreenState extends State<MemberLoginScreen>
   @override
   Widget build(BuildContext context) {
     final session = context.watch<MemberSessionController>();
-    final theme = Theme.of(context);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -56,11 +53,6 @@ class _MemberLoginScreenState extends State<MemberLoginScreen>
               : width < 430
               ? 24.0
               : 32.0;
-          final headlineSize = width < 360
-              ? 30.0
-              : width < 430
-              ? 34.0
-              : 36.0;
           final logoSize = compact ? 56.0 : 64.0;
 
           return Stack(
@@ -77,93 +69,55 @@ class _MemberLoginScreenState extends State<MemberLoginScreen>
                     ),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 430),
-                      child: SizedBox(
-                        height: math.max(
-                          constraints.maxHeight - 48,
-                          compact ? 560 : 620,
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            RevealOnBuild(
-                              delay: const Duration(milliseconds: 40),
-                              offset: const Offset(0, 0.04),
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: _handleBrandTap,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          RevealOnBuild(
+                            delay: const Duration(milliseconds: 40),
+                            offset: const Offset(0, 0.04),
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _handleBrandTap,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
                                 child: AtlasBrandLockup(
                                   audience: 'Member',
                                   markSize: logoSize,
                                 ),
                               ),
                             ),
-                            SizedBox(height: compact ? 26 : 34),
-                            RevealOnBuild(
-                              delay: const Duration(milliseconds: 120),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    'Welcome to Gym Atlas',
-                                    textAlign: TextAlign.center,
-                                    style: theme.textTheme.displaySmall
-                                        ?.copyWith(
-                                          fontSize: headlineSize,
-                                          height: 1.02,
-                                          letterSpacing: 0,
-                                          fontWeight: FontWeight.w700,
-                                        ),
+                          ),
+                          SizedBox(height: compact ? 58 : 78),
+                          RevealOnBuild(
+                            delay: const Duration(milliseconds: 120),
+                            offset: const Offset(0, 0.06),
+                            duration: const Duration(milliseconds: 500),
+                            child: _LoginPanel(
+                              compact: compact,
+                              busy: session.busy,
+                              error: session.error,
+                              onPressed: session.busy
+                                  ? null
+                                  : () => context
+                                        .read<MemberSessionController>()
+                                        .login(),
+                              onApplePressed: session.busy
+                                  ? null
+                                  : () => context
+                                        .read<MemberSessionController>()
+                                        .loginWithApple(),
+                              onTermsPressed: () =>
+                                  MemberSettingsScreen.openTermsOfService(
+                                    context,
                                   ),
-                                  const SizedBox(height: 12),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 280,
-                                    ),
-                                    child: Text(
-                                      'Sign in with the Google account your gym uses.',
-                                      textAlign: TextAlign.center,
-                                      style: theme.textTheme.bodyLarge
-                                          ?.copyWith(
-                                            color: AppColors.textSecondary,
-                                            height: 1.45,
-                                          ),
-                                    ),
+                              onPrivacyPressed: () =>
+                                  MemberSettingsScreen.openPrivacyPolicy(
+                                    context,
                                   ),
-                                ],
-                              ),
                             ),
-                            SizedBox(height: compact ? 32 : 44),
-                            RevealOnBuild(
-                              delay: const Duration(milliseconds: 260),
-                              offset: const Offset(0, 0.06),
-                              duration: const Duration(milliseconds: 500),
-                              child: _LoginPanel(
-                                compact: compact,
-                                busy: session.busy,
-                                error: session.error,
-                                onPressed: session.busy
-                                    ? null
-                                    : () => context
-                                          .read<MemberSessionController>()
-                                          .login(),
-                                onApplePressed: session.busy
-                                    ? null
-                                    : () => context
-                                          .read<MemberSessionController>()
-                                          .loginWithApple(),
-                                onTermsPressed: () =>
-                                    MemberSettingsScreen.openTermsOfService(
-                                      context,
-                                    ),
-                                onPrivacyPressed: () =>
-                                    MemberSettingsScreen.openPrivacyPolicy(
-                                      context,
-                                    ),
-                              ),
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -227,10 +181,6 @@ class _LoginPanel extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        if (error != null) ...[
-          _LoginError(message: error!),
-          SizedBox(height: compact ? 14 : 16),
-        ],
         _GoogleSignInButton(
           label: busy ? 'Signing in…' : 'Sign in with Google',
           loading: busy,
@@ -272,6 +222,10 @@ class _LoginPanel extends StatelessWidget {
               ),
             ),
           ),
+        ],
+        if (error != null) ...[
+          const SizedBox(height: 12),
+          Semantics(liveRegion: true, child: _LoginError(message: error!)),
         ],
         SizedBox(height: compact ? 18 : 22),
         Text(
@@ -316,7 +270,6 @@ class _GoogleSignInButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
-      height: 54,
       child: Semantics(
         button: true,
         label: 'Sign in with Google',

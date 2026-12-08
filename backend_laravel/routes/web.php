@@ -524,6 +524,10 @@ Route::prefix('admin')
         Route::get('/rewards', [AdminRewardController::class, 'index'])->name('rewards.index');
         Route::get('/rewards/gyms/{gym}', [AdminRewardController::class, 'showGym'])->name('rewards.gyms.show');
         Route::put('/rewards/gyms/{gym}', [AdminRewardController::class, 'updateGym'])->name('rewards.gyms.update');
+        Route::post('/rewards/goals', [AdminRewardController::class, 'storeGoal'])->name('rewards.goals.store');
+        Route::put('/rewards/goals/{goal}', [AdminRewardController::class, 'updateGoal'])->name('rewards.goals.update');
+        Route::post('/rewards/goals/{goal}/toggle', [AdminRewardController::class, 'toggleGoal'])->name('rewards.goals.toggle');
+        Route::delete('/rewards/goals/{goal}', [AdminRewardController::class, 'destroyGoal'])->name('rewards.goals.destroy');
     });
 
 Route::prefix('gym')
@@ -726,6 +730,10 @@ Route::prefix('gym')
         Route::post('/rewards/perks', [WebGymRewardController::class, 'storePerk'])->name('rewards.perks.store');
         Route::post('/rewards/perks/{perk}/disable', [WebGymRewardController::class, 'disablePerk'])->name('rewards.perks.disable');
         Route::post('/rewards/claims/{claim}/fulfill', [WebGymRewardController::class, 'fulfillClaim'])->name('rewards.claims.fulfill');
+        Route::post('/rewards/goals', [WebGymRewardController::class, 'storeGoal'])->name('rewards.goals.store');
+        Route::put('/rewards/goals/{goal}', [WebGymRewardController::class, 'updateGoal'])->name('rewards.goals.update');
+        Route::post('/rewards/goals/{goal}/toggle', [WebGymRewardController::class, 'toggleGoal'])->name('rewards.goals.toggle');
+        Route::delete('/rewards/goals/{goal}', [WebGymRewardController::class, 'destroyGoal'])->name('rewards.goals.destroy');
         Route::put('/settings', [WebGymSettingController::class, 'update'])->name('settings.update');
         Route::get('/audit-logs', [WebGymAuditLogController::class, 'index'])->name('audit-logs.index');
         Route::get('/audit-logs/export', [WebGymAuditLogController::class, 'export'])->name('audit-logs.export');

@@ -156,6 +156,48 @@
 
     <div class="grid items-start gap-6 xl:grid-cols-2">
         <x-premium-card class="p-5">
+            <h3 class="panel-section-title">Gym reward goals</h3>
+            <p class="panel-section-copy">Create recurring or campaign goals for your members. Gym goals award gym points only.</p>
+            <form method="POST" action="{{ route('web.gym.rewards.goals.store', $gymRoute) }}" class="mt-4 grid gap-3 sm:grid-cols-2">
+                @csrf
+                <div class="sm:col-span-2"><label for="gym_goal_title" class="panel-label">Goal title</label><input id="gym_goal_title" name="title" maxlength="100" required placeholder="e.g. Monthly 12-Visit Club" class="panel-input w-full"></div>
+                <div><label for="gym_goal_metric" class="panel-label">Metric</label><select id="gym_goal_metric" name="metric_type" class="panel-input w-full"><option value="gym_visits">Gym visits</option><option value="in_gym_workouts">In-gym workouts</option><option value="daily_steps">Daily steps</option><option value="total_steps">Total steps</option></select></div>
+                <div><label for="gym_goal_cadence" class="panel-label">Cadence</label><select id="gym_goal_cadence" name="cadence" class="panel-input w-full"><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="daily">Daily</option><option value="date_range">Date range</option></select></div>
+                <div><label for="gym_goal_target" class="panel-label">Target value</label><input id="gym_goal_target" type="number" name="target_value" min="1" max="1000000" required placeholder="12" class="panel-input w-full"></div>
+                <div><label for="gym_goal_points" class="panel-label">Gym points reward</label><input id="gym_goal_points" type="number" name="points" min="1" max="200" required value="30" class="panel-input w-full"></div>
+                <div><label for="gym_goal_starts_on" class="panel-label">Starts on (optional)</label><input id="gym_goal_starts_on" type="date" name="starts_on" class="panel-input w-full"></div>
+                <div><label for="gym_goal_ends_on" class="panel-label">Ends on (optional)</label><input id="gym_goal_ends_on" type="date" name="ends_on" class="panel-input w-full"></div>
+                <div class="sm:col-span-2"><label for="gym_goal_description" class="panel-label">Description (optional)</label><input id="gym_goal_description" name="description" maxlength="255" placeholder="Shown on member card" class="panel-input w-full"></div>
+                <div class="sm:col-span-2"><x-action-button type="submit">Add gym goal</x-action-button></div>
+            </form>
+            <div class="mt-5 space-y-2">@forelse($goals as $goal)
+                <div class="panel-card-muted flex flex-wrap items-center justify-between gap-3 p-3">
+                    <div class="min-w-0">
+                        <div class="font-semibold text-slate-950 dark:text-white">{{ $goal['title'] }} <x-status-badge :label="$goal['is_active'] ? 'Active' : 'Paused'" :tone="$goal['is_active'] ? 'success' : 'neutral'" /></div>
+                        <div class="text-sm text-slate-500">{{ str($goal['metric_type'])->replace('_', ' ')->title() }} · Target {{ number_format($goal['target_value']) }} ({{ str($goal['cadence'])->replace('_', ' ') }}) · +{{ $goal['gym_points'] }} gym pts · {{ number_format($goal['completions_count']) }} completed</div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <form method="POST" action="{{ route('web.gym.rewards.goals.toggle', ['goal' => $goal['id']] + $gymRoute) }}">@csrf<x-action-button type="submit" variant="secondary">{{ $goal['is_active'] ? 'Pause' : 'Resume' }}</x-action-button></form>
+                        <form method="POST" action="{{ route('web.gym.rewards.goals.destroy', ['goal' => $goal['id']] + $gymRoute) }}" onsubmit="return confirm('Remove this gym goal?')">@csrf @method('DELETE')<x-action-button type="submit" variant="danger">Remove</x-action-button></form>
+                    </div>
+                </div>
+            @empty<p class="text-sm text-slate-500">No custom gym goals added yet.</p>@endforelse</div>
+        </x-premium-card>
+
+        <x-premium-card class="p-5">
+            <h3 class="panel-section-title">Active platform goals</h3>
+            <p class="panel-section-copy">Managed by platform admins. Members earn Global points from these goals across the platform.</p>
+            <div class="mt-4 space-y-2">@forelse($globalGoals as $goal)
+                <div class="panel-card-muted p-3">
+                    <div class="font-semibold text-slate-950 dark:text-white">{{ $goal['title'] }}</div>
+                    <div class="text-sm text-slate-500">{{ str($goal['metric_type'])->replace('_', ' ')->title() }} · Target {{ number_format($goal['target_value']) }} ({{ str($goal['cadence'])->replace('_', ' ') }}) · +{{ $goal['global_points'] }} global pts</div>
+                </div>
+            @empty<p class="text-sm text-slate-500">No active custom platform goals right now.</p>@endforelse</div>
+        </x-premium-card>
+    </div>
+
+    <div class="grid items-start gap-6 xl:grid-cols-2">
+        <x-premium-card class="p-5">
             <h3 class="panel-section-title">Gym-funded perks</h3><p class="panel-section-copy">Members unlock perks using their rolling 30-day gym points. Claiming does not spend points.</p>
             <form method="POST" action="{{ route('web.gym.rewards.perks.store', $gymRoute) }}" class="mt-4 grid gap-3 sm:grid-cols-2">@csrf
                 <div class="sm:col-span-2"><label for="perk_title" class="panel-label">Perk title</label><input id="perk_title" name="title" maxlength="80" required class="panel-input w-full"></div>

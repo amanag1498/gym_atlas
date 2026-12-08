@@ -13,9 +13,11 @@ import 'admin_metric_strip.dart';
 import 'admin_repository.dart';
 import 'attendance_member_picker.dart';
 import 'member_task_sheet.dart';
+import 'reward_goal_form_sheet.dart';
 
 enum _RewardsSection {
   leaderboard('Leaderboard', Icons.leaderboard_outlined),
+  goals('Goals', Icons.flag_outlined),
   awards('Award history', Icons.history_rounded),
   ledger('Points ledger', Icons.receipt_long_outlined),
   referrals('Referrals', Icons.group_add_outlined),
@@ -71,6 +73,8 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
   int? _gymId;
   Map<String, dynamic> _overview = const {};
   Map<String, dynamic> _perks = const {};
+  List<Map<String, dynamic>> _gymGoals = const [];
+  List<Map<String, dynamic>> _globalGoals = const [];
   List<Map<String, dynamic>> _closures = const [];
   List<Map<String, dynamic>> _awards = const [];
   List<Map<String, dynamic>> _ledger = const [];
@@ -140,16 +144,26 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
           sourceType: _ledgerType,
           search: _ledgerSearch,
         ),
+        widget.repository.fetchRewardGoals(gymId),
       ]);
       if (!mounted || _gymId != gymId || request != _overviewRequest) return;
       final awards = results[3] as PaginatedResponse<Map<String, dynamic>>;
       final ledger = results[4] as PaginatedResponse<Map<String, dynamic>>;
+      final goalsData = results[5] as Map<String, dynamic>;
       setState(() {
         _overview = results[0] as Map<String, dynamic>;
         _perks = results[1] as Map<String, dynamic>;
         _closures = results[2] as List<Map<String, dynamic>>;
         _awards = awards.items;
         _lastAwardPage = awards.lastPage;
+        _gymGoals = (goalsData['goals'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        _globalGoals = (goalsData['global_goals'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
         if (ledgerRequest == _ledgerRequest) {
           _ledger = ledger.items;
           _ledgerPage = ledger.currentPage;
@@ -1174,6 +1188,7 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
                 padding: const EdgeInsets.only(bottom: 24),
                 children: switch (_section) {
                   _RewardsSection.leaderboard => _leaderboardContent(),
+                  _RewardsSection.goals => _goalsContent(),
                   _RewardsSection.awards => _historyContent(),
                   _RewardsSection.ledger => _ledgerContent(),
                   _RewardsSection.referrals => _referralsContent(),
@@ -1328,6 +1343,146 @@ class _GymRewardsWorkspaceState extends State<GymRewardsWorkspace> {
       ),
     ],
   );
+
+  Future<void> _addOrEditGoal([Map<String, dynamic>? initialGoal]) async {
+    final gymId = _gymId;
+    if (gymId == null) return;
+    final payload = await showRewardGoalFormSheet(
+      context,
+      isGlobal: false,
+      initialGoal: initialGoal,
+    );
+    if (payload == null || !mounted) return;
+    if (initialGoal == null) {
+      await _run(
+        () => widget.repository.createRewardGoal(gymId, payload),
+        'Gym goal created.',
+      );
+    } else {
+      await _run(
+        () => widget.repository.updateRewardGoal(
+          gymId,
+          (initialGoal['id'] as num).toInt(),
+          payload,
+        ),
+        'Gym goal updated.',
+      );
+    }
+  }
+
+  Future<void> _deleteGoal(Map<String, dynamic> goal) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => ConfirmationDialog(
+        title: 'Remove "${goal['title'] ?? 'goal'}"?',
+        message:
+            'If members already completed this goal, it will be paused instead of deleted.',
+        confirmLabel: 'Remove goal',
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _run(
+      () => widget.repository.deleteRewardGoal(
+        _gymId!,
+        (goal['id'] as num).toInt(),
+      ),
+      'Gym goal updated.',
+    );
+  }
+
+  List<Widget> _goalsContent() {
+    final theme = Theme.of(context).textTheme;
+    return [
+      _sectionHeader(
+        'Gym goals',
+        subtitle: 'Custom gym challenges award Gym points only',
+        actionLabel: 'Add goal',
+        onAction: () => _addOrEditGoal(),
+      ),
+      _records(
+        _gymGoals.map((goal) {
+          final active = goal['is_active'] == true;
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 4,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        goal['title']?.toString() ?? 'Goal',
+                        style: theme.titleSmall,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      active ? 'Active' : 'Paused',
+                      style: theme.labelLarge?.copyWith(
+                        color: active
+                            ? AppColors.success
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  rewardGoalSummaryLine(goal, isGlobal: false),
+                  style: theme.bodySmall,
+                ),
+                if (goal['description']?.toString().trim().isNotEmpty == true)
+                  Text(goal['description'].toString(), style: theme.bodySmall),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: _saving ? null : () => _addOrEditGoal(goal),
+                      child: const Text('Edit'),
+                    ),
+                    TextButton(
+                      onPressed: _saving
+                          ? null
+                          : () => _run(
+                              () => widget.repository.toggleRewardGoal(
+                                _gymId!,
+                                (goal['id'] as num).toInt(),
+                              ),
+                              active ? 'Gym goal paused.' : 'Gym goal resumed.',
+                            ),
+                      child: Text(active ? 'Pause' : 'Resume'),
+                    ),
+                    TextButton(
+                      onPressed: _saving ? null : () => _deleteGoal(goal),
+                      child: const Text('Remove'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        }),
+        emptyMessage: 'No custom gym goals added yet.',
+      ),
+      const SizedBox(height: 24),
+      _sectionHeader(
+        'Platform goals',
+        subtitle: 'Global challenges managed by platform admins',
+      ),
+      _records(
+        _globalGoals.map(
+          (goal) => _record(
+            title: goal['title']?.toString() ?? 'Global goal',
+            value: 'Global',
+            valueColor: AppColors.primary,
+            details: [rewardGoalSummaryLine(goal, isGlobal: true)],
+          ),
+        ),
+        emptyMessage: 'No active platform goals right now.',
+      ),
+    ];
+  }
 
   List<Widget> _perkContent() {
     final perks = (_perks['perks'] as List? ?? const []).whereType<Map>();

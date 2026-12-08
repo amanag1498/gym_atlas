@@ -102,11 +102,7 @@ Map<String, dynamic> _sampleGymDetailsPayload({
         'id': 21,
         'name': 'Downtown Studio',
         'is_selected': true,
-        'operating_status': {
-          'state': state,
-          'label': label,
-          'detail': detail,
-        },
+        'operating_status': {'state': state, 'label': label, 'detail': detail},
         'live_occupancy': {
           'members_in_gym_count': count,
           'busyness_level': busynessLevel,
@@ -208,11 +204,7 @@ void main() {
       expect(find.text('Atlas Performance Club'), findsOneWidget);
       expect(find.text('Open now · Closes at 10:00 PM'), findsOneWidget);
       expect(find.text('12 in gym · Moderate'), findsOneWidget);
-      expect(
-        find.text('Today: 6:00 AM – 11:00 AM • 4:00 PM – 10:00 PM'),
-        findsOneWidget,
-      );
-      expect(find.text('Diwali'), findsOneWidget);
+      expect(find.textContaining('Diwali'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // 2. Tap top gym card trigger to open modal bottom sheet
@@ -220,6 +212,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Live gym status'), findsOneWidget);
+      expect(find.text('Verified'), findsNothing);
       expect(find.text('12 members in gym now'), findsOneWidget);
       expect(find.text('Moderate'), findsOneWidget);
       expect(find.text('Upcoming holidays & closures'), findsOneWidget);
@@ -241,6 +234,14 @@ void main() {
       expect(find.text('Weekly hours'), findsOneWidget);
       expect(find.text('Monday'), findsOneWidget);
       expect(find.text('Weekly off'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('About this gym'),
+        200,
+        scrollable: sheetScrollable,
+      );
+      await tester.tap(find.text('About this gym'));
+      await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
         find.text('Squat Racks'),
@@ -314,7 +315,10 @@ void main() {
                     repository: fakeRepo,
                     initialRelationship: const {
                       'gym': {'name': 'Atlas Performance Club'},
-                      'branch': {'name': 'Downtown Studio', 'city': 'Bengaluru'},
+                      'branch': {
+                        'name': 'Downtown Studio',
+                        'city': 'Bengaluru',
+                      },
                     },
                   ),
                   child: const Text('Open sheet'),

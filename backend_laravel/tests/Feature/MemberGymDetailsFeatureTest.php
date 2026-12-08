@@ -77,7 +77,7 @@ class MemberGymDetailsFeatureTest extends TestCase
             'state' => 'Karnataka',
             'country' => 'India',
             'pincode' => '560038',
-            'timezone' => 'Asia/Kolkata',
+            'timezone' => 'UTC',
             'timings' => [
                 'monday' => [['open' => '06:00', 'close' => '11:00'], ['open' => '16:00', 'close' => '22:00']],
                 'tuesday' => [['open' => '06:00', 'close' => '11:00'], ['open' => '16:00', 'close' => '22:00']],
@@ -171,6 +171,8 @@ class MemberGymDetailsFeatureTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.gym_relationships.0.operating_status.state', 'open')
             ->assertJsonPath('data.gym_relationships.0.operating_status.is_open_now', true)
+            ->assertJsonPath('data.gym_relationships.0.operating_status.timezone', 'Asia/Kolkata')
+            ->assertJsonPath('data.gym_relationships.0.operating_status.next_change_at', '2026-12-08T10:15:00+05:30')
             ->assertJsonPath('data.gym_relationships.0.operating_status.detail', 'Closes at 11:00 AM')
             ->assertJsonPath('data.gym_relationships.0.live_occupancy.members_in_gym_count', 2)
             ->assertJsonPath('data.gym_relationships.0.live_occupancy.busyness_level', 'quiet')

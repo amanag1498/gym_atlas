@@ -9,11 +9,13 @@ use App\Models\Gym;
 use App\Models\GymClosure;
 use App\Models\MemberMembership;
 use App\Models\MemberRewardEvent;
+use App\Models\RewardGoal;
 use App\Models\User;
 use App\Services\Audit\AuditLogService;
 use App\Services\Gym\GymSettingService;
 use App\Services\Rewards\MemberRewardRankingService;
 use App\Services\Rewards\MemberRewardService;
+use App\Services\Rewards\RewardGoalService;
 use App\Services\Web\GymWebPanelService;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
@@ -30,6 +32,7 @@ class RewardController extends Controller
         private readonly GymSettingService $settings,
         private readonly MemberRewardService $rewards,
         private readonly MemberRewardRankingService $rankings,
+        private readonly RewardGoalService $goalService,
         private readonly AuditLogService $audit,
     ) {}
 
@@ -89,6 +92,10 @@ class RewardController extends Controller
                 ->with('branch')->orderBy('closed_on')->paginate(20, ['*'], 'closures_page')->withQueryString(),
             'members' => $members, 'memberSearch' => $search, 'monthlySpent' => $monthlySpent,
             'awards' => $awards, 'reversals' => $reversals, 'perks' => $perks, 'claims' => $claims,
+            'goals' => $this->goalService->listForGym((int) $gym->id),
+            'globalGoals' => $this->goalService->presentAdminList(
+                RewardGoal::query()->global()->active()->orderBy('sort_order')->orderBy('id')->get(),
+            ),
             'conversions' => $conversions, 'activity' => $activity,
             'leaderboard' => $this->rewards->gymEnabled((int) $gym->id)
                 ? $this->rankings->gym((int) $gym->id, 0)['top_ten'] : [],
@@ -271,6 +278,59 @@ class RewardController extends Controller
         });
 
         return $this->back($gym, 'Perk marked fulfilled.');
+    }
+
+    public function storeGoal(Request $request): RedirectResponse
+    {
+        $gym = $this->ownerGym($request);
+        $data = $this->goalService->validateRequest($request, RewardGoal::SCOPE_GYM);
+        $goal = $this->goalService->create(RewardGoal::SCOPE_GYM, (int) $gym->id, $data, $request->user());
+        $this->audit->log('gym.rewards.goal.created', 'create', $request, $goal, $gym, null, null, $goal->toArray());
+
+        return $this->back($gym, 'Gym reward goal created.');
+    }
+
+    public function updateGoal(Request $request, RewardGoal $goal): RedirectResponse
+    {
+        $gym = $this->ownerGym($request);
+        abort_unless($goal->scope === RewardGoal::SCOPE_GYM && (int) $goal->gym_id === (int) $gym->id, 404);
+        $data = $this->goalService->validateRequest($request, RewardGoal::SCOPE_GYM);
+        $old = $goal->toArray();
+        $updated = $this->goalService->update($goal, $data);
+        $this->audit->log('gym.rewards.goal.updated', 'update', $request, $updated, $gym, null, $old, $updated->toArray());
+
+        return $this->back($gym, 'Gym reward goal updated.');
+    }
+
+    public function toggleGoal(Request $request, RewardGoal $goal): RedirectResponse
+    {
+        $gym = $this->ownerGym($request);
+        abort_unless($goal->scope === RewardGoal::SCOPE_GYM && (int) $goal->gym_id === (int) $gym->id, 404);
+        $old = ['is_active' => (bool) $goal->is_active];
+        $updated = $this->goalService->toggle($goal);
+        $this->audit->log('gym.rewards.goal.toggled', 'update', $request, $updated, $gym, null, $old, ['is_active' => (bool) $updated->is_active]);
+
+        return $this->back($gym, $updated->is_active ? 'Gym goal resumed.' : 'Gym goal paused.');
+    }
+
+    public function destroyGoal(Request $request, RewardGoal $goal): RedirectResponse
+    {
+        $gym = $this->ownerGym($request);
+        abort_unless($goal->scope === RewardGoal::SCOPE_GYM && (int) $goal->gym_id === (int) $gym->id, 404);
+        $old = $goal->toArray();
+        $outcome = $this->goalService->deleteOrDisable($goal);
+        $this->audit->log(
+            'gym.rewards.goal.removed',
+            $outcome === 'disabled' ? 'update' : 'delete',
+            $request,
+            $goal,
+            $gym,
+            null,
+            $old,
+            $outcome === 'disabled' ? ['is_active' => false] : null,
+        );
+
+        return $this->back($gym, $outcome === 'disabled' ? 'Gym goal disabled. Existing awards remain.' : 'Gym goal removed.');
     }
 
     private function ownerGym(Request $request): Gym

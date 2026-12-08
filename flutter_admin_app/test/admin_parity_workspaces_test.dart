@@ -16,6 +16,7 @@ import 'package:flutter_admin_app/features/admin/gym_operations_workspace.dart';
 import 'package:flutter_admin_app/features/admin/gym_rewards_workspace.dart';
 import 'package:flutter_admin_app/features/admin/member_form_sheet.dart';
 import 'package:flutter_admin_app/features/admin/member_import_sheet.dart';
+import 'package:flutter_admin_app/features/admin/platform_rewards_workspace.dart';
 import 'package:flutter_admin_app/features/admin/self_enrollment_qr_renderer.dart';
 import 'package:flutter_admin_app/features/auth/session_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -432,6 +433,12 @@ class _FakeAdminRepository extends AdminRepository {
   @override
   Future<List<Map<String, dynamic>>> fetchRewardClosures(int gymId) async =>
       const [];
+
+  @override
+  Future<Map<String, dynamic>> fetchRewardGoals(int gymId) async => {
+    'goals': const [],
+    'global_goals': const [],
+  };
 
   @override
   Future<PaginatedResponse<Map<String, dynamic>>> fetchRewardAwards(
@@ -1903,6 +1910,90 @@ void main() {
       await tester.tap(find.widgetWithText(ChoiceChip, 'Visits'));
       await tester.pumpAndSettle();
       expect(repo.lastLedgerSourceType, 'attendance');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Rewards lets gym owner view and create custom gym goals', (
+    tester,
+  ) async {
+    _setPhoneViewport(tester);
+
+    final repo = _GoalsAdminTestRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: GymRewardsWorkspace(appUser: _ownerUser(), repository: repo),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Goals'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Gym goals'), findsOneWidget);
+    expect(find.text('3 Visits This Week'), findsOneWidget);
+    expect(find.text('Platform goals'), findsOneWidget);
+    expect(find.text('Platform 25k Steps'), findsOneWidget);
+
+    await tester.tap(find.text('Add goal'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Add gym goal'), findsOneWidget);
+    expect(find.text('Gym points (1–200) *'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Goal title *'),
+      'Monthly 12 Visits',
+    );
+    await tester.tap(find.text('Create goal'));
+    await tester.pumpAndSettle();
+
+    expect(repo.createdGymGoal?['title'], 'Monthly 12 Visits');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Rewards lets platform admin manage global goals and gym rewards participation',
+    (tester) async {
+      _setPhoneViewport(tester);
+
+      final repo = _GoalsAdminTestRepository();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(),
+          home: Scaffold(body: PlatformRewardsWorkspace(repository: repo)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Enabled gyms'), findsOneWidget);
+      expect(find.text('Global reward goals'), findsOneWidget);
+      expect(find.text('Platform 25k Steps'), findsOneWidget);
+
+      await tester.tap(find.text('Add goal'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add global goal'), findsOneWidget);
+      expect(find.text('Global points (1–200) *'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Goal title *'),
+        'Monthly 100k Steps',
+      );
+      await tester.tap(find.text('Create goal'));
+      await tester.pumpAndSettle();
+
+      expect(repo.createdPlatformGoal?['title'], 'Monthly 100k Steps');
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Gyms'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Atlas Club'), findsOneWidget);
+      await tester.tap(find.byType(Switch).first);
+      await tester.pumpAndSettle();
+
+      expect(repo.toggledPlatformGym, (gymId: 10, enabled: false));
       expect(tester.takeException(), isNull);
     },
   );
@@ -5358,6 +5449,12 @@ class _OperationsRosterTestRepository extends _FakeAdminRepository {
 
 class _RewardsRosterTestRepository extends _FakeAdminRepository {
   @override
+  Future<Map<String, dynamic>> fetchRewardGoals(int gymId) async => {
+    'goals': [],
+    'global_goals': [],
+  };
+
+  @override
   Future<Map<String, dynamic>> fetchRewardOverview(int gymId) async => {
     ...await super.fetchRewardOverview(gymId),
     'enabled': true,
@@ -5443,5 +5540,102 @@ class _RichRewardsTestRepository extends _RewardsRosterTestRepository {
       sourceType: sourceType,
       search: search,
     );
+  }
+}
+
+class _GoalsAdminTestRepository extends _RichRewardsTestRepository {
+  Map<String, dynamic>? createdGymGoal;
+  Map<String, dynamic>? createdPlatformGoal;
+  ({int gymId, bool enabled})? toggledPlatformGym;
+
+  @override
+  Future<Map<String, dynamic>> fetchRewardGoals(int gymId) async => {
+    'goals': [
+      {
+        'id': 1,
+        'title': '3 Visits This Week',
+        'metric_type': 'gym_visits',
+        'cadence': 'weekly',
+        'target_value': 3,
+        'gym_points': 35,
+        'is_active': true,
+        'completions_count': 4,
+      },
+    ],
+    'global_goals': [
+      {
+        'id': 2,
+        'title': 'Platform 25k Steps',
+        'metric_type': 'total_steps',
+        'cadence': 'weekly',
+        'target_value': 25000,
+        'global_points': 25,
+        'is_active': true,
+      },
+    ],
+  };
+
+  @override
+  Future<Map<String, dynamic>> createRewardGoal(
+    int gymId,
+    Map<String, dynamic> payload,
+  ) async {
+    createdGymGoal = payload;
+    return {'id': 99, ...payload};
+  }
+
+  @override
+  Future<Map<String, dynamic>> fetchPlatformRewardOverview({
+    String? search,
+  }) async => {
+    'totals': {
+      'enabled_gyms': 1,
+      'active_global_goals': 1,
+      'awards': 42,
+      'pending_claims': 3,
+    },
+    'gyms': [
+      {
+        'id': 10,
+        'name': 'Atlas Club',
+        'owner_name': 'Ravi Verma',
+        'gym_enabled': true,
+        'gym_points': 320,
+        'pending_claims': 1,
+        'goals_count': 2,
+      },
+    ],
+  };
+
+  @override
+  Future<Map<String, dynamic>> fetchPlatformRewardGoals() async => {
+    'goals': [
+      {
+        'id': 2,
+        'title': 'Platform 25k Steps',
+        'metric_type': 'total_steps',
+        'cadence': 'weekly',
+        'target_value': 25000,
+        'global_points': 25,
+        'is_active': true,
+        'completions_count': 12,
+      },
+    ],
+  };
+
+  @override
+  Future<Map<String, dynamic>> createPlatformRewardGoal(
+    Map<String, dynamic> payload,
+  ) async {
+    createdPlatformGoal = payload;
+    return {'id': 100, ...payload};
+  }
+
+  @override
+  Future<void> updatePlatformGymRewardsEnabled(
+    int gymId,
+    bool enabled,
+  ) async {
+    toggledPlatformGym = (gymId: gymId, enabled: enabled);
   }
 }

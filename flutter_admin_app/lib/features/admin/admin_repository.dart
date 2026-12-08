@@ -214,6 +214,76 @@ class AdminRepository {
     data: {'gym_id': gymId, 'reason': reason},
   );
 
+  Future<Map<String, dynamic>> fetchRewardGoals(int gymId) async {
+    final response = await _apiClient.get(
+      '/gym/rewards/goals',
+      queryParameters: {'gym_id': gymId},
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> createRewardGoal(int gymId, Map<String, dynamic> data) =>
+      _apiClient.post(
+        '/gym/rewards/goals',
+        data: {'gym_id': gymId, ...data},
+      );
+
+  Future<void> updateRewardGoal(
+    int gymId,
+    int goalId,
+    Map<String, dynamic> data,
+  ) => _apiClient.put(
+    '/gym/rewards/goals/$goalId',
+    data: {'gym_id': gymId, ...data},
+  );
+
+  Future<void> toggleRewardGoal(int gymId, int goalId) => _apiClient.post(
+    '/gym/rewards/goals/$goalId/toggle',
+    data: {'gym_id': gymId},
+  );
+
+  Future<void> deleteRewardGoal(int gymId, int goalId) => _apiClient.delete(
+    '/gym/rewards/goals/$goalId',
+    data: {'gym_id': gymId},
+  );
+
+  Future<Map<String, dynamic>> fetchPlatformRewardOverview({
+    String? search,
+  }) async {
+    final response = await _apiClient.get(
+      '/platform-admin/rewards/overview',
+      queryParameters: {
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+      },
+    );
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> updatePlatformGymRewardsEnabled(int gymId, bool enabled) =>
+      _apiClient.put(
+        '/platform-admin/rewards/gyms/$gymId',
+        data: {'gym_enabled': enabled},
+      );
+
+  Future<Map<String, dynamic>> fetchPlatformRewardGoals() async {
+    final response = await _apiClient.get('/platform-admin/rewards/goals');
+    return Map<String, dynamic>.from(response['data'] as Map? ?? const {});
+  }
+
+  Future<void> createPlatformRewardGoal(Map<String, dynamic> data) =>
+      _apiClient.post('/platform-admin/rewards/goals', data: data);
+
+  Future<void> updatePlatformRewardGoal(
+    int goalId,
+    Map<String, dynamic> data,
+  ) => _apiClient.put('/platform-admin/rewards/goals/$goalId', data: data);
+
+  Future<void> togglePlatformRewardGoal(int goalId) =>
+      _apiClient.post('/platform-admin/rewards/goals/$goalId/toggle');
+
+  Future<void> deletePlatformRewardGoal(int goalId) =>
+      _apiClient.delete('/platform-admin/rewards/goals/$goalId');
+
   Future<PaginatedResponse<Map<String, dynamic>>> fetchCollection(
     String path, {
     int page = 1,

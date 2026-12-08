@@ -4,6 +4,17 @@ import 'package:intl/intl.dart';
 
 import '../../../../core/theme/app_colors.dart';
 
+Duration? gymStatusRefreshDelay(Map<String, dynamic> status) {
+  final nextChange = DateTime.tryParse(
+    status['next_change_at']?.toString() ?? '',
+  );
+  if (nextChange == null) return null;
+  final delay = nextChange.difference(DateTime.now());
+  return delay < const Duration(seconds: 1)
+      ? const Duration(seconds: 1)
+      : delay;
+}
+
 Color gymOpeningStateColor(String state) {
   switch (state.toLowerCase()) {
     case 'open':
@@ -46,7 +57,8 @@ class GymOpeningStatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = operatingStatus['state']?.toString() ?? 'unconfigured';
-    final label = operatingStatus['label']?.toString().trim() ?? 'Hours not set';
+    final label =
+        operatingStatus['label']?.toString().trim() ?? 'Hours not set';
     final detail = operatingStatus['detail']?.toString().trim() ?? '';
     final color = gymOpeningStateColor(state);
 
@@ -142,11 +154,7 @@ class LiveGymCrowdPill extends StatelessWidget {
 }
 
 class UpcomingClosureBanner extends StatelessWidget {
-  const UpcomingClosureBanner({
-    super.key,
-    required this.closure,
-    this.onTap,
-  });
+  const UpcomingClosureBanner({super.key, required this.closure, this.onTap});
 
   final Map<String, dynamic> closure;
   final VoidCallback? onTap;

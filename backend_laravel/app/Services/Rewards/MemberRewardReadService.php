@@ -18,6 +18,7 @@ class MemberRewardReadService
         private readonly MemberRewardRankingService $rankings,
         private readonly MemberReferralService $referrals,
         private readonly GymRewardPerkService $perks,
+        private readonly RewardGoalService $goals,
     ) {}
 
     public function summary(User $member): array
@@ -165,6 +166,7 @@ class MemberRewardReadService
             'badges' => $badges,
             'badges_catalog' => $badgesCatalog,
             'weekly_quest' => $membership ? $this->rewards->weeklyQuestSnapshot($membership) : null,
+            'goals' => $this->goals->snapshotsForMember($member, $membership),
             'perks' => $membership ? $this->perks->forMember($member, (int) $membership->gym_id) : [],
             'referral' => [
                 'code' => $this->referrals->codeFor($member),

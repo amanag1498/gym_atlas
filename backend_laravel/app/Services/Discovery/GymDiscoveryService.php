@@ -88,7 +88,7 @@ class GymDiscoveryService
     {
         $schedule = OperatingHours::normalize($timings, $weeklyOff);
 
-        return OperatingHours::isOpenNow($schedule, config('app.timezone'));
+        return OperatingHours::isOpenNow($schedule, $timezone);
     }
 
     private function decorateGym(Gym $gym, ?float $latitude = null, ?float $longitude = null): Gym

@@ -218,8 +218,8 @@ class MemberAppService
     {
         $profileQuery = MemberProfile::query()
             ->with([
-                'gym:id,name,slug,logo,logo_url,timezone,opening_time,closing_time,timings,weekly_off,contact_number',
-                'branch:id,gym_id,name,slug,address_line,city,timezone,opening_time,closing_time,timings,weekly_off',
+                'gym:id,name,slug,logo,logo_url,country,timezone,opening_time,closing_time,timings,weekly_off,contact_number',
+                'branch:id,gym_id,name,slug,address_line,city,country,timezone,opening_time,closing_time,timings,weekly_off',
                 'assignedTrainer' => fn ($trainer) => $trainer
                     ->select(['id', 'name', 'avatar'])
                     ->where('is_active', true)

@@ -37,6 +37,44 @@
         </form>
     </x-premium-card>
 
+    <x-premium-card class="p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h3 class="panel-section-title">Global reward goals</h3>
+                <p class="panel-section-copy">Set platform-wide goals that award Global points across all members.</p>
+            </div>
+        </div>
+        <form method="POST" action="{{ route('web.admin.rewards.goals.store') }}" class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            @csrf
+            <div class="sm:col-span-2 lg:col-span-1"><label for="global_goal_title" class="panel-label">Goal title</label><input id="global_goal_title" name="title" maxlength="100" required placeholder="e.g. 50k Weekly Step Sprint" class="panel-input w-full"></div>
+            <div><label for="global_goal_metric" class="panel-label">Metric</label><select id="global_goal_metric" name="metric_type" class="panel-input w-full"><option value="daily_steps">Daily steps</option><option value="total_steps">Total steps</option><option value="gym_visits">Gym visits</option><option value="in_gym_workouts">In-gym workouts</option></select></div>
+            <div><label for="global_goal_cadence" class="panel-label">Cadence</label><select id="global_goal_cadence" name="cadence" class="panel-input w-full"><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="daily">Daily</option><option value="date_range">Date range</option></select></div>
+            <div><label for="global_goal_target" class="panel-label">Target value</label><input id="global_goal_target" type="number" name="target_value" min="1" max="1000000" required placeholder="50000" class="panel-input w-full"></div>
+            <div><label for="global_goal_points" class="panel-label">Global points reward</label><input id="global_goal_points" type="number" name="points" min="1" max="200" required value="25" class="panel-input w-full"></div>
+            <div><label for="global_goal_description" class="panel-label">Description (optional)</label><input id="global_goal_description" name="description" maxlength="255" placeholder="Shown on member card" class="panel-input w-full"></div>
+            <div><label for="global_goal_starts_on" class="panel-label">Starts on (for date range)</label><input id="global_goal_starts_on" type="date" name="starts_on" class="panel-input w-full"></div>
+            <div><label for="global_goal_ends_on" class="panel-label">Ends on (for date range)</label><input id="global_goal_ends_on" type="date" name="ends_on" class="panel-input w-full"></div>
+            <div class="flex items-end"><x-action-button type="submit">Add global goal</x-action-button></div>
+        </form>
+        <div class="mt-5 space-y-2">
+            @forelse($goals as $goal)
+                <div class="panel-card-muted flex flex-wrap items-center justify-between gap-3 p-3">
+                    <div class="min-w-0">
+                        <div class="font-semibold text-slate-950 dark:text-white">{{ $goal['title'] }} <x-status-badge :label="$goal['is_active'] ? 'Active' : 'Paused'" :tone="$goal['is_active'] ? 'success' : 'neutral'" /></div>
+                        <div class="text-sm text-slate-500">{{ str($goal['metric_type'])->replace('_', ' ')->title() }} · Target {{ number_format($goal['target_value']) }} ({{ str($goal['cadence'])->replace('_', ' ') }}) · +{{ $goal['global_points'] }} global pts · {{ number_format($goal['completions_count']) }} completed</div>
+                        @if(!empty($goal['description']))<div class="text-xs text-slate-500">{{ $goal['description'] }}</div>@endif
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <form method="POST" action="{{ route('web.admin.rewards.goals.toggle', $goal['id']) }}">@csrf<x-action-button type="submit" variant="secondary">{{ $goal['is_active'] ? 'Pause' : 'Resume' }}</x-action-button></form>
+                        <form method="POST" action="{{ route('web.admin.rewards.goals.destroy', $goal['id']) }}" onsubmit="return confirm('Remove this global goal?')">@csrf @method('DELETE')<x-action-button type="submit" variant="danger">Remove</x-action-button></form>
+                    </div>
+                </div>
+            @empty
+                <p class="text-sm text-slate-500">No custom global goals created yet.</p>
+            @endforelse
+        </div>
+    </x-premium-card>
+
     <x-table-wrapper class="overflow-hidden p-0">
         <div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
             <h3 class="panel-section-title">Gym participation</h3>

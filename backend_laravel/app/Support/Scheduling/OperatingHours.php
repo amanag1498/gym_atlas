@@ -135,6 +135,7 @@ class OperatingHours
      *     today_hours_label: string,
      *     closes_at: string|null,
      *     next_open_at: string|null,
+     *     next_change_at: string|null,
      *     timezone: string
      * }
      */
@@ -151,6 +152,7 @@ class OperatingHours
         $resolvedTimezone = $timezone ?: config('app.timezone');
         $current = ($now ? $now->copy() : Carbon::now($resolvedTimezone))->setTimezone($resolvedTimezone);
         $todayDate = $current->toDateString();
+        $tomorrow = $current->copy()->addDay()->startOfDay();
         $todayDay = strtolower($current->englishDayOfWeek);
 
         $normalizedOff = collect($weeklyOff)
@@ -181,6 +183,7 @@ class OperatingHours
                 'today_hours_label' => 'Closed · '.$reason,
                 'closes_at' => null,
                 'next_open_at' => $nextOpen?->toIso8601String(),
+                'next_change_at' => $tomorrow->toIso8601String(),
                 'timezone' => $resolvedTimezone,
             ];
         }
@@ -196,6 +199,7 @@ class OperatingHours
                 'today_hours_label' => 'Hours not set',
                 'closes_at' => null,
                 'next_open_at' => null,
+                'next_change_at' => null,
                 'timezone' => $resolvedTimezone,
             ];
         }
@@ -205,47 +209,29 @@ class OperatingHours
             ? (in_array($todayDay, $normalizedOff, true) ? 'Weekly off' : 'Closed')
             : self::formatDaySlots12h($todaySlots);
 
-        $previousDate = $current->copy()->subDay();
-        $previousDay = strtolower($previousDate->englishDayOfWeek);
-        $previousClosedByHoliday = isset($closuresByDate[$previousDate->toDateString()]);
-
         $activeClose = null;
-        if (! $previousClosedByHoliday) {
-            foreach ($schedule[$previousDay] ?? [] as $slot) {
-                $open = Carbon::createFromFormat('Y-m-d H:i', $previousDate->toDateString().' '.$slot['open'], $resolvedTimezone);
-                $close = Carbon::createFromFormat('Y-m-d H:i', $previousDate->toDateString().' '.$slot['close'], $resolvedTimezone);
-                if ($close->lessThanOrEqualTo($open)) {
-                    $close->addDay();
-                    if ($current->betweenIncluded($open, $close)) {
-                        $activeClose = $activeClose && $activeClose->greaterThan($close) ? $activeClose : $close;
-                    }
-                }
-            }
-        }
-
         $laterTodayOpen = null;
         $hadEarlierTodaySlot = false;
-        foreach ($todaySlots as $slot) {
-            $open = Carbon::createFromFormat('Y-m-d H:i', $todayDate.' '.$slot['open'], $resolvedTimezone);
-            $close = Carbon::createFromFormat('Y-m-d H:i', $todayDate.' '.$slot['close'], $resolvedTimezone);
-            if ($close->lessThanOrEqualTo($open)) {
-                $close->addDay();
+        $todayStart = $current->copy()->startOfDay();
+        $windows = self::continuousWindows($todayStart, $schedule, $closuresByDate);
+        foreach ($windows as [$open, $close]) {
+            if ($open->lessThanOrEqualTo($current) && $current->lessThan($close)) {
+                $activeClose = $close;
+                break;
             }
 
-            if ($current->betweenIncluded($open, $close)) {
-                $activeClose = $activeClose && $activeClose->greaterThan($close) ? $activeClose : $close;
-            } elseif ($open->greaterThan($current)) {
-                if ($laterTodayOpen === null || $open->lessThan($laterTodayOpen)) {
-                    $laterTodayOpen = $open;
-                }
-            } elseif ($close->lessThanOrEqualTo($current)) {
-                $hadEarlierTodaySlot = true;
+            if ($open->greaterThan($current)) {
+                $laterTodayOpen = $open->lessThan($tomorrow) ? $open : null;
+                break;
             }
+
+            $hadEarlierTodaySlot = $hadEarlierTodaySlot || $close->greaterThan($todayStart);
         }
 
         if ($activeClose !== null) {
-            $minutesRemaining = $current->diffInMinutes($activeClose, false);
-            $closingSoon = $minutesRemaining >= 0 && $minutesRemaining <= $closingSoonMinutes;
+            $closingSoonAt = $activeClose->copy()->subMinutes($closingSoonMinutes);
+            $closingSoon = $current->greaterThanOrEqualTo($closingSoonAt);
+            $nextChange = $closingSoon ? $activeClose : $closingSoonAt;
 
             return [
                 'state' => $closingSoon ? 'closing_soon' : 'open',
@@ -257,6 +243,7 @@ class OperatingHours
                 'today_hours_label' => $todayHoursLabel,
                 'closes_at' => $activeClose->toIso8601String(),
                 'next_open_at' => null,
+                'next_change_at' => $nextChange->min($tomorrow)->toIso8601String(),
                 'timezone' => $resolvedTimezone,
             ];
         }
@@ -274,6 +261,7 @@ class OperatingHours
                 'today_hours_label' => $todayHoursLabel,
                 'closes_at' => null,
                 'next_open_at' => $laterTodayOpen->toIso8601String(),
+                'next_change_at' => $laterTodayOpen->toIso8601String(),
                 'timezone' => $resolvedTimezone,
             ];
         }
@@ -291,6 +279,7 @@ class OperatingHours
             'today_hours_label' => $todayHoursLabel,
             'closes_at' => null,
             'next_open_at' => $nextOpen?->toIso8601String(),
+            'next_change_at' => $tomorrow->toIso8601String(),
             'timezone' => $resolvedTimezone,
         ];
     }
@@ -388,7 +377,7 @@ class OperatingHours
                 continue;
             }
 
-            return Carbon::createFromFormat('Y-m-d H:i', $candidateDateStr.' '.$slots[0]['open'], $timezone);
+            return Carbon::createFromFormat('!Y-m-d H:i', $candidateDateStr.' '.$slots[0]['open'], $timezone);
         }
 
         return null;
@@ -412,65 +401,46 @@ class OperatingHours
 
     public static function isOpenNow(?array $timings, ?string $timezone): bool
     {
-        if (! is_array($timings) || $timings === []) {
-            return false;
-        }
-
-        $schedule = self::normalize($timings);
-        $resolvedTimezone = $timezone ?: config('app.timezone');
-        $now = Carbon::now($resolvedTimezone);
-        $dayName = strtolower($now->englishDayOfWeek);
-
-        if (self::isWithinSlots($now, $schedule[$dayName] ?? [], $resolvedTimezone)) {
-            return true;
-        }
-
-        $previousDay = strtolower($now->copy()->subDay()->englishDayOfWeek);
-
-        return self::isWithinSlots(
-            $now,
-            $schedule[$previousDay] ?? [],
-            $resolvedTimezone,
-            startsOnPreviousDay: true,
-        );
+        return self::statusNow($timings, timezone: $timezone)['is_open_now'];
     }
 
     /**
-     * @param  list<array{open: string, close: string}>  $slots
+     * @param  array<string, list<array{open: string, close: string}>>  $schedule
+     * @param  array<string, string>  $closuresByDate
+     * @return list<array{Carbon, Carbon}>
      */
-    private static function isWithinSlots(
-        Carbon $now,
-        array $slots,
-        string $timezone,
-        bool $startsOnPreviousDay = false,
-    ): bool {
-        foreach ($slots as $slot) {
-            $open = Carbon::createFromFormat('Y-m-d H:i', sprintf(
-                '%s %s',
-                $startsOnPreviousDay
-                    ? $now->copy()->subDay()->toDateString()
-                    : $now->toDateString(),
-                $slot['open'],
-            ), $timezone);
-            $close = Carbon::createFromFormat('Y-m-d H:i', sprintf(
-                '%s %s',
-                $open->toDateString(),
-                $slot['close'],
-            ), $timezone);
-            $overnight = $close->lessThanOrEqualTo($open);
-
-            if ($overnight) {
-                $close->addDay();
-            } elseif ($startsOnPreviousDay) {
+    private static function continuousWindows(Carbon $today, array $schedule, array $closuresByDate): array
+    {
+        $windows = [];
+        for ($offset = -1; $offset <= 1; $offset++) {
+            $date = $today->copy()->addDays($offset);
+            if (isset($closuresByDate[$date->toDateString()])) {
                 continue;
             }
 
-            if ($now->betweenIncluded($open, $close)) {
-                return true;
+            $day = strtolower($date->englishDayOfWeek);
+            foreach ($schedule[$day] ?? [] as $slot) {
+                $open = Carbon::createFromFormat('!Y-m-d H:i', $date->toDateString().' '.$slot['open'], $date->timezone);
+                $close = Carbon::createFromFormat('!Y-m-d H:i', $date->toDateString().' '.$slot['close'], $date->timezone);
+                if ($close->lessThan($open)) {
+                    $nextDay = $date->copy()->addDay();
+                    $close = isset($closuresByDate[$nextDay->toDateString()]) ? $nextDay : $close->addDay();
+                }
+
+                if ($close->lessThanOrEqualTo($today)) {
+                    continue;
+                }
+
+                $last = array_key_last($windows);
+                if ($last !== null && $open->lessThanOrEqualTo($windows[$last][1])) {
+                    $windows[$last][1] = $close->max($windows[$last][1]);
+                } else {
+                    $windows[] = [$open, $close];
+                }
             }
         }
 
-        return false;
+        return $windows;
     }
 
     public static function dayLabel(string $day): string

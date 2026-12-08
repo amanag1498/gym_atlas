@@ -8,6 +8,33 @@ use Tests\TestCase;
 
 class OperatingHoursStatusTest extends TestCase
 {
+    public function test_exact_boundaries_merge_touching_slots_and_holidays_stop_overnight_hours(): void
+    {
+        $timings = [
+            'monday' => [
+                ['open' => '06:00', 'close' => '10:00'],
+                ['open' => '10:00', 'close' => '11:00'],
+                ['open' => '18:00', 'close' => '03:00'],
+            ],
+        ];
+        $statusAt = fn (string $time, array $closures = []) => OperatingHours::statusNow(
+            timings: $timings,
+            timezone: 'Asia/Kolkata',
+            closuresByDate: $closures,
+            now: Carbon::parse($time, 'Asia/Kolkata'),
+        );
+
+        $this->assertSame('2026-12-07T11:00:00+05:30', $statusAt('2026-12-07 09:55:42')['closes_at']);
+        $this->assertSame('break', $statusAt('2026-12-07 11:00:00')['state']);
+        $this->assertSame('2026-12-07T18:00:00+05:30', $statusAt('2026-12-07 11:00:00')['next_change_at']);
+        $this->assertSame('open', $statusAt('2026-12-07 18:00:00')['state']);
+        $this->assertSame(
+            '2026-12-08T00:00:00+05:30',
+            $statusAt('2026-12-07 23:40', ['2026-12-08' => 'Holiday'])['closes_at'],
+        );
+        $this->assertFalse($statusAt('2026-12-08 01:00', ['2026-12-07' => 'Holiday'])['is_open_now']);
+    }
+
     public function test_open_and_closing_soon_states(): void
     {
         $timings = [

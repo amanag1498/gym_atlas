@@ -7,9 +7,11 @@ use App\Models\Gym;
 use App\Models\GymSetting;
 use App\Models\MemberMembership;
 use App\Models\MemberRewardEvent;
+use App\Models\RewardGoal;
 use App\Services\Audit\AuditLogService;
 use App\Services\Gym\GymSettingService;
 use App\Services\Rewards\MemberRewardService;
+use App\Services\Rewards\RewardGoalService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,6 +22,7 @@ class RewardController extends Controller
     public function __construct(
         private readonly GymSettingService $settings,
         private readonly MemberRewardService $rewards,
+        private readonly RewardGoalService $goalService,
         private readonly AuditLogService $audit,
     ) {}
 
@@ -56,6 +59,7 @@ class RewardController extends Controller
             'search' => $search, 'gyms' => $gyms, 'enabledIds' => $enabledIds,
             'points' => $points, 'claims' => $claims,
             'recent' => $recent, 'recentGymNames' => $recentGymNames,
+            'goals' => $this->goalService->listGlobal(),
             'totals' => [
                 'gyms' => Gym::query()->count(),
                 'enabled_gyms' => GymSetting::query()->where('key', 'member_rewards_enabled')
@@ -78,6 +82,55 @@ class RewardController extends Controller
             null, ['gym_enabled' => $old], ['gym_enabled' => $enabled]);
 
         return back()->with('status', $gym->name.' rewards setting saved.');
+    }
+
+    public function storeGoal(Request $request): RedirectResponse
+    {
+        $data = $this->goalService->validateRequest($request, RewardGoal::SCOPE_GLOBAL);
+        $goal = $this->goalService->create(RewardGoal::SCOPE_GLOBAL, null, $data, $request->user());
+        $this->audit->log('platform.rewards.goal.created', 'create', $request, $goal, null, null, null, $goal->toArray());
+
+        return back()->with('status', 'Global reward goal created.');
+    }
+
+    public function updateGoal(Request $request, RewardGoal $goal): RedirectResponse
+    {
+        abort_unless($goal->scope === RewardGoal::SCOPE_GLOBAL && $goal->gym_id === null, 404);
+        $data = $this->goalService->validateRequest($request, RewardGoal::SCOPE_GLOBAL);
+        $old = $goal->toArray();
+        $updated = $this->goalService->update($goal, $data);
+        $this->audit->log('platform.rewards.goal.updated', 'update', $request, $updated, null, null, $old, $updated->toArray());
+
+        return back()->with('status', 'Global reward goal updated.');
+    }
+
+    public function toggleGoal(Request $request, RewardGoal $goal): RedirectResponse
+    {
+        abort_unless($goal->scope === RewardGoal::SCOPE_GLOBAL && $goal->gym_id === null, 404);
+        $old = ['is_active' => (bool) $goal->is_active];
+        $updated = $this->goalService->toggle($goal);
+        $this->audit->log('platform.rewards.goal.toggled', 'update', $request, $updated, null, null, $old, ['is_active' => (bool) $updated->is_active]);
+
+        return back()->with('status', $updated->is_active ? 'Global goal resumed.' : 'Global goal paused.');
+    }
+
+    public function destroyGoal(Request $request, RewardGoal $goal): RedirectResponse
+    {
+        abort_unless($goal->scope === RewardGoal::SCOPE_GLOBAL && $goal->gym_id === null, 404);
+        $old = $goal->toArray();
+        $outcome = $this->goalService->deleteOrDisable($goal);
+        $this->audit->log(
+            'platform.rewards.goal.removed',
+            $outcome === 'disabled' ? 'update' : 'delete',
+            $request,
+            $goal,
+            null,
+            null,
+            $old,
+            $outcome === 'disabled' ? ['is_active' => false] : null,
+        );
+
+        return back()->with('status', $outcome === 'disabled' ? 'Goal disabled. Existing awards remain.' : 'Global goal removed.');
     }
 
     public function showGym(Request $request, Gym $gym): View

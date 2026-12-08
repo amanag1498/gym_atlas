@@ -8,6 +8,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/common_widgets.dart';
 import '../../../core/widgets/empty_state.dart';
 import '../../../core/widgets/error_state.dart';
+import '../../../core/widgets/premium_card.dart';
 import '../../core/user_facing_error.dart';
 import 'member_repository.dart';
 
@@ -501,6 +502,8 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
     final questTarget = (quest['target'] as num?)?.toInt();
     final questVisits = (quest['visits'] as num?)?.toInt() ?? 0;
 
+    final customGoals = _rewardRows(_data['goals']);
+
     return [
       _RewardBalance(global: global, gym: gym),
       if (gymStatusNotice != null) _GymStatusInfoCard(notice: gymStatusNotice),
@@ -519,6 +522,7 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
               progress: _progress(questVisits, questTarget),
               completed: questVisits >= questTarget,
             ),
+          for (final goal in customGoals) _CustomRewardGoal(goal: goal),
         ],
       ),
       _RewardSection(
@@ -625,7 +629,8 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
         : unlocked
         ? (label: 'Ready to claim', color: AppColors.primary)
         : (
-            label: '${_count((requiredPoints - currentPoints).clamp(0, requiredPoints))} pts left',
+            label:
+                '${_count((requiredPoints - currentPoints).clamp(0, requiredPoints))} pts left',
             color: AppColors.textSecondary,
           );
 
@@ -646,9 +651,9 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
             children: [
               Text(
                 perk['title']?.toString() ?? 'Perk',
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
               ),
               _RewardPill(label: statusPill.label, color: statusPill.color),
               if (claim == null && remainingClaims != null && !isExhausted)
@@ -948,14 +953,19 @@ class MemberRewardsHomeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final global = _rewardMap(rewards['global']);
+    final points = _rewardMap(rewards['global'])['points'];
     final gym = _rewardMap(rewards['gym']);
+    final gymPoints = gym['points'];
     final steps = _rewardMap(rewards['today_steps']);
+    final stepCount = steps['steps'] as num?;
+    final stepTarget = steps['next_target'] as num?;
+    final stepPoints = steps['points'] as num?;
+    final nextStepPoints = steps['next_target_points'] as num?;
     final quest = _rewardMap(rewards['weekly_quest']);
-    final globalStreak = _rewardMap(rewards['global_streak']);
-    final gymStreak = _rewardMap(gym['streak']);
-    final perks = _rewardRows(rewards['perks']);
-    final claimablePerks = perks
+    final visits = quest['visits'] as num?;
+    final visitTarget = quest['target'] as num?;
+    final goals = _rewardRows(rewards['goals']);
+    final claimablePerks = _rewardRows(rewards['perks'])
         .where(
           (perk) =>
               perk['can_claim'] == true ||
@@ -964,78 +974,169 @@ class MemberRewardsHomeCard extends StatelessWidget {
                   perk['is_exhausted'] != true),
         )
         .length;
-    final questTarget = (quest['target'] as num?)?.toInt();
-    final questVisits = (quest['visits'] as num?)?.toInt() ?? 0;
+    final theme = Theme.of(context).textTheme;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _RewardBalance(global: global, gym: gym, onTap: onTap),
-        const SizedBox(height: 8),
-        _RewardSurface(
-          children: [
-            _StepGoal(steps: steps, compact: true),
-            if (gym.isNotEmpty && questTarget != null)
-              _Goal(
-                icon: Icons.calendar_today_rounded,
-                title: 'Weekly gym goal',
-                value:
-                    '${_count(questVisits)} of ${_count(questTarget)} visits',
-                detail: questVisits >= questTarget
-                    ? 'Goal reached · +20 gym & global pts'
-                    : 'Reach $questTarget visits for +20 pts',
-                progress: _progress(questVisits, questTarget),
-                compact: true,
-                completed: questVisits >= questTarget,
+    final balances = [
+      if (points is num)
+        _HomeRewardBalance(value: _count(points), label: 'Lifetime points'),
+      if (gymPoints is num)
+        _HomeRewardBalance(
+          value: _count(gymPoints),
+          label: 'Gym points · 30 days',
+        ),
+    ];
+
+    final goalRows = [
+      if (stepCount != null && stepTarget != null && stepTarget > 0)
+        _HomeRewardGoal(
+          title: 'Today’s steps',
+          detail:
+              '${_count(stepCount)} / ${_count(stepTarget)} steps'
+              '${nextStepPoints == null ? '' : ' · ${_count(nextStepPoints)} pts at target'}',
+          progress: _progress(stepCount, stepTarget),
+        )
+      else if (stepCount != null && stepPoints != null && stepPoints >= 20)
+        _HomeRewardGoal(
+          title: 'Today’s steps',
+          detail:
+              '${_count(stepCount)} steps · ${_count(stepPoints)} pts earned',
+          progress: 1,
+        ),
+      if (visits != null && visitTarget != null && visitTarget > 0)
+        _HomeRewardGoal(
+          title: 'Weekly gym goal',
+          detail: '${_count(visits)} / ${_count(visitTarget)} visits',
+          progress: _progress(visits, visitTarget),
+        ),
+      for (final goal in goals)
+        if (goal['title'] case final String title when title.trim().isNotEmpty)
+          if ((goal['current_value'], goal['target_value']) case (
+            final num current,
+            final num target,
+          ) when target > 0)
+            _HomeRewardGoal(
+              title: title,
+              detail: '${_count(current)} / ${_count(target)}',
+              progress: _progress(current, target),
+            ),
+    ];
+
+    return PremiumCard(
+      onTap: onTap,
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            spacing: 8,
+            children: [
+              const Icon(
+                Icons.emoji_events_outlined,
+                size: 19,
+                color: AppColors.primaryBright,
               ),
-            Material(
-              type: MaterialType.transparency,
-              child: InkWell(
-                onTap: onTap,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        claimablePerks > 0
-                            ? Icons.card_giftcard_rounded
-                            : Icons.local_fire_department_outlined,
-                        size: 18,
-                        color: claimablePerks > 0
-                            ? AppColors.success
-                            : AppColors.primary,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          claimablePerks > 0
-                              ? '$claimablePerks gym ${claimablePerks == 1 ? 'perk' : 'perks'} ready to claim'
-                              : (gym.isEmpty
-                                    ? '${_count(globalStreak['current_days'])}-day global streak'
-                                    : '${_count(gymStreak['current_days'])}-day gym streak · ${_count(globalStreak['current_days'])}-day global streak'),
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: claimablePerks > 0
-                                    ? AppColors.success
-                                    : AppColors.textPrimary,
-                                fontWeight: FontWeight.w700,
-                              ),
-                        ),
-                      ),
-                      const Icon(
-                        Icons.chevron_right_rounded,
-                        size: 18,
-                        color: AppColors.textSecondary,
-                      ),
-                    ],
-                  ),
-                ),
+              Expanded(child: Text('Rewards', style: theme.titleMedium)),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: AppColors.textMuted,
+              ),
+            ],
+          ),
+          if (balances.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.045),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 12,
+                children: [
+                  for (final balance in balances) Expanded(child: balance),
+                ],
               ),
             ),
           ],
+          if (claimablePerks > 0) ...[
+            const SizedBox(height: 10),
+            Text(
+              '$claimablePerks gym ${claimablePerks == 1 ? 'perk' : 'perks'} ready to claim',
+              style: theme.bodySmall?.copyWith(
+                color: AppColors.success,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+          if (goalRows.isNotEmpty) ...[
+            const Divider(height: 25, color: AppColors.stroke),
+            Text('Your goals', style: theme.titleSmall),
+            const SizedBox(height: 10),
+            Column(spacing: 12, children: goalRows),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _HomeRewardBalance extends StatelessWidget {
+  const _HomeRewardBalance({required this.value, required this.label});
+
+  final String value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 2,
+      children: [
+        Text(
+          value,
+          style: theme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        Text(label, style: theme.bodySmall),
+      ],
+    );
+  }
+}
+
+class _HomeRewardGoal extends StatelessWidget {
+  const _HomeRewardGoal({
+    required this.title,
+    required this.detail,
+    required this.progress,
+  });
+
+  final String title;
+  final String detail;
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final color = progress >= 1 ? AppColors.success : AppColors.primary;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 5,
+      children: [
+        Text(title, style: theme.labelLarge),
+        Text(detail, style: theme.bodySmall),
+        LinearProgressIndicator(
+          value: progress,
+          minHeight: 4,
+          borderRadius: BorderRadius.circular(4),
+          backgroundColor: AppColors.stroke,
+          color: color,
+          semanticsLabel: title,
         ),
       ],
     );
@@ -1043,105 +1144,94 @@ class MemberRewardsHomeCard extends StatelessWidget {
 }
 
 class _RewardBalance extends StatelessWidget {
-  const _RewardBalance({required this.global, required this.gym, this.onTap});
+  const _RewardBalance({required this.global, required this.gym});
 
   final Map<String, dynamic> global;
   final Map<String, dynamic> gym;
-  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final typography = Theme.of(context).textTheme;
-    final compact = onTap != null;
     const muted = Color(0xFFCDD5E4);
     return Material(
       color: AppColors.textPrimary,
       borderRadius: BorderRadius.circular(24),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  const Icon(
-                    Icons.emoji_events_outlined,
-                    color: AppColors.accentAmber,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      compact ? 'Rewards' : 'Points balance',
-                      style: typography.titleMedium?.copyWith(
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                  if (compact)
-                    const Icon(Icons.arrow_forward_rounded, color: muted),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 12,
-                runSpacing: 4,
-                children: [
-                  Text(
-                    _count(global['points']),
-                    style: typography.displaySmall?.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  Text(
-                    compact ? _rank(global) : _rankWithCount(global),
-                    style: typography.labelLarge?.copyWith(color: muted),
-                  ),
-                ],
-              ),
-              Text(
-                'Lifetime global points',
-                style: typography.bodySmall?.copyWith(color: muted),
-              ),
-              if (gym.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Divider(height: 1, color: Colors.white.withValues(alpha: .22)),
-                const SizedBox(height: 14),
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  spacing: 16,
-                  runSpacing: 3,
-                  children: [
-                    Text(
-                      gym['gym_name']?.toString() ?? 'Your gym',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: typography.titleSmall?.copyWith(
-                        color: Colors.white,
-                      ),
-                    ),
-                    Text(
-                      '${_count(gym['points'])} pts · ${compact ? _rank(gym) : _rankWithCount(gym)}',
-                      style: typography.labelLarge?.copyWith(
-                        color: Colors.white,
-                      ),
-                    ),
-                  ],
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.emoji_events_outlined,
+                  color: AppColors.accentAmber,
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  'Last 30 days',
-                  style: typography.bodySmall?.copyWith(color: muted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Points balance',
+                    style: typography.titleMedium?.copyWith(
+                      color: Colors.white,
+                    ),
+                  ),
                 ),
               ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                Text(
+                  _count(global['points']),
+                  style: typography.displaySmall?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                Text(
+                  _rankWithCount(global),
+                  style: typography.labelLarge?.copyWith(color: muted),
+                ),
+              ],
+            ),
+            Text(
+              'Lifetime global points',
+              style: typography.bodySmall?.copyWith(color: muted),
+            ),
+            if (gym.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Divider(height: 1, color: Colors.white.withValues(alpha: .22)),
+              const SizedBox(height: 14),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                spacing: 16,
+                runSpacing: 3,
+                children: [
+                  Text(
+                    gym['gym_name']?.toString() ?? 'Your gym',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: typography.titleSmall?.copyWith(color: Colors.white),
+                  ),
+                  Text(
+                    '${_count(gym['points'])} pts · ${_rankWithCount(gym)}',
+                    style: typography.labelLarge?.copyWith(color: Colors.white),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                'Last 30 days',
+                style: typography.bodySmall?.copyWith(color: muted),
+              ),
             ],
-          ),
+          ],
         ),
       ),
     );
@@ -1194,10 +1284,9 @@ class _GymStatusInfoCard extends StatelessWidget {
 }
 
 class _StepGoal extends StatelessWidget {
-  const _StepGoal({required this.steps, this.compact = false});
+  const _StepGoal({required this.steps});
 
   final Map<String, dynamic> steps;
-  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1213,8 +1302,58 @@ class _StepGoal extends StatelessWidget {
       progress: next == null
           ? _progress(points, 20)
           : _progress(steps['steps'], next),
-      compact: compact,
       completed: next == null && points >= 20,
+    );
+  }
+}
+
+class _CustomRewardGoal extends StatelessWidget {
+  const _CustomRewardGoal({required this.goal});
+
+  final Map<String, dynamic> goal;
+
+  @override
+  Widget build(BuildContext context) {
+    final metric = goal['metric_type']?.toString() ?? 'gym_visits';
+    final isGlobal = goal['scope']?.toString() == 'global';
+    final current = (goal['current_value'] as num?)?.toInt() ?? 0;
+    final target = (goal['target_value'] as num?)?.toInt() ?? 1;
+    final completed = goal['completed'] == true || current >= target;
+    final points =
+        (isGlobal ? goal['global_points'] : goal['gym_points']) as num? ?? 0;
+    final periodLabel = goal['period_label']?.toString().trim() ?? 'Active';
+    final description = goal['description']?.toString().trim() ?? '';
+
+    final (icon, unit) = switch (metric) {
+      'gym_visits' => (
+        Icons.how_to_reg_rounded,
+        target == 1 ? 'visit' : 'visits',
+      ),
+      'in_gym_workouts' => (
+        Icons.fitness_center_rounded,
+        target == 1 ? 'workout' : 'workouts',
+      ),
+      'daily_steps' ||
+      'total_steps' => (Icons.directions_walk_rounded, 'steps'),
+      _ => (Icons.flag_rounded, 'done'),
+    };
+
+    final scopeColor = isGlobal ? AppColors.primary : AppColors.success;
+    final scopeLabel = isGlobal ? 'Global' : 'Gym';
+    final rewardSuffix =
+        '$periodLabel · +${_count(points)} ${isGlobal ? 'global' : 'gym'} pts';
+    final detail = description.isNotEmpty
+        ? '$description · $rewardSuffix'
+        : rewardSuffix;
+
+    return _Goal(
+      icon: icon,
+      title: goal['title']?.toString() ?? 'Goal',
+      value: '${_count(current)} of ${_count(target)} $unit',
+      detail: detail,
+      progress: _progress(current, target),
+      completed: completed,
+      leadingBadge: _RewardPill(label: scopeLabel, color: scopeColor),
     );
   }
 }
@@ -1226,8 +1365,8 @@ class _Goal extends StatelessWidget {
     required this.value,
     required this.detail,
     required this.progress,
-    this.compact = false,
     this.completed = false,
+    this.leadingBadge,
   });
 
   final IconData icon;
@@ -1235,8 +1374,8 @@ class _Goal extends StatelessWidget {
   final String value;
   final String detail;
   final double progress;
-  final bool compact;
   final bool completed;
+  final Widget? leadingBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -1252,6 +1391,10 @@ class _Goal extends StatelessWidget {
               Icon(icon, color: accent, size: 20),
               const SizedBox(width: 8),
               Expanded(child: Text(title, style: theme.textTheme.titleSmall)),
+              if (leadingBadge != null) ...[
+                leadingBadge!,
+                if (completed) const SizedBox(width: 6),
+              ],
               if (completed)
                 const _RewardPill(label: 'Done', color: AppColors.success),
             ],
@@ -1259,14 +1402,10 @@ class _Goal extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             value,
-            style:
-                (compact
-                        ? theme.textTheme.titleMedium
-                        : theme.textTheme.headlineSmall)
-                    ?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
           const SizedBox(height: 8),
           LinearProgressIndicator(
@@ -1330,8 +1469,7 @@ class _BadgeTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final earned = badge['earned'] != false;
-    final title =
-        badge['title']?.toString().trim().isNotEmpty == true
+    final title = badge['title']?.toString().trim().isNotEmpty == true
         ? badge['title'].toString().trim()
         : _humanize(badge['slug']);
     final description = badge['description']?.toString().trim();
@@ -1485,8 +1623,7 @@ class _PointEvent extends StatelessWidget {
     final global = (event['global_points'] as num?)?.toInt() ?? 0;
     final gym = (event['gym_points'] as num?)?.toInt() ?? 0;
     final type = event['type']?.toString().toLowerCase() ?? '';
-    final isReversal =
-        type.contains('reversal') || global < 0 || gym < 0;
+    final isReversal = type.contains('reversal') || global < 0 || gym < 0;
     final visual = _eventVisual(type, isReversal);
     final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.3;
 
@@ -1593,9 +1730,7 @@ List<Widget> _boardRows(Map<String, dynamic> score) {
       const _RewardNote('No members have joined this public leaderboard yet.'),
     ];
   }
-  return [
-    for (final row in rows) _BoardRow(row: row),
-  ];
+  return [for (final row in rows) _BoardRow(row: row)];
 }
 
 class _BoardRow extends StatelessWidget {
@@ -1646,7 +1781,8 @@ class _BoardRow extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
-            if (isSelf) const _RewardPill(label: 'You', color: AppColors.primary),
+            if (isSelf)
+              const _RewardPill(label: 'You', color: AppColors.primary),
           ],
         ),
         trailing: Text(
@@ -1667,10 +1803,6 @@ List<Map<String, dynamic>> _rewardRows(Object? value) =>
 final _rewardNumber = NumberFormat.decimalPattern();
 
 String _count(Object? value) => _rewardNumber.format(value as num? ?? 0);
-
-String _rank(Map<String, dynamic> score) => score['private_rank'] == null
-    ? 'Unranked'
-    : 'Rank #${_count(score['private_rank'])}';
 
 String _rankWithCount(Map<String, dynamic> score) {
   final privateRank = score['private_rank'];
