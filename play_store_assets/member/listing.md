@@ -10,33 +10,37 @@
 
 Short description:
 
-> Train smarter with workouts, progress, gym discovery and coach support.
+> Free workout tracker, PRs, PDF sharing, Food Catalog macros & gym check-ins.
 
 Full description:
 
-> Gym Atlas brings your gym journey into one calm, connected place.
+> Gym Atlas is a 100% free workout logbook, Indian & everyday diet tracker, and
+> connected gym member app—start completely solo with zero routine limits, no
+> paywalls, and no gym required.
 >
-> Follow assigned workout and diet plans, log training sessions and sets, review
-> attendance and membership details, and track body progress over time. With
-> permission, Atlas can also show daily steps, distance and active calories from
+> Build unlimited personal routines or start from curated Workout Books, log sets
+> and weights in seconds, track PRs and weekly volume, export plans as PDFs or
+> shareable web links, and log meal-based diet plans from the Food Catalog.
+> With permission, view daily steps, distance, and active calories from
 > supported health services.
 >
-> Discover nearby gyms, review available plans and trial options, connect with
-> your assigned trainer, and keep coaching conversations alongside the work they
-> relate to.
+> If your gym uses Gym Atlas, connect anytime without losing your history to see
+> your active membership, PDF fee receipts, QR & biometric attendance logs,
+> streaks, rewards, leaderboards, events, and direct trainer chat.
 >
 > Key features:
 >
-> - Assigned workout plans, session logging and workout history
-> - Diet plans and coaching guidance
-> - Progress measurements and user-selected progress photos
-> - Daily step, distance and active-calorie summaries
-> - Attendance, membership and payment-status visibility
-> - Nearby gym discovery and trial requests
-> - Direct trainer chat and notifications
-> - Profile, privacy, support and account-deletion controls
+> - Unlimited free workout plans, Workout Books and searchable Exercise Catalog
+> - Live set, rep and weight logging with PRs, volume analytics and PDF/link share
+> - Flexible meal-based diet plans and Indian & general Food Catalog macros
+> - Body weight, tape measurements and user-selected progress photos
+> - Optional daily step, distance and active-calorie summaries on Android
+> - Connected gym membership, PDF receipts, QR/biometric attendance and rewards
+> - Nearby gym discovery, trial requests, event booking and direct trainer chat
+> - Profile, privacy, support and self-service account-deletion controls
 >
-> Some features require an active Atlas gym membership or trainer assignment.
+> Personal workout, diet and progress features are free for everyone; gym
+> membership, receipts and coaching features link when you join an Atlas gym.
 
 ## URLs
 

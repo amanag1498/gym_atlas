@@ -3,7 +3,7 @@
 ## App information
 
 - Name: `Gym Atlas Coach`
-- Subtitle: `Coach clients with clarity`
+- Subtitle: `Free Personal Trainer App`
 - Primary category: `Health & Fitness`
 - Secondary category: `Productivity`
 - Content rights: the app does not contain third-party licensed content
@@ -11,36 +11,37 @@
 
 ## Promotional text
 
-Manage assigned members, workouts, meal-based diet plans, follow-ups, progress
-and coaching conversations from one focused workspace.
+Coach gym-assigned and verified personal clients for ₹0: reusable workout and
+diet templates, client PRs & measurements, follow-ups, trial leads and chat.
 
 ## Keywords
 
-`trainer,coach,clients,workout,fitness,gym,diet,progress,plans,attendance`
+`personal trainer,coach,clients,workout builder,diet plan,fitness,gym,progress`
 
 ## Description
 
-Gym Atlas Coach gives coaches a focused workspace for the members assigned by
-their gym.
+Gym Atlas Coach gives personal trainers and gym coaches a 100% free (₹0, no
+per-client subscription fees) workspace for both gym-assigned members and
+verified independent clients—while keeping the two client scopes strictly
+separate.
 
-Review member context, build and assign workouts, create flexible meal-based
-diet plans, organize follow-ups, monitor progress, and keep coaching
-conversations connected to each client.
+Open today's client queue, build reusable multi-day workout and meal-based diet
+templates using the Exercise Catalog and Food Catalog, check every client's set
+logs, PRs, attendance, and measurements, track private follow-ups, and message
+clients in context.
 
 Key features:
 
-- Assigned-member overview and member detail
-- Today's clients and pending follow-ups
-- Workout plan, template and exercise management
-- Meal-based diet-plan creation and assignment
-- Attendance, progress and workout-log visibility
-- Private trainer notes and follow-up completion
-- Direct member chat and push notifications
-- Trainer profile and user-selected certification uploads
-- Privacy, support and account-deletion controls
+- Today's client queue plus separate gym-assigned and personal rosters
+- Reusable multi-day workout templates, Exercise Catalog and custom exercises
+- Meal-based diet templates and Food Catalog calories and macros
+- Client workout logs, PRs, attendance, body measurements and progress photos
+- Private trainer notes, follow-up tasks and gym-assigned trial leads
+- Member invitations, announcements, events and persistent member chat
+- Trainer profile, certification uploads and self-service account deletion
 
-Access requires an active Gym Atlas Coach account and permissions assigned by
-a participating gym.
+Access requires an active Gym Atlas Coach account; gym features follow gym
+permissions and verified trainers can coach private clients separately.
 
 ## URLs
 

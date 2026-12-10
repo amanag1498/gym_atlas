@@ -11,6 +11,14 @@ class PublicSupportingPagesTest extends TestCase
 
     public function test_supporting_public_pages_load(): void
     {
+        $this->get('/free-gym-crm')->assertOk()->assertSee('Free Gym CRM');
+        $this->get('/gym-admin-app')->assertOk()->assertSee('Gym Atlas Admin');
+        $this->get('/gym-biometric-attendance')->assertOk()->assertSee('eSSL');
+        $this->get('/gym-whatsapp-automation')->assertOk()->assertSee('WhatsApp');
+        $this->get('/gym-billing-and-payroll')->assertOk()->assertSee('Payroll');
+        $this->get('/workout-tracker-app')->assertOk()->assertSee('Workout');
+        $this->get('/tools')->assertOk()->assertSee('Calculator');
+        $this->get('/compare')->assertOk()->assertSee('Gym Atlas');
         $this->get('/product')->assertOk()->assertSee('One connected ecosystem');
         $this->get('/member-app')->assertOk()->assertSee('Gym Atlas');
         $this->get('/trainer-app')->assertOk()->assertSee('Gym Atlas Coach');
@@ -29,7 +37,11 @@ class PublicSupportingPagesTest extends TestCase
             ->assertSee('within 30 calendar days')
             ->assertSee('within 90 days')
             ->assertSee('Gym Atlas deletion page')
-            ->assertSee('Gym Atlas Coach deletion page');
+            ->assertSee('Gym Atlas Coach deletion page')
+            ->assertSee('Gym Atlas Admin deletion page');
+        $this->get('/account-deletion?app=admin')
+            ->assertOk()
+            ->assertSee('Gym Atlas Admin');
         $this->get('/account-deletion')
             ->assertOk()
             ->assertSee('Delete your Atlas account')
@@ -61,6 +73,16 @@ class PublicSupportingPagesTest extends TestCase
             ->assertOk()
             ->assertHeader('Content-Type', 'text/plain; charset=UTF-8')
             ->assertSee(route('public.sitemap'));
+
+        $this->get('/llms.txt')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'text/plain; charset=UTF-8')
+            ->assertSee('# Gym Atlas');
+
+        $this->get('/llms-full.txt')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'text/plain; charset=UTF-8')
+            ->assertSee('Gym Atlas');
     }
 
     public function test_account_deletion_request_is_stored_and_returns_to_the_deletion_page(): void

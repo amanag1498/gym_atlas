@@ -13,7 +13,6 @@ use App\Http\Resources\Workout\ProgressPhotoResource;
 use App\Http\Resources\Workout\WeightLogResource;
 use App\Models\BodyMeasurement;
 use App\Models\MemberProfile;
-use App\Models\MemberWorkoutPreference;
 use App\Models\ProgressPhoto;
 use App\Models\WeightLog;
 use App\Models\WorkoutPlan;
@@ -86,7 +85,7 @@ class ProgressController extends Controller
 
     public function workoutPreferences(Request $request)
     {
-        $preference = MemberWorkoutPreference::query()->firstOrCreate(['member_id' => $request->user()->id]);
+        $preference = $this->workoutScheduleService->preferenceFor($request->user());
 
         return $this->success($preference);
     }

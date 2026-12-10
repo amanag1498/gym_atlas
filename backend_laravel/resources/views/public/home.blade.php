@@ -1,318 +1,473 @@
-<x-public.layouts.app page-title="Gym Atlas Ecosystem" page-description="Train independently with personal workouts, diet plans and progress, then optionally connect with gyms, trainers and gym operations through one fitness ecosystem.">
-    @php
-        $roles = [
-            [
-                'number' => '01',
-                'title' => 'Member App',
-                'copy' => 'Train independently with personal workouts, diet plans and progress, then connect a gym whenever you choose.',
-                'features' => ['Personal workouts, diet and progress', 'Optional gym discovery and connection', 'Membership, attendance and trainer context after connecting'],
-                'href' => route('public.member-app'),
-                'cta' => 'Explore the Member App',
+@php
+    $surfaces = [
+        [
+            'id' => 'crm',
+            'tab' => 'Web Gym CRM',
+            'badge' => 'Web CRM · ₹0',
+            'title' => 'Run reception without paying ₹2,000+ a month.',
+            'copy' => 'Bring in your existing member sheets in ten minutes, print a desk QR poster for walk-ins, send official Meta WhatsApp reminders, sync eSSL/ZKTeco/Hikvision biometrics, and close monthly staff salaries without Excel headaches.',
+            'points' => [
+                'Cash, UPI & card ledger with downloadable PDF invoices',
+                'eSSL, ZKTeco, Hikvision biometrics + mobile QR attendance',
+                'Official Meta WhatsApp Business using your existing number',
+                'Staff salaries, trainer commissions & branch permissions',
             ],
-            [
-                'number' => '02',
-                'title' => 'Trainer App',
-                'copy' => 'Coach gym-assigned members and, after platform verification, invite your own personal clients without mixing the two relationships.',
-                'features' => ['Gym-assigned and personal-member roster', 'Workout and diet plans scoped to each relationship', 'Verification for personal coaching access'],
-                'href' => route('public.for-trainers'),
-                'cta' => 'Explore trainer tools',
+            'href' => route('public.free-gym-crm'),
+            'cta' => 'Explore Free Gym CRM',
+            'type' => 'cinema',
+            'image' => asset('images/product/web-crm/dashboard-1440.webp'),
+            'image_alt' => 'Gym Atlas Web Gym CRM dashboard showing collections, open dues, active members, and daily action center.',
+            'store_app' => null,
+        ],
+        [
+            'id' => 'admin',
+            'tab' => 'Gym Admin App',
+            'badge' => 'iOS & Android · ₹0',
+            'title' => 'Check today’s collections from anywhere, not just reception.',
+            'copy' => 'Other software locks you to a desktop browser at the front desk. Gym Atlas Admin lives on your iPhone or Android so you can approve walk-in QRs, check 30-day revenue trends, scan entry codes, and switch branches on the move.',
+            'points' => [
+                '30-day INR collections and check-in trend charts',
+                'Phone camera QR check-in scanner for the floor',
+                'Send PDF invoices & receipts on WhatsApp in seconds',
+                'Multi-branch switching under one owner login',
             ],
-            [
-                'number' => '03',
-                'title' => 'Gym Admin',
-                'copy' => 'Run day-to-day gym operations while keeping the public listing and member experience connected.',
-                'features' => ['Members, staff, trainers and branches', 'Memberships, attendance, payments and dues', 'Leads, reports, announcements and audit logs'],
-                'href' => route('public.for-gyms'),
-                'cta' => 'Explore gym management',
+            'href' => route('public.gym-admin-app'),
+            'cta' => 'Explore Admin App',
+            'type' => 'trio',
+            'phones' => [
+                ['images/product/admin/branches-720.webp', 'Gym Atlas Admin mobile app branch switcher showing branch member and check-in metrics.'],
+                ['images/product/admin/dashboard-720.webp', 'Gym Atlas Admin mobile dashboard showing ₹2,45,000 revenue, attendance, quick actions, and member stats.'],
+                ['images/product/admin/payroll-720.webp', 'Gym Atlas Admin mobile payroll view showing fixed salaries and trainer commissions.'],
             ],
-        ];
+            'store_app' => 'admin',
+        ],
+        [
+            'id' => 'member',
+            'tab' => 'Workout Tracker',
+            'badge' => 'iOS & Android · ₹0',
+            'title' => 'A serious lifting logbook and Indian diet tracker with no routine caps.',
+            'copy' => 'Save unlimited Push/Pull/Legs or Upper/Lower splits, follow ready-made Workout Books, export plans via PDF or share link, and log everyday Indian foods like roti, dal, paneer, and eggs. Connect your gym later if you want.',
+            'points' => [
+                'Unlimited custom workout routines — zero 3-routine paywalls',
+                'Last-session weights beside every set + auto PR tracking',
+                'Indian & general Food Catalog with protein & macro totals',
+                'Syncs gym attendance, PDF receipts, streaks & rewards if linked',
+            ],
+            'href' => route('public.workout-tracker-app'),
+            'cta' => 'Explore Workout Tracker',
+            'type' => 'trio',
+            'phones' => [
+                ['images/product/member/activity-720.webp', 'Daily workouts, steps, and training streaks inside the Gym Atlas Member app.'],
+                ['images/product/member/dashboard-720.webp', 'Gym Atlas Member dashboard showing today’s workout plan and activity summary.'],
+                ['images/product/member/workout-history-720.webp', 'Workout history and Personal Record progression inside Gym Atlas.'],
+            ],
+            'store_app' => 'member',
+        ],
+        [
+            'id' => 'trainer',
+            'tab' => 'Coach App',
+            'badge' => 'iOS & Android · ₹0',
+            'title' => 'Keep gym clients and private coaching clients neatly separated.',
+            'copy' => 'Coaches see today’s gym-assigned roster the moment they open the app—complete with client attendance, PR logs, and body stats—while verified personal clients live in a completely clean second workspace.',
+            'points' => [
+                'Daily coaching queue with follow-up tasks & private notes',
+                'Reusable workout and Indian meal plan templates',
+                'Direct in-app client chat with read state & safety controls',
+                'Gym-assigned trial leads & announcement updates',
+            ],
+            'href' => route('public.trainer-app'),
+            'cta' => 'Explore Coach App',
+            'type' => 'trio',
+            'phones' => [
+                ['images/product/trainer/clients-720.webp', 'Coach client roster separating gym-assigned and personal clients.'],
+                ['images/product/trainer/dashboard-720.webp', 'Gym Atlas Coach dashboard showing daily tasks, follow-ups, and assigned clients.'],
+                ['images/product/trainer/workout-builder-720.webp', 'Coach workout builder used to assign structured client plans.'],
+            ],
+            'store_app' => 'trainer',
+        ],
+    ];
 
-        $journey = [
-            ['number' => '1', 'title' => 'Start personally', 'copy' => 'A member creates workouts and diet plans and begins recording progress without needing a gym.'],
-            ['number' => '2', 'title' => 'Connect optionally', 'copy' => 'When ready, the member discovers a gym, submits a trial request, or responds to an invitation.'],
-            ['number' => '3', 'title' => 'Add gym context', 'copy' => 'Membership, attendance, trainer assignment and gym-scoped features join the personal fitness history.'],
-            ['number' => '4', 'title' => 'Understand', 'copy' => 'Members see their journey while authorized gym roles review operations and history.'],
-        ];
-    @endphp
+    $headaches = [
+        [
+            'tag' => '6:30 AM · Gate Rush',
+            'title' => 'Twenty members walking in shouldn’t jam your front desk',
+            'copy' => 'Most Indian CRMs charge ₹2,000+/month just to unlock biometric sync. Gym Atlas connects eSSL (eBioServer New, ADMS, ePushServer, LAN), ZKTeco, and Hikvision devices—or lets staff scan member QRs from mobile—for ₹0.',
+        ],
+        [
+            'tag' => 'Quiet Revenue Leaks',
+            'title' => 'Friendly WhatsApp reminders save awkward desk conversations',
+            'copy' => 'Part-payments and missed renewals hurt more than any software bill. Track overdue balances clearly, trigger official Meta WhatsApp reminders from your existing gym number, and send PDF receipts with 0% Atlas commission.',
+        ],
+        [
+            'tag' => '30th of Every Month',
+            'title' => 'Payroll night shouldn’t end in an Excel argument',
+            'copy' => 'Set fixed staff salaries and trainer membership or PT commission splits up front. At month-end, every renewal and payout closes into clean statements without manual formula checks.',
+        ],
+        [
+            'tag' => 'Away From Reception',
+            'title' => 'Own your gym — don’t get chained to a reception chair',
+            'copy' => 'With the native Gym Atlas Admin app on iOS and Android, you can check evening cash & UPI collections, approve walk-in self-enrollments, and switch between branches from anywhere.',
+        ],
+    ];
 
-    <style>
-        .home-hero { overflow: hidden; padding: clamp(6.5rem, 12vw, 10rem) 0 clamp(4rem, 8vw, 7rem); background: radial-gradient(circle at 80% 18%, rgba(70,95,255,.24), transparent 27rem), radial-gradient(circle at 16% 85%, rgba(34,211,238,.12), transparent 24rem), linear-gradient(145deg, #020617, #0b1735 58%, #12245b); color: #fff; }
-        .home-hero-grid, .home-split, .home-admin-grid { display: grid; gap: clamp(2rem, 6vw, 5rem); align-items: center; }
-        .home-eyebrow { display: inline-flex; align-items: center; gap: .55rem; color: var(--atlas-public-brand-500); font-size: .78rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
-        .home-eyebrow::before { width: 1.5rem; height: 2px; background: currentColor; content: ''; }
-        .home-hero .home-eyebrow { color: #9cb9ff; }
-        .home-title { max-width: 47rem; margin: 1.25rem 0 1.5rem; color: #fff; font-size: clamp(2.85rem, 7vw, 5.75rem); font-weight: 700; letter-spacing: -.055em; line-height: .98; }
-        .home-lead { max-width: 41rem; margin: 0; color: rgba(226,232,240,.86); font-size: clamp(1.05rem, 2vw, 1.22rem); line-height: 1.78; }
-        .home-actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2rem; }
-        .home-hero .public-button-secondary { border-color: rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #fff; }
-        .home-devices { position: relative; min-height: clamp(29rem, 65vw, 39rem); }
-        .home-phone { position: absolute; width: min(68%, 18rem); overflow: hidden; border: .45rem solid #101827; border-radius: 2.4rem; background: #101827; box-shadow: 0 34px 80px rgba(0,0,0,.38); }
-        .home-phone img { display: block; width: 100%; height: auto; border-radius: 1.9rem; }
-        .home-phone:first-child { left: 0; top: 3.5rem; transform: rotate(-5deg); }
-        .home-phone:last-child { right: 0; top: 0; transform: rotate(5deg); }
-        .home-phone-label { position: absolute; z-index: 2; padding: .55rem .8rem; border: 1px solid rgba(255,255,255,.16); border-radius: 999px; background: rgba(15,23,42,.88); box-shadow: 0 12px 32px rgba(0,0,0,.24); color: #fff; font-size: .75rem; font-weight: 700; backdrop-filter: blur(12px); }
-        .home-phone:first-child .home-phone-label { right: -.9rem; top: 1rem; }
-        .home-phone:last-child .home-phone-label { bottom: 1.2rem; left: -1rem; }
-        .home-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px; overflow: hidden; border: 1px solid var(--atlas-public-slate-200); border-radius: var(--atlas-public-radius-xl); background: var(--atlas-public-slate-200); box-shadow: var(--atlas-public-shadow-sm); }
-        .home-stat { min-width: 0; padding: clamp(1.25rem, 3vw, 2rem); background: #fff; }
-        .home-stat strong { display: block; color: var(--atlas-public-slate-950); font-size: clamp(1.9rem, 4vw, 3rem); line-height: 1; }
-        .home-stat span { display: block; margin-top: .65rem; color: var(--atlas-public-slate-700); font-weight: 700; }
-        .home-stat small { display: block; margin-top: .35rem; color: var(--atlas-public-slate-500); line-height: 1.55; }
-        .home-role-grid { display: grid; gap: 1rem; margin-top: 2.5rem; }
-        .home-role { display: flex; height: 100%; flex-direction: column; padding: clamp(1.4rem, 3vw, 2rem); }
-        .home-role-number { color: var(--atlas-public-brand-500); font-size: .76rem; font-weight: 700; letter-spacing: .14em; }
-        .home-role h3 { margin: 1rem 0 .65rem; color: var(--atlas-public-slate-950); font-size: 1.45rem; font-weight: 700; }
-        .home-role p { color: var(--atlas-public-slate-600); line-height: 1.72; }
-        .home-list { display: grid; gap: .65rem; margin: .25rem 0 1.5rem; padding: 0; list-style: none; }
-        .home-list li { display: flex; gap: .65rem; color: var(--atlas-public-slate-700); font-size: .93rem; line-height: 1.55; }
-        .home-list li::before { flex: 0 0 .45rem; width: .45rem; height: .45rem; margin-top: .5rem; border-radius: 50%; background: var(--atlas-public-brand-500); content: ''; }
-        .home-role a { margin-top: auto; color: var(--atlas-public-brand-600); font-size: .9rem; font-weight: 700; }
-        .home-soft { background: linear-gradient(180deg, #f8fafc, #eff3ff); }
-        .home-copy h2 { margin: 1rem 0 1.25rem; color: var(--atlas-public-slate-950); font-size: clamp(2.1rem, 5vw, 3.65rem); font-weight: 700; letter-spacing: -.045em; line-height: 1.04; }
-        .home-copy > p { color: var(--atlas-public-slate-600); font-size: 1.05rem; line-height: 1.8; }
-        .home-shot { padding: clamp(.7rem, 2vw, 1.15rem); background: linear-gradient(145deg, #dfe8ff, #fff 52%, #e0f7fb); }
-        .home-shot img { max-height: 42rem; object-fit: contain; }
-        .home-detail-grid { display: grid; gap: .8rem; margin-top: 1.75rem; }
-        .home-detail { padding: 1rem 1.05rem; border: 1px solid var(--atlas-public-slate-200); border-radius: 1rem; background: rgba(255,255,255,.9); }
-        .home-detail strong { display: block; color: var(--atlas-public-slate-900); }
-        .home-detail span { display: block; margin-top: .25rem; color: var(--atlas-public-slate-500); font-size: .88rem; line-height: 1.5; }
-        .home-admin-grid { align-items: stretch; }
-        .home-admin { padding: clamp(1.5rem, 4vw, 2.5rem); }
-        .home-admin h3 { margin: 1rem 0; color: inherit; font-size: clamp(1.65rem, 3vw, 2.2rem); font-weight: 700; }
-        .home-admin p { color: inherit; opacity: .78; line-height: 1.75; }
-        .home-admin .home-list li { color: inherit; opacity: .9; }
-        .home-admin .home-list li::before { background: #67e8f9; }
-        .home-admin-light { color: var(--atlas-public-slate-900); }
-        .home-admin-light p, .home-admin-light .home-list li { color: var(--atlas-public-slate-600); opacity: 1; }
-        .home-journey { display: grid; gap: 1rem; margin-top: 2.5rem; counter-reset: journey; }
-        .home-journey-step { position: relative; padding: 1.5rem; border-left: 2px solid var(--atlas-public-brand-300); background: #fff; }
-        .home-journey-step b { display: inline-flex; width: 2rem; height: 2rem; align-items: center; justify-content: center; border-radius: 50%; background: var(--atlas-public-brand-50); color: var(--atlas-public-brand-600); }
-        .home-journey-step h3 { margin: 1rem 0 .55rem; color: var(--atlas-public-slate-950); font-size: 1.25rem; font-weight: 700; }
-        .home-journey-step p { margin: 0; color: var(--atlas-public-slate-600); line-height: 1.7; }
-        .home-gym-grid { display: grid; gap: 1.25rem; margin-top: 2.5rem; }
-        .home-gym { display: flex; height: 100%; overflow: hidden; flex-direction: column; color: inherit; }
-        .home-gym:hover { color: inherit; text-decoration: none; transform: translateY(-2px); }
-        .home-gym-media { position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: linear-gradient(145deg, #dfe8ff, #e2e8f0); }
-        .home-gym-media img { width: 100%; height: 100%; object-fit: cover; transition: transform .3s ease; }
-        .home-gym:hover .home-gym-media img { transform: scale(1.025); }
-        .home-gym-badge { position: absolute; left: 1rem; top: 1rem; padding: .4rem .65rem; border-radius: 999px; background: rgba(255,255,255,.92); color: var(--atlas-public-brand-700); font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-        .home-gym-body { display: flex; flex: 1; flex-direction: column; padding: 1.35rem; }
-        .home-gym h3 { margin: 0; color: var(--atlas-public-slate-950); font-size: 1.3rem; font-weight: 700; }
-        .home-gym p { margin: .45rem 0 1rem; color: var(--atlas-public-slate-500); }
-        .home-gym-meta { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-top: auto; color: var(--atlas-public-slate-600); font-size: .85rem; }
-        .home-gym-meta strong { display: block; margin-top: .25rem; color: var(--atlas-public-slate-950); font-size: 1.05rem; }
-        .home-cta { position: relative; overflow: hidden; padding: clamp(2rem, 6vw, 4rem); }
-        .home-cta-copy { position: relative; z-index: 2; max-width: 42rem; }
-        .home-cta h2 { margin: 1rem 0; color: #fff; font-size: clamp(2rem, 5vw, 3.5rem); font-weight: 700; letter-spacing: -.04em; line-height: 1.05; }
-        .home-cta p { color: rgba(226,232,240,.82); font-size: 1.05rem; line-height: 1.75; }
-        @media (min-width: 640px) { .home-detail-grid { grid-template-columns: repeat(2, 1fr); } .home-gym-grid { grid-template-columns: repeat(2, 1fr); } }
-        @media (min-width: 768px) { .home-role-grid, .home-journey { grid-template-columns: repeat(2, 1fr); } }
-        @media (min-width: 992px) { .home-hero-grid, .home-split { grid-template-columns: minmax(0, 1.05fr) minmax(22rem, .8fr); } .home-role-grid { grid-template-columns: repeat(3, 1fr); } .home-journey { grid-template-columns: repeat(4, 1fr); } .home-gym-grid { grid-template-columns: repeat(3, 1fr); } .home-split-reverse .home-copy { order: 2; } .home-split-reverse .home-shot { order: 1; } }
-        @media (max-width: 420px) { .home-title { font-size: 2.55rem; } .home-devices { min-height: 27rem; } .home-phone { width: 70%; border-width: .35rem; border-radius: 1.9rem; } .home-phone img { border-radius: 1.5rem; } }
-        /* Editorial composition: the homepage is a guided story, not a card catalogue. */
-        .home-role-grid { align-items: stretch; }
-        .home-role { position: relative; overflow: hidden; border: 0; border-radius: 1.65rem; box-shadow: 0 22px 56px rgba(11,29,67,.09); }
-        .home-role::after { position: absolute; right: -3rem; bottom: -3rem; width: 8rem; height: 8rem; border: 1px solid rgba(70,95,255,.12); border-radius: 50%; content: ''; }
-        .home-role:nth-child(2) { background: #071229; color: #fff; }
-        .home-role:nth-child(2) h3 { color: #fff; }
-        .home-role:nth-child(2) p, .home-role:nth-child(2) li { color: #bdc8dd; }
-        .home-shot { position: relative; border: 0; border-radius: 2rem; box-shadow: 0 36px 80px rgba(12,31,76,.15); transform: rotate(1.5deg); }
-        .home-split-reverse .home-shot { transform: rotate(-1.5deg); }
-        .home-shot::before { position: absolute; inset: 8% -6% -5% 18%; z-index: -1; border-radius: 2rem; background: #dfe6ff; content: ''; }
-        .home-split-reverse .home-shot::before { inset: 8% 18% -5% -6%; background: #dff8fa; }
-        .home-journey { position: relative; }
-        .home-journey::before { position: absolute; top: 1.05rem; right: 8%; left: 8%; height: 2px; background: linear-gradient(90deg,#6178ff,#31cedc); content: ''; }
-        .home-journey-step { z-index: 1; border: 0; border-radius: 1.5rem; box-shadow: 0 18px 46px rgba(11,29,67,.08); }
-        .home-journey-step b { box-shadow: 0 0 0 7px #f6f8fc; }
-        @media (min-width: 992px) { .home-role-grid { grid-template-columns: repeat(3,1fr); } .home-role:nth-child(1), .home-role:nth-child(3) { transform: translateY(1.5rem); } }
-        @media (max-width: 767px) { .home-role-grid { display: flex; margin-inline: calc(var(--atlas-public-gutter,1rem) * -1); padding: 0 var(--atlas-public-gutter,1rem) 1.5rem; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; } .home-role-grid::-webkit-scrollbar { display: none; } .home-role { flex: 0 0 min(84vw,21rem); scroll-snap-align: start; } .home-journey::before { top: 0; bottom: 0; left: 1rem; width: 2px; height: auto; } .home-journey-step { margin-left: 1.5rem; } .home-shot, .home-split-reverse .home-shot { transform: none; } }
-    </style>
+    $spokes = [
+        ['ti-fingerprint', 'Biometric & QR Attendance', 'eSSL, ZKTeco & Hikvision adapters plus mobile QR scanning at ₹0.', route('public.gym-biometric-attendance'), 'See hardware adapters'],
+        ['ti-brand-whatsapp', 'WhatsApp Business Automation', 'Official Meta signup keeping your own number with zero Atlas markup.', route('public.gym-whatsapp-automation'), 'See WhatsApp setup'],
+        ['ti-receipt', 'Billing, PDF Invoices & Payroll', '0% cut on collections, reversible finance ledger & commission splits.', route('public.gym-billing-and-payroll'), 'See billing & payroll'],
+        ['ti-calculator', 'CRM Savings, 1RM & Macro Tools', 'Free calculators for annual CRM savings, 1-Rep Max & Indian macros.', route('public.tools'), 'Open free calculators'],
+    ];
 
-    <section class="home-hero">
-        <div class="public-container-wide home-hero-grid">
-            <div>
-                <span class="home-eyebrow">One connected fitness ecosystem</span>
-                <h1 class="home-title">Start your fitness journey. Connect the ecosystem when you need it.</h1>
-                <p class="home-lead">Use the Member App independently for workouts, diet and progress. Connect with a gym later for membership, attendance, trainer assignments and gym-scoped experiences.</p>
-                <div class="home-actions">
-                    <a class="public-button public-button-primary" href="{{ route('public.member-app') }}">Explore the Member App <span aria-hidden="true">→</span></a>
-                    <a class="public-button public-button-secondary" href="{{ route('public.gyms.index') }}">Find a gym when ready</a>
+    $journey = [
+        ['number' => '01', 'title' => 'Start solo or import your roster', 'copy' => 'Lifters track workouts and Indian food on iOS & Android without a gym. Owners import member sheets via CSV and put a Self-Enrollment QR poster on the desk.'],
+        ['number' => '02', 'title' => 'Run daily floor ops in real time', 'copy' => 'Reception and owners log cash or UPI payments with PDF receipts, sync biometric or QR entries, trigger WhatsApp reminders, and close trainer payroll.'],
+        ['number' => '03', 'title' => 'Coach in one calm shared view', 'copy' => 'When a lifter links a gym on Atlas, their membership status, check-in streaks, rewards, and assigned trainer sit neatly beside their personal workouts.'],
+        ['number' => '04', 'title' => 'Keep more members renewing', 'copy' => 'Your public gym page brings local trial enquiries straight into your CRM inbox while streaks, rewards, leaderboards, and events keep members consistent.'],
+    ];
+
+    $breadcrumbSchema = [
+        '@context' => 'https://schema.org',
+        '@type' => 'BreadcrumbList',
+        'itemListElement' => [
+            ['@type' => 'ListItem', 'position' => 1, 'name' => 'Home', 'item' => route('public.home')],
+        ],
+    ];
+@endphp
+
+<x-public.layouts.app
+    page-title="Free Gym CRM, Gym Admin App & Workout Tracker (iOS & Android)"
+    page-description="Gym Atlas is the ₹0 gym platform for India and worldwide: a full Web Gym CRM, native iOS & Android Gym Admin app, free Workout & Diet Tracker app, and Personal Trainer Coach app with 0% collection cut."
+    :schemas="[$breadcrumbSchema]"
+>
+    {{-- Chapter 1: Full-Bleed Sunlit Strength Club Hero --}}
+    <section class="cine-hero-photo">
+        <img class="cine-hero-bg" src="{{ asset('images/public-site/gyms/atlas-forge-strength.webp') }}" width="1600" height="900" alt="Gym Atlas partner strength floor in morning light." fetchpriority="high">
+        <div class="cine-hero-scrim" aria-hidden="true"></div>
+
+        <div class="public-container-wide cine-hero-inner">
+            <div class="max-w-4xl">
+                <span class="cine-pill-tag">Gym Atlas · Built for Indian Gyms &amp; Lifters</span>
+                <h1 class="cine-display">Run a sharper gym. <br><span class="cine-gradient-word">Lift without limits.</span></h1>
+                <p class="cine-lead">One connected platform for reception desks, mobile owners, coaches, and everyday lifters. Full Web Gym CRM, native iOS &amp; Android Admin app, Coach app, and unlimited Workout &amp; Diet Tracker—permanently ₹0 with 0% collection cuts.</p>
+
+                <div class="cine-actions">
+                    <a class="public-button public-button-primary cine-btn-pill" href="{{ route('public.free-gym-crm') }}">Start your gym free <span aria-hidden="true">→</span></a>
+                    <a class="cine-btn-glass" href="{{ route('public.workout-tracker-app') }}">Get the Workout Tracker</a>
+                    <a class="text-sm font-semibold text-white/90 underline underline-offset-4 hover:text-white px-2" href="{{ route('public.gyms.index') }}">Find a gym near you</a>
                 </div>
             </div>
-            <div class="home-devices" aria-label="Gym Atlas and Gym Atlas Coach application screens">
-                <figure class="home-phone">
-                    <figcaption class="home-phone-label">Member App</figcaption>
-                    <img src="{{ asset('images/product/member/dashboard-720.webp') }}" width="720" height="1280" alt="Gym Atlas dashboard showing membership and fitness activity information." fetchpriority="high">
-                </figure>
-                <figure class="home-phone">
-                    <figcaption class="home-phone-label">Trainer App</figcaption>
-                    <img src="{{ asset('images/product/trainer/dashboard-720.webp') }}" width="720" height="1280" alt="Gym Atlas Coach dashboard showing assigned-member coaching work." decoding="async">
-                </figure>
+        </div>
+
+        <div class="cine-whisper-bar">
+            <div class="public-container-wide cine-whisper-grid">
+                <div class="cine-whisper-item"><strong>₹0 Software Cost</strong><span>Web CRM, Admin, Coach &amp; Member apps</span></div>
+                <div class="cine-whisper-item"><strong>0% Collection Cut</strong><span>Keep every cash &amp; UPI rupee collected</span></div>
+                <div class="cine-whisper-item"><strong>eSSL · ZKTeco · Hikvision</strong><span>Biometric hardware + phone QR check-in</span></div>
+                <div class="cine-whisper-item"><strong>Unlimited Workouts</strong><span>Zero routine paywalls + Indian macros</span></div>
             </div>
         </div>
     </section>
 
-    <section class="public-section home-soft" aria-labelledby="ecosystem-title">
+    {{-- Chapter 2: Open-Air Apple 4-Surface Switcher --}}
+    <section class="public-section bg-white" aria-labelledby="ecosystem-title">
         <div class="public-container-wide">
-            <div class="public-section-heading">
-                <span class="home-eyebrow">Three connected workspaces</span>
-                <h2 id="ecosystem-title">Everyone sees the part of Atlas built for their role.</h2>
-                <p>The tools are separated by access and responsibility, while the underlying fitness relationship stays connected.</p>
+            <div class="cine-center-head">
+                <span class="atlas-section-eyebrow">One floor · Four dedicated tools</span>
+                <h2 id="ecosystem-title" class="mt-3 text-4xl font-bold tracking-[-0.03em] text-[#0F172A] sm:text-5xl">Four apps. Zero overlap. Built for the exact job you do.</h2>
+                <p class="mt-4 text-lg leading-8 text-[#475569]">Pick a workspace below to see how owners, front-desk teams, coaches, and lifters stay connected at ₹0.</p>
             </div>
-            <div class="home-role-grid">
-                @foreach ($roles as $role)
-                    <article class="home-role public-surface-premium">
-                        <span class="home-role-number">{{ $role['number'] }}</span>
-                        <h3>{{ $role['title'] }}</h3>
-                        <p>{{ $role['copy'] }}</p>
-                        <ul class="home-list">
-                            @foreach ($role['features'] as $feature)
-                                <li>{{ $feature }}</li>
+
+            <div class="cine-switcher-bar" role="tablist" aria-label="Choose a Gym Atlas workspace" data-cine-tablist>
+                @foreach ($surfaces as $surface)
+                    <button
+                        type="button"
+                        class="cine-switcher-tab"
+                        role="tab"
+                        id="cine-tab-{{ $surface['id'] }}"
+                        aria-controls="cine-panel-{{ $surface['id'] }}"
+                        aria-selected="{{ $loop->first ? 'true' : 'false' }}"
+                        data-cine-tab="{{ $surface['id'] }}"
+                    >{{ $surface['tab'] }}</button>
+                @endforeach
+            </div>
+
+            @foreach ($surfaces as $surface)
+                <article
+                    class="cine-switcher-panel"
+                    role="tabpanel"
+                    id="cine-panel-{{ $surface['id'] }}"
+                    aria-labelledby="cine-tab-{{ $surface['id'] }}"
+                    data-cine-panel="{{ $surface['id'] }}"
+                    @unless ($loop->first) hidden @endunless
+                >
+                    @if ($surface['type'] === 'trio')
+                        <div class="cine-phone-trio">
+                            @foreach ($surface['phones'] as $idx => $phone)
+                                <div class="cine-phone-trio-item {{ $idx === 1 ? 'is-center' : 'is-side' }}">
+                                    <figure class="cine-phone-shell">
+                                        <img src="{{ asset($phone[0]) }}" width="720" height="1280" alt="{{ $phone[1] }}" loading="{{ $loop->parent->first ? 'eager' : 'lazy' }}" decoding="async">
+                                    </figure>
+                                </div>
+                            @endforeach
+                        </div>
+                    @else
+                        <figure class="cine-cinema-stage">
+                            <img src="{{ $surface['image'] }}" width="1200" height="720" alt="{{ $surface['image_alt'] }}" loading="{{ $loop->first ? 'eager' : 'lazy' }}" decoding="async">
+                        </figure>
+                    @endif
+
+                    <div class="mx-auto mt-10 max-w-5xl grid gap-8 border-t border-[#E2E8F0] pt-8 lg:grid-cols-[1.1fr_.9fr] lg:items-start">
+                        <div>
+                            <span class="text-xs font-bold uppercase tracking-[0.08em] text-[#465FFF]">{{ $surface['badge'] }}</span>
+                            <h3 class="mt-2 text-2xl font-bold text-[#0F172A] sm:text-3xl">{{ $surface['title'] }}</h3>
+                            <p class="mt-3 text-base leading-7 text-[#475569]">{{ $surface['copy'] }}</p>
+                            <div class="mt-6 flex flex-wrap items-center gap-3">
+                                <a class="public-button public-button-primary cine-btn-pill" href="{{ $surface['href'] }}">{{ $surface['cta'] }} <span aria-hidden="true">→</span></a>
+                                @if (! empty($surface['store_app']))
+                                    <x-public.store-badges :app="$surface['store_app']" tone="light" :compact="true" />
+                                @endif
+                            </div>
+                        </div>
+                        <ul class="atlas-check-list !m-0">
+                            @foreach ($surface['points'] as $point)
+                                <li><i class="ti ti-circle-check" aria-hidden="true"></i><span>{{ $point }}</span></li>
                             @endforeach
                         </ul>
-                        <a href="{{ $role['href'] }}">{{ $role['cta'] }} <span aria-hidden="true">→</span></a>
-                    </article>
-                @endforeach
-            </div>
-        </div>
-    </section>
-
-    <section class="public-section" aria-labelledby="member-title">
-        <div class="public-container home-split">
-            <div class="home-copy">
-                <span class="home-eyebrow">Member App</span>
-                <h2 id="member-title">Your training and progress come first. A gym connection is optional.</h2>
-                <p>Members can create personal workouts and diet plans and record progress without joining a gym. Connecting later adds gym invitations, membership, attendance, trainer assignments and other gym-scoped features.</p>
-                <div class="home-detail-grid">
-                    <div class="home-detail"><strong>Train with structure</strong><span>Follow assigned workouts or build personal plans, then log sets, reps, weight and completed sessions.</span></div>
-                    <div class="home-detail"><strong>Review progress</strong><span>See workout history, volume, exercise trends, personal records, measurements and progress photos.</span></div>
-                    <div class="home-detail"><strong>Plan meals</strong><span>Follow assigned meal-based diet plans, use templates, create personal plans and mark meals complete.</span></div>
-                    <div class="home-detail"><strong>Connect when ready</strong><span>Add membership, attendance and assigned-trainer context later while keeping your personal history together.</span></div>
-                </div>
-                <div class="home-actions"><a class="public-button public-button-primary" href="{{ route('public.member-app') }}">Explore individual Member features</a><a class="public-button public-button-secondary" href="{{ route('public.gyms.index') }}">Find a gym later</a></div>
-            </div>
-            <figure class="home-shot public-media-frame">
-                <img class="public-app-shot" src="{{ asset('images/product/member/workouts-720.webp') }}" width="720" height="1280" alt="Gym Atlas workouts screen showing assigned and personal workout plans." loading="lazy" decoding="async">
-            </figure>
-        </div>
-    </section>
-
-    <section class="public-section home-soft" aria-labelledby="trainer-title">
-        <div class="public-container home-split home-split-reverse">
-            <div class="home-copy">
-                <span class="home-eyebrow">Trainer App</span>
-                <h2 id="trainer-title">Coach with the member context that matters next.</h2>
-                <p>Gym-connected trainers work with members assigned by their gym. Any trainer can separately complete platform verification to invite personal clients and manage their plans; verification never changes the gym relationship.</p>
-                <div class="home-detail-grid">
-                    <div class="home-detail"><strong>Know the roster</strong><span>Review assigned members, today’s queue, attendance, progress, workout history and follow-up context.</span></div>
-                    <div class="home-detail"><strong>Build programs</strong><span>Verified trainers can create reusable workout templates and structured member plans, then assign them.</span></div>
-                    <div class="home-detail"><strong>Support nutrition</strong><span>Create and reuse meal-based diet plans when the gym grants the required permission.</span></div>
-                    <div class="home-detail"><strong>Keep work together</strong><span>Manage notes and tasks, trial follow-ups, alerts, announcements and member conversations.</span></div>
-                </div>
-                <div class="home-actions"><a class="public-button public-button-primary" href="{{ route('public.for-trainers') }}">See Atlas for trainers</a></div>
-            </div>
-            <figure class="home-shot public-media-frame">
-                <img class="public-app-shot" src="{{ asset('images/product/trainer/workout-builder-720.webp') }}" width="720" height="1280" alt="Gym Atlas Coach workout builder used to create and assign structured member plans." loading="lazy" decoding="async">
-            </figure>
-        </div>
-    </section>
-
-    <section class="public-section" aria-labelledby="operations-title">
-        <div class="public-container-wide">
-            <div class="public-section-heading">
-                <span class="home-eyebrow">Gym operations</span>
-                <h2 id="operations-title">The apps are backed by a workspace for running the gym.</h2>
-                <p>Atlas gives gym teams role-based access to the records and controls behind daily member operations.</p>
-            </div>
-            <div class="home-admin-grid">
-                <article class="home-admin public-surface-dark">
-                    <span class="home-eyebrow">Gym Admin</span>
-                    <h3>Manage the gym beyond the front desk.</h3>
-                    <p>Gym teams can organize branches, people, memberships and day-to-day records while maintaining the information members see.</p>
-                    <ul class="home-list">
-                        <li>Member, staff, trainer and branch management</li>
-                        <li>Plans, memberships, custom fees and audit history</li>
-                        <li>Payments, dues, invoices and reversible ledger records</li>
-                        <li>Attendance, correction review and supported biometric workflows</li>
-                        <li>Trials, announcements, reports, exports and public listing controls</li>
-                    </ul>
-                    <a class="public-button public-button-primary" href="{{ route('public.for-gyms') }}">Explore gym management</a>
+                    </div>
                 </article>
+            @endforeach
+        </div>
+    </section>
+
+    {{-- Chapter 3: Full-Bleed 50/50 Story Split + Hairline Deep-Dive Spokes --}}
+    <section class="cine-split-bleed" aria-labelledby="headaches-title">
+        <div class="cine-split-media">
+            <img src="{{ asset('images/public-site/editorial/gym-operations-team.webp') }}" width="1200" height="800" alt="Gym owner reviewing daily check-ins and collections on the gym floor." loading="lazy" decoding="async">
+        </div>
+        <div class="cine-split-body">
+            <span class="text-xs font-bold uppercase tracking-[0.08em] text-[#9cb9ff]">Built for real gym hours</span>
+            <h2 id="headaches-title" class="mt-3 text-3xl font-bold leading-tight text-white sm:text-5xl">Made for the 6:30 AM rush, not for monthly software bills.</h2>
+
+            <div class="cine-story-list">
+                @foreach ($headaches as $item)
+                    <div class="cine-story-row">
+                        <span class="cine-story-tag">{{ $item['tag'] }}</span>
+                        <h3>{{ $item['title'] }}</h3>
+                        <p>{{ $item['copy'] }}</p>
+                    </div>
+                @endforeach
+            </div>
+
+            <div class="mt-8 flex flex-wrap gap-3">
+                <a class="public-button public-button-primary cine-btn-pill" href="{{ route('public.compare') }}">Compare vs paid CRMs <span aria-hidden="true">→</span></a>
+                <a class="cine-btn-glass" href="{{ route('public.tools') }}">Calculate CRM savings</a>
             </div>
         </div>
     </section>
 
-    <section class="public-section home-soft" aria-labelledby="journey-title">
+    <section class="bg-[#F8FAFC] border-b border-[#E2E8F0]" aria-label="Core CRM deep-dives">
         <div class="public-container-wide">
-            <div class="public-section-heading">
-                <span class="home-eyebrow">How Atlas works</span>
-                <h2 id="journey-title">Follow one journey across the ecosystem.</h2>
-                <p>Start with a personal fitness record, then connect discovery, membership, coaching and gym operations only when those relationships become relevant.</p>
+            <div class="cine-hairline-grid is-4 border-t-0">
+                @foreach ($spokes as $spoke)
+                    <a class="cine-hairline-cell" href="{{ $spoke[3] }}">
+                        <span class="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#465FFF]/10 text-[#465FFF]"><i class="ti {{ $spoke[0] }}" aria-hidden="true"></i></span>
+                        <h3 class="mt-4 text-lg font-bold text-[#0F172A]">{{ $spoke[1] }}</h3>
+                        <p class="mt-2 text-sm leading-6 text-[#475569]">{{ $spoke[2] }}</p>
+                        <span class="mt-auto pt-4 text-sm font-semibold text-[#3641F5]">{{ $spoke[4] }} →</span>
+                    </a>
+                @endforeach
             </div>
-            <div class="home-journey">
+        </div>
+    </section>
+
+    {{-- Chapter 4: Pure White Apple-Style Member App Launch --}}
+    <section class="cine-hero-light border-b border-[#E2E8F0]" aria-labelledby="member-title">
+        <div class="public-container-wide">
+            <div class="cine-center-head">
+                <span class="atlas-section-eyebrow">Member App · iOS &amp; Android · ₹0</span>
+                <h2 id="member-title" class="mt-3 text-4xl font-bold tracking-[-0.03em] text-[#0F172A] sm:text-6xl">Walk into the gym knowing the exact weight to beat.</h2>
+                <p class="cine-lead cine-lead-light">Save unlimited workout splits without hitting a 3-routine paywall, see last session’s weights beside today’s working sets, export plans as PDFs, and track real Indian meals like roti, dal, paneer, and eggs.</p>
+                <div class="cine-actions">
+                    <a class="public-button public-button-primary cine-btn-pill" href="{{ route('public.workout-tracker-app') }}">Explore Workout Tracker <span aria-hidden="true">→</span></a>
+                    <a class="public-button public-button-secondary cine-btn-pill" href="{{ route('public.tools') }}#macro-calc">1RM &amp; Macro Calculators</a>
+                </div>
+                <x-public.store-badges app="member" tone="light" />
+            </div>
+
+            <div class="cine-phone-trio">
+                <div class="cine-phone-trio-item is-side">
+                    <figure class="cine-phone-shell"><img src="{{ asset('images/product/member/activity-720.webp') }}" width="720" height="1280" alt="Gym Atlas Member activity view showing streaks and workouts." loading="lazy" decoding="async"></figure>
+                </div>
+                <div class="cine-phone-trio-item is-center">
+                    <figure class="cine-phone-shell"><img src="{{ asset('images/product/member/workouts-720.webp') }}" width="720" height="1280" alt="Gym Atlas Member workout plans screen." loading="lazy" decoding="async"></figure>
+                </div>
+                <div class="cine-phone-trio-item is-side">
+                    <figure class="cine-phone-shell"><img src="{{ asset('images/product/member/workout-history-720.webp') }}" width="720" height="1280" alt="Gym Atlas Member training history and Personal Records." loading="lazy" decoding="async"></figure>
+                </div>
+            </div>
+
+            <div class="cine-hairline-grid is-4 mt-14">
+                <div class="cine-hairline-cell"><strong class="text-base font-bold text-[#0F172A]">Unlimited splits &amp; Workout Books</strong><span class="mt-1.5 text-sm leading-6 text-[#64748B]">Start fast with curated programs or build custom routines from the Exercise Catalog.</span></div>
+                <div class="cine-hairline-cell"><strong class="text-base font-bold text-[#0F172A]">Auto PRs &amp; PDF sharing</strong><span class="mt-1.5 text-sm leading-6 text-[#64748B]">Track Personal Records, volume curves, and share web or PDF plans in one tap.</span></div>
+                <div class="cine-hairline-cell"><strong class="text-base font-bold text-[#0F172A]">Real Indian meal macros</strong><span class="mt-1.5 text-sm leading-6 text-[#64748B]">Build flexible meal plans from home-cooked &amp; everyday Indian foods.</span></div>
+                <div class="cine-hairline-cell"><strong class="text-base font-bold text-[#0F172A]">Your logbook stays yours</strong><span class="mt-1.5 text-sm leading-6 text-[#64748B]">Link a gym for receipts &amp; QR check-ins—never lose progress if you move cities.</span></div>
+            </div>
+        </div>
+    </section>
+
+    {{-- Chapter 5: Dark Keynote Coach App Showcase + Full-Bleed Floor Photo --}}
+    <section class="cine-hero-dark" aria-labelledby="trainer-title">
+        <div class="public-container-wide">
+            <div class="cine-center-head">
+                <span class="text-xs font-bold uppercase tracking-[0.1em] text-[#9cb9ff]">Coach App · iOS &amp; Android · ₹0</span>
+                <h2 id="trainer-title" class="mt-3 text-4xl font-bold tracking-[-0.03em] text-white sm:text-6xl">Coach on the floor. Zero WhatsApp chaos.</h2>
+                <p class="cine-lead">See every client’s check-ins, workouts, body stats, and notes in one calm workspace. Gym-assigned clients appear on day one, while verified private clients live cleanly in their own second scope.</p>
+                <div class="cine-actions">
+                    <a class="public-button public-button-primary cine-btn-pill" href="{{ route('public.trainer-app') }}">Explore Coach App <span aria-hidden="true">→</span></a>
+                    <a class="cine-btn-glass" href="{{ route('public.for-trainers') }}">Request trainer access</a>
+                </div>
+                <x-public.store-badges app="trainer" tone="dark" />
+            </div>
+
+            <div class="cine-phone-trio">
+                <div class="cine-phone-trio-item is-side">
+                    <figure class="cine-phone-shell"><img src="{{ asset('images/product/trainer/clients-720.webp') }}" width="720" height="1280" alt="Gym Atlas Coach client roster screen." loading="lazy" decoding="async"></figure>
+                </div>
+                <div class="cine-phone-trio-item is-center">
+                    <figure class="cine-phone-shell"><img src="{{ asset('images/product/trainer/workout-builder-720.webp') }}" width="720" height="1280" alt="Gym Atlas Coach workout builder assigning structured splits." loading="lazy" decoding="async"></figure>
+                </div>
+                <div class="cine-phone-trio-item is-side">
+                    <figure class="cine-phone-shell"><img src="{{ asset('images/product/trainer/notifications-720.webp') }}" width="720" height="1280" alt="Gym Atlas Coach notifications and trial follow-up alerts." loading="lazy" decoding="async"></figure>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="cine-split-bleed border-t border-white/10" aria-labelledby="operations-title">
+        <div class="cine-split-body order-2 lg:order-1">
+            <span class="text-xs font-bold uppercase tracking-[0.08em] text-[#9cb9ff]">Web CRM + Mobile Admin App</span>
+            <h2 id="operations-title" class="mt-3 text-3xl font-bold leading-tight text-white sm:text-5xl">Multi-branch gym control without the ₹2,500/month invoice.</h2>
+            <p class="mt-4 max-w-xl text-base leading-8 text-slate-300">Switch out of registers or Excel in minutes with CSV bulk import and desk Self-Enrollment QR posters. Track dues, issue PDF receipts, sync eSSL/ZKTeco/Hikvision biometrics, automate WhatsApp reminders, and close trainer payroll across every branch.</p>
+            <div class="mt-8 flex flex-wrap gap-3">
+                <a class="public-button public-button-primary cine-btn-pill" href="{{ route('public.free-gym-crm') }}">Explore Free Gym CRM <span aria-hidden="true">→</span></a>
+                <a class="cine-btn-glass" href="{{ route('public.gym-admin-app') }}">Explore Admin App</a>
+            </div>
+        </div>
+        <div class="cine-split-media order-1 lg:order-2">
+            <img src="{{ asset('images/public-site/editorial/trainer-member-coaching.webp') }}" width="1200" height="800" alt="Coach guiding a gym member through a strength set inside a Gym Atlas partner club." loading="lazy" decoding="async">
+        </div>
+    </section>
+
+    {{-- Chapter 6: Connected Architecture + 4-Step Hairline Journey + Featured Gyms --}}
+    <section class="cine-art-band border-t border-white/10" aria-labelledby="journey-title">
+        <img class="cine-art-band-img" src="{{ asset('images/public-site/editorial/atlas-ecosystem-network.webp') }}" width="1600" height="900" alt="" aria-hidden="true" loading="lazy" decoding="async">
+        <div class="cine-art-band-scrim" aria-hidden="true"></div>
+
+        <div class="public-container-wide relative z-10">
+            <div class="max-w-3xl">
+                <span class="text-xs font-bold uppercase tracking-[0.1em] text-[#9cb9ff]">How it fits together</span>
+                <h2 id="journey-title" class="mt-3 text-3xl font-bold leading-tight text-white sm:text-5xl">Start solo on the app, or bring an entire gym over in one afternoon.</h2>
+            </div>
+
+            <div class="cine-hairline-grid is-4 is-dark mt-12">
                 @foreach ($journey as $step)
-                    <article class="home-journey-step public-surface-premium">
-                        <b>{{ $step['number'] }}</b>
-                        <h3>{{ $step['title'] }}</h3>
-                        <p>{{ $step['copy'] }}</p>
+                    <article class="cine-hairline-cell">
+                        <span class="text-4xl font-extrabold tracking-tight text-[#9cb9ff]">{{ $step['number'] }}</span>
+                        <h3 class="mt-4 text-xl font-bold text-white">{{ $step['title'] }}</h3>
+                        <p class="mt-3 text-sm leading-7 text-slate-300">{{ $step['copy'] }}</p>
                     </article>
                 @endforeach
             </div>
         </div>
     </section>
 
-    <section class="public-section" aria-labelledby="featured-title">
+    <section class="public-section bg-white" aria-labelledby="featured-title">
         <div class="public-container-wide">
-            <div class="public-section-heading">
-                <span class="home-eyebrow">Featured gyms</span>
-                <h2 id="featured-title">Open a live profile and explore the details.</h2>
-                <p>Featured public profiles can include location, facilities, branches, trainers and plan information supplied through Atlas.</p>
+            <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+                <div class="public-section-heading">
+                    <span class="atlas-section-eyebrow">Gyms on Atlas</span>
+                    <h2 id="featured-title" class="mt-2">Walk into a gym with a real public profile.</h2>
+                    <p>Compare branches, facilities, trainers, and published plans before sending a trial request online.</p>
+                </div>
+                <a class="public-button public-button-secondary cine-btn-pill self-start lg:self-auto" href="{{ route('public.gyms.index') }}">Browse all gyms <span aria-hidden="true">→</span></a>
             </div>
 
             @if ($featuredGyms->isNotEmpty())
-                <div class="home-gym-grid">
+                <div class="mt-10 grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
                     @foreach ($featuredGyms->take(6) as $gym)
                         @php($price = $gym->fee_summary['min_price'] ?? null)
                         @php($heroImage = $gym->cover_image_url ?: $gym->cover_image ?: $gym->logo_url ?: $gym->logo)
-                        <a class="home-gym public-surface-premium" href="{{ route('public.gyms.show', $gym->slug) }}">
-                            <div class="home-gym-media">
+                        <a class="group flex h-full flex-col text-inherit hover:no-underline" href="{{ route('public.gyms.show', $gym->slug) }}">
+                            <div class="relative aspect-[16/10] overflow-hidden rounded-2xl bg-[#F1F5F9]">
                                 @if ($heroImage)
-                                    <img src="{{ $heroImage }}" width="1200" height="800" alt="{{ $gym->name }} gym profile cover." loading="lazy" decoding="async">
+                                    <img src="{{ $heroImage }}" width="1200" height="800" alt="{{ $gym->name }} gym profile cover." class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]" loading="lazy" decoding="async">
                                 @endif
-                                <span class="home-gym-badge">{{ $gym->is_verified ? 'Atlas verified' : 'Public profile' }}</span>
+                                <span class="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-bold text-[#3641F5] shadow-sm">{{ $gym->is_verified ? 'Atlas verified' : 'Public profile' }}</span>
                             </div>
-                            <div class="home-gym-body">
-                                <h3>{{ $gym->name }}</h3>
-                                <p>{{ collect([$gym->city, $gym->state])->filter()->implode(', ') ?: 'Location available on profile' }}</p>
-                                <div class="home-gym-meta">
-                                    <span>Starting<strong>@if ($gym->show_pricing && $price !== null) ₹{{ number_format((float) $price, 0) }} @else On enquiry @endif</strong></span>
-                                    <span>Open profile <span aria-hidden="true">→</span></span>
+                            <div class="flex flex-1 flex-col pt-4">
+                                <div class="flex items-baseline justify-between gap-4">
+                                    <h3 class="text-xl font-bold text-[#0F172A]">{{ $gym->name }}</h3>
+                                    <span class="text-sm font-bold text-[#0F172A] shrink-0">@if ($gym->show_pricing && $price !== null) ₹{{ number_format((float) $price, 0) }} @else On enquiry @endif</span>
                                 </div>
+                                <p class="mt-1 text-sm text-[#64748B]">{{ collect([$gym->city, $gym->state])->filter()->implode(', ') ?: 'Location available on profile' }}</p>
                             </div>
                         </a>
                     @endforeach
                 </div>
             @else
-                <div class="public-surface-premium" style="margin-top: 2rem; padding: 2rem; text-align: center; color: var(--atlas-public-slate-500);">Featured gym profiles will appear here when they are available.</div>
+                <p class="mt-8 border-t border-[#E2E8F0] pt-6 text-sm text-[#64748B]">Featured gym profiles will appear here once published.</p>
             @endif
-
-            <div class="home-actions" style="justify-content: center;"><a class="public-button public-button-secondary" href="{{ route('public.gyms.index') }}">Browse all gyms</a></div>
         </div>
     </section>
 
-    <section class="public-section-compact">
+    <section class="public-section-compact bg-white border-t border-[#E2E8F0]">
         <div class="public-container-wide">
-            <div class="home-cta public-surface-dark">
-                <div class="home-cta-copy">
-                    <span class="home-eyebrow">Choose your next step</span>
-                    <h2>See the platform from the side that matters to you.</h2>
-                    <p>Explore public gym profiles as a member, learn how Atlas supports gym operations, or contact the team about the appropriate access path.</p>
-                    <div class="home-actions">
-                        <a class="public-button public-button-primary" href="{{ route('public.gyms.index') }}">Find a gym</a>
-                        <a class="public-button public-button-secondary" href="{{ route('public.contact') }}">Contact Atlas</a>
-                    </div>
-                </div>
-            </div>
+            <x-public.cta-section
+                eyebrow="Start free today"
+                title="Bring your gym floor together without adding another monthly software bill."
+                copy="Full Web CRM plus iOS & Android Admin, Coach, and Member apps—₹0 software fee and 0% cut on collections."
+                primary-label="Onboard your gym free"
+                :primary-href="route('public.for-gyms')"
+                secondary-label="Browse gyms or contact us"
+                :secondary-href="route('public.contact')"
+            />
         </div>
     </section>
+
+    <script>
+        (function () {
+            const tablist = document.querySelector('[data-cine-tablist]');
+            if (!tablist) return;
+
+            const tabs = Array.from(tablist.querySelectorAll('[data-cine-tab]'));
+            const panels = Array.from(document.querySelectorAll('[data-cine-panel]'));
+
+            function activate(targetId) {
+                tabs.forEach((tab) => {
+                    const active = tab.dataset.cineTab === targetId;
+                    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+                    tab.tabIndex = active ? 0 : -1;
+                });
+
+                panels.forEach((panel) => {
+                    panel.hidden = panel.dataset.cinePanel !== targetId;
+                });
+            }
+
+            tabs.forEach((tab, index) => {
+                tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
+                tab.addEventListener('click', () => activate(tab.dataset.cineTab));
+                tab.addEventListener('keydown', (event) => {
+                    let next = null;
+                    if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+                    if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+                    if (event.key === 'Home') next = 0;
+                    if (event.key === 'End') next = tabs.length - 1;
+                    if (next === null) return;
+                    event.preventDefault();
+                    tabs[next].focus();
+                    activate(tabs[next].dataset.cineTab);
+                });
+            });
+        })();
+    </script>
 </x-public.layouts.app>

@@ -4,54 +4,79 @@
     $surfaces = [
         [
             'number' => '01',
-            'eyebrow' => 'Public discovery',
-            'title' => 'Turn local interest into a structured gym journey.',
-            'copy' => 'People can search published gyms, compare the information each gym chooses to share, open locations in maps, save favourites in the Member App, and submit a trial request for gym follow-up.',
-            'points' => ['Search by name, locality and facilities', 'Published branches, plans and trainer profiles', 'Gym-managed trial request workflow'],
+            'eyebrow' => 'Web CRM · ₹0',
+            'title' => 'Gym Atlas Web CRM & Directory',
+            'copy' => 'Manage members, CSV imports, Self-Enrollment QR posters, memberships, pending dues, PDF invoices, staff salaries, trainer commissions, WhatsApp Business, biometrics (eSSL, ZKTeco, Hikvision), rewards, events, and your public gym listing.',
+            'points' => ['12 CRM modules included for ₹0', '0% cut on fee collections', 'Public gym listing & trial lead inbox'],
+            'href' => route('public.free-gym-crm'),
+            'cta' => 'Explore Free Gym CRM',
         ],
         [
             'number' => '02',
-            'eyebrow' => 'Member App',
-            'title' => 'Keep membership, training and progress in one member view.',
-            'copy' => 'Members can use Atlas independently for personal workouts, diet and progress tracking. When connected to a gym, the same app can also show available membership, attendance and assigned-trainer context.',
-            'points' => ['Independent workout, diet and progress tools', 'Optional gym-connected membership context', 'Workout history, notifications and supported chat'],
+            'eyebrow' => 'Admin App · iOS & Android · ₹0',
+            'title' => 'Gym Atlas Admin Mobile App',
+            'copy' => 'Run your gym from your iPhone or Android phone synced live with the Web CRM. Check 30-day collection trends, scan member QRs, share PDF invoices, switch branches, and manage payroll or rewards on the floor.',
+            'points' => ['30-day trends & multi-branch switching', 'Built-in QR scanner & biometric logs', 'PDF invoice sharing & payroll views'],
+            'href' => route('public.gym-admin-app'),
+            'cta' => 'Explore Gym Admin App',
         ],
         [
             'number' => '03',
-            'eyebrow' => 'Trainer App',
-            'title' => 'Give coaches the context to act, not another disconnected inbox.',
-            'copy' => 'Trainers can create an independent Atlas account. Account verification is required before a trainer can add members or manage workout and diet plans. Trainers can also use Atlas through a connected gym.',
-            'points' => ['Independent access after account verification', 'Verified trainers can add members and manage plans', 'Optional gym-connected clients, context and workflows'],
+            'eyebrow' => 'Member App · iOS & Android · ₹0',
+            'title' => 'Free Workout & Diet Tracker',
+            'copy' => 'Train independently with unlimited workout plans, Workout Books, Exercise Catalog, PR and volume analytics, PDF and link sharing, and Indian & everyday Food Catalog macros — then connect a gym whenever you choose.',
+            'points' => ['Unlimited routines with zero paywalls', 'Workout Books, PRs & PDF sharing', 'Optional QR/biometric check-in & rewards'],
+            'href' => route('public.workout-tracker-app'),
+            'cta' => 'Explore Workout Tracker',
         ],
         [
             'number' => '04',
-            'eyebrow' => 'Gym management',
-            'title' => 'Continue the relationship after discovery.',
-            'copy' => 'Gym teams manage the operating record behind the experience: people, branches, memberships, attendance, recorded payments and dues, trial requests, announcements, reports and public listing controls.',
-            'points' => ['Membership and branch operations', 'Attendance, billing records and trial workflow', 'Reports, permissions, activity and audit visibility'],
+            'eyebrow' => 'Coach App · iOS & Android · ₹0',
+            'title' => 'Gym Atlas Coach Trainer App',
+            'copy' => 'Coach gym-assigned members immediately and, once verified, invite and manage personal clients in a separate scope with reusable workout and diet templates, private notes, tasks, and direct chat.',
+            'points' => ['Gym & verified personal client scopes', 'Reusable workout & diet templates', 'Follow-up queue, notes & member chat'],
+            'href' => route('public.trainer-app'),
+            'cta' => 'Explore Coach App',
         ],
     ];
 
     $workflows = [
-        ['title' => 'Discover', 'copy' => 'A visitor explores gym-published profiles and submits a trial request.'],
-        ['title' => 'Connect', 'copy' => 'The gym reviews the request and brings the member relationship into its operating workflow.'],
-        ['title' => 'Coach', 'copy' => 'A trainer assigns plans, follows context and communicates with the member.'],
-        ['title' => 'Progress', 'copy' => 'The member logs training, meals and body progress while the gym retains operational visibility.'],
+        ['title' => 'Discover & Enroll', 'copy' => 'Visitors discover gyms on gymatlas.in/gyms or scan a front-desk Self-Enrollment QR poster.'],
+        ['title' => 'Operate Anywhere', 'copy' => 'Gym teams manage dues, PDF invoices, WhatsApp, biometrics, and payroll across Web, iOS, and Android.'],
+        ['title' => 'Coach in Context', 'copy' => 'Trainers assign workout and diet plans and follow client logs, notes, and chat inside Atlas Coach.'],
+        ['title' => 'Log & Retain', 'copy' => 'Members log sets, PRs, and meals while streaks, leaderboards, referrals, and events keep consistency high.'],
+    ];
+
+    $breadcrumbSchema = [
+        '@context' => 'https://schema.org',
+        '@type' => 'BreadcrumbList',
+        'itemListElement' => [
+            ['@type' => 'ListItem', 'position' => 1, 'name' => 'Home', 'item' => route('public.home')],
+            ['@type' => 'ListItem', 'position' => 2, 'name' => 'Product', 'item' => route('public.product')],
+        ],
     ];
 @endphp
 
-<x-public.layouts.app page-title="Atlas Product" page-description="See how Atlas connects gym discovery, member progress, trainer coaching and gym operations.">
+<x-public.layouts.app
+    page-title="Atlas Product: Free Gym CRM, Admin App, Coach & Member Apps"
+    page-description="Explore all 4 free Gym Atlas surfaces on Web, iOS, and Android: Free Gym CRM, Gym Atlas Admin App, Workout & Diet Tracker App, and Gym Atlas Coach."
+    :schemas="[$breadcrumbSchema]"
+>
     <div class="atlas-product-story">
-    <section class="atlas-product-hero relative overflow-hidden bg-slate-950 py-20 text-white sm:py-24 lg:py-32">
+        <section class="atlas-product-hero relative overflow-hidden bg-slate-950 py-20 text-white sm:py-24 lg:py-32">
             <div class="absolute inset-0 bg-[radial-gradient(circle_at_18%_10%,rgba(70,95,255,0.34),transparent_30rem),radial-gradient(circle_at_90%_70%,rgba(34,211,238,0.14),transparent_26rem)]" aria-hidden="true"></div>
             <div class="public-container relative grid items-center gap-14 lg:grid-cols-[1.02fr_0.98fr]">
                 <div>
-                    <p class="mb-5 text-sm font-semibold uppercase tracking-[0.24em] text-cyan-300">One connected Atlas ecosystem</p>
+                    <div class="atlas-pill-bar">
+                        <span class="atlas-platform-pill is-accent">₹0 Free Software</span>
+                        <span class="atlas-platform-pill">iOS, Android &amp; Web</span>
+                    </div>
+                    <p class="mb-4 text-sm font-semibold uppercase tracking-[0.24em] text-cyan-300">One connected ecosystem</p>
                     <h1 class="max-w-4xl text-4xl font-bold leading-[1.02] tracking-[-0.045em] text-white sm:text-5xl lg:text-7xl">From finding a gym to managing every member journey.</h1>
-                    <p class="mt-7 max-w-2xl text-lg leading-8 text-slate-300">Atlas connects public gym discovery, the Member App, the Trainer App and gym operations. Each role gets a focused workspace while the gym relationship stays connected.</p>
+                    <p class="mt-7 max-w-2xl text-lg leading-8 text-slate-300">Gym Atlas connects a full Web Gym CRM, a native iOS and Android Gym Admin app, a standalone Workout and Diet Tracker app, and a Personal Trainer Coach app for ₹0.</p>
                     <div class="mt-9 flex flex-col gap-3 sm:flex-row">
-                        <a href="#explore-by-role" class="public-button public-button-primary">Explore every role</a>
-                        <a href="{{ route('public.gyms.index') }}" class="public-button border border-white/20 bg-white/10 text-white hover:bg-white/15">Find gyms</a>
+                        <a href="#explore-by-role" class="public-button public-button-primary">Explore every surface</a>
+                        <a href="{{ route('public.compare') }}" class="public-button border border-white/20 bg-white/10 text-white hover:bg-white/15">Compare vs paid software</a>
                     </div>
                 </div>
 
@@ -78,9 +103,9 @@
                         decoding="async"
                     >
                     <figcaption class="atlas-network-caption">
-                        <p class="public-eyebrow">Designed as a network</p>
-                        <h2 id="atlas-network-title">Three focused roles. Flexible ways to begin.</h2>
-                        <p>Members can start independently. Verified trainers can work independently or through a connected gym. Gym teams retain their own permission-aware operations workspace.</p>
+                        <p class="public-eyebrow">Built as one connected system</p>
+                        <h2 id="atlas-network-title">Four free surfaces. Every role stays in sync.</h2>
+                        <p>Lifters can start solo without a gym. Verified trainers can coach personal or gym clients. Gym owners run billing, payroll, WhatsApp, biometrics, and mobile Admin from Web, iOS, and Android.</p>
                     </figcaption>
                 </figure>
             </div>
@@ -89,9 +114,9 @@
         <section class="atlas-product-flow public-section bg-white" aria-labelledby="workflow-heading">
             <div class="public-container">
                 <div class="public-section-heading">
-                    <p class="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-brand-600">The connected journey</p>
-                    <h2 id="workflow-heading">One relationship, four coordinated stages.</h2>
-                    <p class="mt-5">Atlas keeps the hand-offs visible from initial discovery through coaching and membership operations. Trial submissions are requests reviewed by the gym—not instant bookings.</p>
+                    <p class="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-brand-600">The connected workflow</p>
+                    <h2 id="workflow-heading">One relationship across four stages.</h2>
+                    <p class="mt-5">From initial gym discovery or CSV migration through daily coaching, billing, attendance, and member rewards.</p>
                 </div>
                 <ol class="atlas-flow-rail mt-12 grid gap-4 md:grid-cols-4">
                     @foreach ($workflows as $workflow)
@@ -108,9 +133,9 @@
         <section id="explore-by-role" class="atlas-role-section public-section bg-slate-50" aria-labelledby="surfaces-heading">
             <div class="public-container">
                 <div class="public-section-heading mx-auto text-center">
-                    <p class="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-brand-600">Explore by role</p>
-                    <h2 id="surfaces-heading">A clear workspace for everyone in the ecosystem.</h2>
-                    <p class="mt-5">The product is connected, but independent access remains available. Members can begin on their own, while trainers complete account verification before adding members or managing plans.</p>
+                    <p class="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-brand-600">Explore every part</p>
+                    <h2 id="surfaces-heading">Dedicated tools for gyms, owners, coaches, and members.</h2>
+                    <p class="mt-5">Every app and CRM module below costs ₹0 with zero cut on collections.</p>
                 </div>
 
                 <div class="atlas-role-mosaic mt-14">
@@ -123,6 +148,7 @@
                             <div>
                                 <h3 class="text-2xl font-semibold leading-tight tracking-[-0.025em] text-slate-950 sm:text-3xl">{{ $surface['title'] }}</h3>
                                 <p class="mt-4 leading-7 text-slate-600">{{ $surface['copy'] }}</p>
+                                <a href="{{ $surface['href'] }}" class="mt-5 inline-flex items-center gap-2 text-sm font-bold text-brand-600">{{ $surface['cta'] }} <span aria-hidden="true">→</span></a>
                             </div>
                             <ul class="space-y-3" aria-label="{{ $surface['eyebrow'] }} highlights">
                                 @foreach ($surface['points'] as $point)
@@ -142,11 +168,11 @@
             <div class="public-container grid items-center gap-12 lg:grid-cols-2">
                 <div class="public-section-heading">
                     <p class="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-brand-600">Connected coaching loop</p>
-                    <h2>The plan, the work and the follow-up stay in context.</h2>
-                    <p class="mt-5">A verified independent trainer can add members and manage plans, or a gym can connect a trainer with assigned members. The member follows and logs the work while progress, notes and messages inform the next follow-up.</p>
+                    <h2>Plans, logs, and follow-ups stay in sync.</h2>
+                    <p class="mt-5">A trainer assigns a workout or diet plan on Coach, the member logs sets and meals on iOS or Android, and progress, attendance, and messages stay visible to both sides.</p>
                     <div class="mt-8 flex flex-wrap gap-3">
-                        <a href="{{ url('/member-app') }}" class="public-button public-button-primary">Explore Member App</a>
-                        <a href="{{ url('/trainer-app') }}" class="public-button public-button-secondary">Explore Trainer App</a>
+                        <a href="{{ route('public.member-app') }}" class="public-button public-button-primary">Explore Member App</a>
+                        <a href="{{ route('public.trainer-app') }}" class="public-button public-button-secondary">Explore Coach App</a>
                     </div>
                 </div>
                 <div class="atlas-loop-devices grid grid-cols-2 gap-4">
@@ -162,12 +188,13 @@
 
         <section class="public-section-compact bg-white">
             <div class="public-container public-surface-dark relative overflow-hidden px-6 py-12 text-center sm:px-12 sm:py-16">
-                <p class="text-sm font-semibold uppercase tracking-[0.2em] text-cyan-300">Choose your next step</p>
-                <h2 class="mx-auto mt-4 max-w-3xl text-3xl font-bold tracking-[-0.035em] text-white sm:text-5xl">Explore Atlas as a member, trainer or gym team.</h2>
-                <p class="mx-auto mt-5 max-w-2xl leading-7 text-slate-300">Members can start independently. Trainers can ask about account verification or a gym-connected path, and gym teams can discuss onboarding.</p>
+                <p class="text-sm font-semibold uppercase tracking-[0.2em] text-cyan-300">Start for ₹0</p>
+                <h2 class="mx-auto mt-4 max-w-3xl text-3xl font-bold tracking-[-0.035em] text-white sm:text-5xl">Explore Atlas as a member, trainer, or gym owner.</h2>
+                <p class="mx-auto mt-5 max-w-2xl leading-7 text-slate-300">Browse public gyms, compare Gym Atlas against paid software, or contact our team on WhatsApp.</p>
                 <div class="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
-                    <a href="{{ route('public.gyms.index') }}" class="public-button public-button-primary">Find gyms</a>
-                    <a href="{{ route('public.contact') }}" class="public-button border border-white/20 bg-white/10 text-white hover:bg-white/15">Contact Atlas</a>
+                    <a href="{{ route('public.for-gyms') }}" class="public-button public-button-primary">Onboard a gym free</a>
+                    <a href="{{ route('public.tools') }}" class="public-button border border-white/20 bg-white/10 text-white hover:bg-white/15">Free Calculators</a>
+                    <a href="{{ route('public.gyms.index') }}" class="public-button border border-white/20 bg-white/10 text-white hover:bg-white/15">Find gyms</a>
                     <a href="{{ $whatsappUrl }}" target="_blank" rel="noopener noreferrer" class="public-button border border-emerald-300/40 bg-emerald-400/15 text-white hover:bg-emerald-400/25">WhatsApp Atlas</a>
                 </div>
             </div>

@@ -5,35 +5,54 @@
         ? 'https://wa.me/'.$whatsappNumber.'?text='.urlencode('Hello Atlas, I am a trainer and would like help with account access and verification.')
         : null;
     $capabilities = [
-        ['icon' => 'ti-dashboard', 'title' => 'Daily coaching view', 'copy' => 'Review today’s client queue, assigned members, alerts and the work that needs follow-up.'],
-        ['icon' => 'ti-activity', 'title' => 'Workout programming', 'copy' => 'Build member plans, reuse workout templates, search the exercise library and preview programs before assignment.'],
-        ['icon' => 'ti-apple', 'title' => 'Meal-based diet plans', 'copy' => 'Create and assign structured diet plans and reusable templates when your verified account or gym-granted access permits it.'],
-        ['icon' => 'ti-chart-line', 'title' => 'Member context', 'copy' => 'Review available attendance, progress, workout history and member details before deciding the next coaching action.'],
-        ['icon' => 'ti-notes', 'title' => 'Notes and follow-ups', 'copy' => 'Create and update member notes, track pending work and mark follow-up actions complete.'],
-        ['icon' => 'ti-message-circle', 'title' => 'Connected messaging', 'copy' => 'Keep assigned-member conversations in a persistent inbox with history, read state and safety controls. Live delivery updates depend on the configured realtime service.'],
-        ['icon' => 'ti-target', 'title' => 'Trials and invitations', 'copy' => 'Follow up on trial leads assigned by the gym and invite prospective members through the gym approval workflow.'],
-        ['icon' => 'ti-certificate', 'title' => 'Trainer identity', 'copy' => 'Maintain a trainer profile and certifications while receiving relevant announcements, notifications and alerts.'],
+        ['icon' => 'ti-dashboard', 'title' => 'Daily coaching view', 'copy' => 'Open your iOS or Android app to see today’s client queue, assigned members, alerts, and pending follow-ups.'],
+        ['icon' => 'ti-activity', 'title' => 'Workout programming & templates', 'copy' => 'Build multi-day member plans, reuse workout templates, search the Exercise Catalog, add custom exercises, and preview before assigning.'],
+        ['icon' => 'ti-apple', 'title' => 'Meal-based diet plans', 'copy' => 'Build structured diet plans using the Food Catalog and reusable diet templates when your verified account or gym permissions allow.'],
+        ['icon' => 'ti-chart-line', 'title' => 'Client logs & progress context', 'copy' => 'Inspect attendance history, workout logs, volume trends, body measurements, and progress photos before every check-in.'],
+        ['icon' => 'ti-notes', 'title' => 'Private notes & follow-up tasks', 'copy' => 'Record private coaching notes, track pending client tasks, and mark follow-up actions complete.'],
+        ['icon' => 'ti-message-circle', 'title' => 'Direct member chat', 'copy' => 'Keep member conversations inside one persistent inbox with message history, read state, and report/block safety controls.'],
+        ['icon' => 'ti-target', 'title' => 'Trial leads & member invitations', 'copy' => 'Follow up on trial leads assigned by your gym, invite prospective members through the approval flow, and support gym events.'],
+        ['icon' => 'ti-certificate', 'title' => 'Profile & certifications', 'copy' => 'Maintain your trainer bio and uploaded certifications while receiving relevant announcements, notifications, and coaching alerts.'],
+    ];
+
+    $breadcrumbSchema = [
+        '@context' => 'https://schema.org',
+        '@type' => 'BreadcrumbList',
+        'itemListElement' => [
+            ['@type' => 'ListItem', 'position' => 1, 'name' => 'Home', 'item' => route('public.home')],
+            ['@type' => 'ListItem', 'position' => 2, 'name' => 'For Trainers', 'item' => route('public.for-trainers')],
+        ],
     ];
 @endphp
 
-<x-public.layouts.app page-title="For Trainers" page-description="A coaching workspace for verified independent and gym-connected trainers, with member plans, progress context, follow-ups, messaging and alerts.">
+<x-public.layouts.app
+    page-title="For Trainers: Free Personal Trainer App (iOS & Android)"
+    page-description="Free iOS & Android coaching app for verified independent and gym-connected trainers, with workout and diet templates, client progress logs, follow-ups, messaging and alerts at ₹0."
+    :schemas="[$breadcrumbSchema]"
+>
     <section class="ops-hero">
         <div class="public-container-wide ops-hero-grid">
             <div>
+                <div class="atlas-pill-bar">
+                    <span class="atlas-platform-pill is-accent">iOS &amp; Android</span>
+                    <span class="atlas-platform-pill">₹0 Forever</span>
+                    <span class="atlas-platform-pill">No Per-Client Paywall</span>
+                </div>
                 <p class="public-eyebrow">For independent and gym-connected trainers</p>
-                <h1 class="ops-title mt-6">Coach with the member context already in view.</h1>
-                <p class="ops-lede mt-6">Assigned clients, plans, progress context, follow-ups, trial work, alerts, and conversations—organized around the coaching day.</p>
+                <h1 class="ops-title mt-5">Coach with the member context already in view.</h1>
+                <p class="ops-lede mt-6">Assigned gym clients, verified personal clients, workout and diet templates, progress logs, follow-ups, trial leads, and chat in one free iOS and Android app.</p>
                 <div class="mt-8 flex flex-col gap-3 sm:flex-row">
                     <a href="#trainer-access" class="public-button public-button-primary">Request trainer access</a>
                     @if (Route::has('public.trainer-app'))
-                        <a href="{{ route('public.trainer-app') }}" class="public-button border border-white/20 bg-white/10 text-white hover:bg-white/15 hover:text-white">Explore the Trainer App</a>
+                        <a href="{{ route('public.trainer-app') }}" class="public-button border border-white/20 bg-white/10 text-white hover:bg-white/15 hover:text-white">Explore Coach App</a>
                     @endif
                 </div>
-                <div class="ops-proofline"><span>Independent or gym-connected</span><span>Verified member access</span><span>Permission-aware tools</span></div>
+                <x-public.store-badges app="trainer" tone="dark" />
+                <div class="ops-proofline"><span>₹0 on iOS &amp; Android</span><span>Verified personal client access</span><span>Strict gym/personal separation</span></div>
             </div>
-            <aside class="ops-window" aria-label="Code-rendered representation of the trainer coaching queue">
-                <div class="ops-window-bar"><div class="ops-window-dots"><i></i><i></i><i></i></div><span class="ops-window-label">Trainer workspace · Today</span><span class="ops-status">Ready</span></div>
-                <div class="p-5 sm:p-7"><div class="ops-canvas-head"><div><p class="ops-canvas-kicker">Coaching queue</p><p class="ops-canvas-title">A practical coaching day</p></div><span class="rounded-full bg-brand-500/15 px-3 py-1 text-[.68rem] font-bold text-indigo-300">Verified access</span></div><ol class="mt-6 space-y-3">@foreach ([['ti-bell','Review clients and alerts','Prioritize'],['ti-user-search','Open member context','Understand'],['ti-barbell','Build or update the plan','Program'],['ti-notes','Record the follow-up','Document'],['ti-message-circle','Continue the conversation','Support']] as $step)<li class="grid grid-cols-[auto_1fr_auto] items-center gap-3 rounded-xl border border-white/10 bg-white/[.04] p-3"><span class="ops-feed-icon"><i class="ti {{ $step[0] }}"></i></span><span class="text-sm font-semibold text-white">{{ $step[1] }}</span><em class="text-[.68rem] not-italic text-slate-500">{{ $step[2] }}</em></li>@endforeach</ol></div>
+            <aside class="ops-window" aria-label="Trainer daily coaching queue">
+                <div class="ops-window-bar"><div class="ops-window-dots"><i></i><i></i><i></i></div><span class="ops-window-label">Gym Atlas Coach · ₹0</span><span class="ops-status">iOS &amp; Android</span></div>
+                <div class="p-5 sm:p-7"><div class="ops-canvas-head"><div><p class="ops-canvas-kicker">Coaching queue</p><p class="ops-canvas-title">A practical coaching day</p></div><span class="rounded-full bg-brand-500/15 px-3 py-1 text-[.68rem] font-bold text-indigo-300">Verified access</span></div><ol class="mt-6 space-y-3">@foreach ([['ti-bell','Review today’s clients and alerts','Prioritize'],['ti-user-check','Open workout logs & measurements','Understand'],['ti-activity','Assign workout or diet template','Program'],['ti-notes','Record private notes & tasks','Document'],['ti-message-circle','Reply in member inbox','Support']] as $step)<li class="grid grid-cols-[auto_1fr_auto] items-center gap-3 rounded-xl border border-white/10 bg-white/[.04] p-3"><span class="ops-feed-icon"><i class="ti {{ $step[0] }}"></i></span><span class="text-sm font-semibold text-white">{{ $step[1] }}</span><em class="text-[.68rem] not-italic text-slate-500">{{ $step[2] }}</em></li>@endforeach</ol></div>
             </aside>
         </div>
     </section>
@@ -41,12 +60,12 @@
     <section class="ops-section bg-white" aria-labelledby="trainer-capabilities-heading">
         <div class="public-container-wide">
             <div class="grid gap-8 lg:grid-cols-[.75fr_1.25fr] lg:items-end"><div class="public-section-heading">
-                <p class="public-kicker">Current capabilities</p>
-                <h2 id="trainer-capabilities-heading" class="mt-4">The real coaching workflow, not a generic feature list.</h2>
-            </div><p class="max-w-2xl leading-8 text-slate-600 lg:justify-self-end">Platform verification unlocks personal member invitations for any trainer. Gym-connected trainers keep their gym, branch, assigned members, role and permission boundaries alongside that personal coaching scope.</p></div>
+                <p class="public-kicker">All coaching capabilities</p>
+                <h2 id="trainer-capabilities-heading" class="mt-4">Built for real floor and online coaching without monthly coach fees.</h2>
+            </div><p class="max-w-2xl leading-8 text-slate-600 lg:justify-self-end">Platform verification lets any trainer invite and coach personal clients for ₹0. Gym-connected trainers keep their gym, branch, assigned members, role, and permission boundaries completely separate from personal clients.</p></div>
             <div class="ops-index mt-12">
                 @foreach ($capabilities as $capability)
-                    <article class="ops-module"><span class="ops-module-number">{{ str_pad($loop->iteration,2,'0',STR_PAD_LEFT) }}</span><h3>{{ $capability['title'] }}</h3><p>{{ $capability['copy'] }}</p><div class="ops-tags"><span><i class="ti {{ $capability['icon'] }} mr-1"></i> Trainer workflow</span></div></article>
+                    <article class="ops-module"><span class="ops-module-number">{{ str_pad($loop->iteration,2,'0',STR_PAD_LEFT) }}</span><h3>{{ $capability['title'] }}</h3><p>{{ $capability['copy'] }}</p><div class="ops-tags"><span><i class="ti {{ $capability['icon'] }} mr-1"></i> iOS &amp; Android · ₹0</span></div></article>
                 @endforeach
             </div>
         </div>
@@ -55,10 +74,10 @@
     <section class="ops-section bg-slate-50" aria-labelledby="trainer-scope-heading">
         <div class="public-container-wide grid gap-8 lg:grid-cols-[.72fr_1.28fr] lg:items-center">
             <div>
-                <p class="public-kicker">Current product scope</p>
-                <h2 id="trainer-scope-heading" class="mt-4 text-3xl font-semibold tracking-[-0.035em] text-slate-950">Choose the access path that matches how you coach.</h2>
+                <p class="public-kicker">How gym &amp; private coaching stay separate</p>
+                <h2 id="trainer-scope-heading" class="mt-4 text-3xl font-semibold tracking-[-0.035em] text-slate-950">Coach your gym floor and your private clients cleanly.</h2>
             </div>
-            <figure class="ops-editorial"><img src="{{ asset('images/public-site/editorial/trainer-member-coaching.webp') }}" width="1800" height="948" loading="lazy" alt="Personal trainer coaching a gym member with attentive, hands-on guidance"><figcaption class="ops-editorial-caption"><span class="ops-editorial-chip"><i class="ti ti-heart-rate-monitor"></i> Human coaching, informed</span><p>A verified trainer can coach personal clients while continuing to serve members assigned by a gym. The two relationships and their data remain separate. Atlas is not a public trainer marketplace.</p><p class="mt-2 text-xs">Paid online coaching, live video or voice sessions, and AI-generated programs are not part of the current product promise.</p></figcaption></figure>
+            <figure class="ops-editorial"><img src="{{ asset('images/public-site/editorial/trainer-member-coaching.webp') }}" width="1800" height="948" loading="lazy" alt="Personal trainer coaching a gym member with attentive, hands-on guidance"><figcaption class="ops-editorial-caption"><span class="ops-editorial-chip"><i class="ti ti-heart"></i> Real coaching, separate scopes</span><p>A verified trainer can coach personal clients while continuing to serve members assigned by a gym. The two relationships and their data remain separate, and Gym Atlas is not a public trainer hiring marketplace.</p><p class="mt-2 text-xs">Coaching focuses on structured plans, logs, notes, and chat rather than live video calls or AI-generated plans.</p></figcaption></figure>
         </div>
     </section>
 

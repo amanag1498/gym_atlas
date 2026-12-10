@@ -133,6 +133,8 @@ class AppAvailabilityTest extends TestCase
 
     public function test_settings_reject_an_enforced_build_without_its_store_url(): void
     {
+        $this->setSetting('member_ios_store_url', null);
+
         foreach ([ApiSettingsRequest::class, WebSettingsRequest::class] as $requestClass) {
             $input = [
                 'force_upgrade_enabled' => true,
@@ -156,6 +158,30 @@ class AppAvailabilityTest extends TestCase
             $validRequest->withValidator($validValidator);
 
             $this->assertFalse($validValidator->fails());
+        }
+    }
+
+    public function test_app_config_returns_admin_android_store_url_and_requires_enforced_admin_ios_store_url(): void
+    {
+        $this->getJson('/api/public/app-config?app_type=admin&platform=android&build_number=1')
+            ->assertOk()
+            ->assertJsonPath('data.app_type', 'admin')
+            ->assertJsonPath('data.store_url', 'https://play.google.com/store/apps/details?id=com.techybugs.gymatlas.admin');
+
+        $this->setSetting('admin_ios_store_url', null);
+
+        foreach ([ApiSettingsRequest::class, WebSettingsRequest::class] as $requestClass) {
+            $input = [
+                'force_upgrade_enabled' => true,
+                'admin_ios_min_build' => 2,
+            ];
+            $request = $requestClass::create('/settings', 'PUT', $input);
+            $request->setContainer($this->app);
+            $validator = Validator::make($input, $request->rules());
+            $request->withValidator($validator);
+
+            $this->assertTrue($validator->fails());
+            $this->assertArrayHasKey('admin_ios_store_url', $validator->errors()->toArray());
         }
     }
 

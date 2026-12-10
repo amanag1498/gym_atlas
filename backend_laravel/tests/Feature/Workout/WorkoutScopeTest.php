@@ -1004,6 +1004,29 @@ class WorkoutScopeTest extends TestCase
         ])->firstOrFail();
         $tuesday = $plan->days->firstWhere('day_number', 2);
 
+        $this->actingAs($member, 'sanctum')->getJson('/api/member/workout-preferences')
+            ->assertOk()
+            ->assertJsonPath('data.show_weight_goal', true)
+            ->assertJsonPath('data.scheduled_workout_reminder_enabled', true)
+            ->assertJsonPath('data.missed_workout_follow_up_enabled', true)
+            ->assertJsonPath('data.streak_encouragement_enabled', true);
+        $this->assertDatabaseHas('scheduled_reminders', [
+            'user_id' => $member->id, 'type' => 'workout_reminder', 'status' => 'pending',
+        ]);
+
+        $this->putJson('/api/member/workout-preferences', [
+            'scheduled_workout_reminder_enabled' => false,
+            'missed_workout_follow_up_enabled' => false,
+            'streak_encouragement_enabled' => false,
+        ])->assertOk();
+        $this->getJson('/api/member/workout-preferences')->assertOk()
+            ->assertJsonPath('data.scheduled_workout_reminder_enabled', false)
+            ->assertJsonPath('data.missed_workout_follow_up_enabled', false)
+            ->assertJsonPath('data.streak_encouragement_enabled', false);
+        $this->assertDatabaseMissing('scheduled_reminders', [
+            'user_id' => $member->id, 'type' => 'workout_reminder', 'status' => 'pending',
+        ]);
+
         $this->actingAs($member, 'sanctum')->putJson('/api/member/workout-preferences', [
             'target_weight_kg' => 75,
             'show_weight_goal' => true,

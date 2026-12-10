@@ -5,7 +5,7 @@
 @source '../views/components/public/**/*.blade.php';
 
 @theme {
-    --font-sans: 'Outfit', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+    --font-sans: 'Outfit', ui-sans-serif, system-ui, -apple-system, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
     --color-brand-50: #ecf3ff;
     --color-brand-100: #dfe8ff;
     --color-brand-300: #9cb9ff;

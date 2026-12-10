@@ -10,32 +10,31 @@
 
 Short description:
 
-> Manage clients, plans, follow-ups, progress and coaching conversations.
+> Free PT & coach app: clients, workout & diet templates, progress and chat.
 
 Full description:
 
-> Gym Atlas Coach gives coaches a focused workspace for the clients assigned by
-> their gym.
+> Gym Atlas Coach gives personal trainers and gym coaches a 100% free (₹0, no
+> per-client fee) workspace for both gym-assigned members and verified personal
+> clients—while keeping gym and private client data strictly separate.
 >
-> Review member context, manage workout and diet plans, organize follow-ups,
-> monitor progress, and keep coaching conversations connected to each client.
-> Gym Atlas Coach is designed for clear daily action without a noisy admin-style
-> interface.
+> Review today's client queue, build reusable multi-day workout and meal-based
+> diet templates, inspect client set logs, PRs, attendance, and body progress,
+> manage follow-ups and trial leads, and message clients inside one app.
 >
 > Key features:
 >
-> - Assigned-client overview and member detail
-> - Today's clients and pending follow-ups
-> - Workout plan, template and exercise management
-> - Diet-plan creation and assignment
-> - Attendance, progress and workout-log visibility
-> - Private trainer notes and follow-up completion
-> - Direct member chat and actionable notifications
-> - Trainer profile and user-selected certification uploads
-> - Privacy, support and account-deletion controls
+> - Today's client queue with separate gym-assigned and personal client rosters
+> - Reusable multi-day workout templates, Exercise Catalog and custom exercises
+> - Flexible meal-based diet templates and Food Catalog calories and macros
+> - Full client visibility: workout logs, PRs, attendance, measurements & photos
+> - Private coaching notes, follow-up tasks and assigned gym trial leads
+> - Member invitations, event support and trainer announcements
+> - Direct persistent member chat, read receipts and actionable alerts
+> - Trainer bio, certifications and self-service account-deletion controls
 >
-> Access requires an active Atlas trainer account and permissions assigned by a
-> participating gym.
+> Access requires an active Gym Atlas Coach account; gym features follow gym
+> permissions and verified trainers can coach personal clients separately.
 
 ## URLs
 

@@ -10,28 +10,29 @@
 
 Short description:
 
-> Manage gym branches, members, billing, attendance, rewards and staff on mobile.
+> Free Gym CRM mobile app for owners: billing, QR attendance, payroll & branches.
 
 Full description:
 
-> Gym Atlas Admin gives gym owners, branch managers, and authorized staff a
-> complete mobile command center for daily gym operations.
+> Gym Atlas Admin gives gym owners, branch managers, and staff a free (₹0, 0%
+> collection fee) mobile command center for daily gym operations across India
+> and worldwide—synced live with the Gym Atlas Web CRM.
 >
-> Monitor collections, dues, live attendance, renewals, trainer performance,
-> payroll, WhatsApp communications, and member rewards across every branch from
-> one secure workspace.
+> Track cash, UPI, and card collections, overdue balances, live check-ins,
+> renewals, trainer commissions, staff payroll, WhatsApp Business reminders, and
+> member rewards across every branch from one place.
 >
 > Key features:
 >
 > - Live operational dashboard with 30-day collection and attendance trends
-> - Multi-gym and branch scope switching
+> - Multi-gym and branch scope switching with role-based staff permissions
 > - Member onboarding, CSV import/export, self-enrollment QR posters and trials
-> - Membership plans, renewals, freezes, custom fees and commission splits
-> - Payment collection, PDF invoice sharing, pending dues and finance ledger
-> - Salary profiles, monthly payroll statements and payout tracking
-> - Manual, QR, biometric and Smart Attendance BLE hub management + corrections
-> - Diet plan assignment, events & booking rosters, announcements and WhatsApp
-> - Member rewards, leaderboards, perks, closures and audit logs
+> - Membership plans, renewals, freezes, extensions and custom fees
+> - Payment collection, PDF invoice sharing, pending dues and reversible ledger
+> - Staff salary profiles, trainer commissions and monthly payroll payouts
+> - Manual check-ins, mobile QR scanner and eSSL, ZKTeco & Hikvision biometrics
+> - Diet plan assignment, events & booking rosters, announcements and Meta WhatsApp
+> - Member rewards, attendance streaks, leaderboards, perks and audit logs
 >
 > Access requires an active Gym Atlas owner, branch manager, or staff account.
 

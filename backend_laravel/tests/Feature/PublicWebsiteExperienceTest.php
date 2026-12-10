@@ -20,7 +20,7 @@ class PublicWebsiteExperienceTest extends TestCase
 
         $response
             ->assertOk()
-            ->assertSee($heading)
+            ->assertSeeText($heading)
             ->assertSee('aria-label="Primary navigation"', false)
             ->assertSee('aria-label="Footer navigation"', false)
             ->assertSee('Skip to main content')
@@ -37,12 +37,25 @@ class PublicWebsiteExperienceTest extends TestCase
 
         $this->assertContains('Organization', $types, "{$routeName} is missing Organization JSON-LD.");
         $this->assertContains('SoftwareApplication', $types, "{$routeName} is missing SoftwareApplication JSON-LD.");
+        $this->assertContains('WebSite', $types, "{$routeName} is missing WebSite JSON-LD.");
+        $response->assertSee('rel="alternate" type="text/plain" title="LLMs.txt"', false);
     }
 
     public static function publicPageProvider(): array
     {
         return [
-            'home' => ['public.home', 'Start your fitness journey. Connect the ecosystem when you need it.'],
+            'home' => ['public.home', 'Run a sharper gym. Lift without limits.'],
+            'free gym crm' => ['public.free-gym-crm', 'Built for the 6 AM rush, not for monthly software bills.'],
+            'gym admin app' => ['public.gym-admin-app', 'Step off the reception desk without losing sight of your floor.'],
+            'biometric attendance' => ['public.gym-biometric-attendance', 'Stop paying ₹2,000/month just to sync your biometric machine.'],
+            'whatsapp automation' => ['public.gym-whatsapp-automation', 'Official WhatsApp reminders without risking your gym number.'],
+            'billing and payroll' => ['public.gym-billing-and-payroll', 'Stop losing money to missed dues and month-end Excel payroll.'],
+            'workout tracker app' => ['public.workout-tracker-app', 'Walk into the gym knowing the exact weight to beat.'],
+            'tools' => ['public.tools', 'Real numbers for gym owners and lifters — no sign-up wall.'],
+            'compare' => ['public.compare', 'Why pay ₹30,000 a year for software that still locks your best features?'],
+            'exercises' => ['public.exercises.index', 'Browse exercises by muscle group, equipment, and skill level.'],
+            'workout books' => ['public.workout-books.index', 'Structured training splits ready to run at ₹0.'],
+            'foods' => ['public.foods.index', 'Check calories and protein for Indian and everyday meals.'],
             'product' => ['public.product', 'From finding a gym to managing every member journey.'],
             'member app' => ['public.member-app', 'Your training and progress, with or without a gym.'],
             'trainer app' => ['public.trainer-app', 'Coach with the client context already in view.'],
@@ -51,7 +64,7 @@ class PublicWebsiteExperienceTest extends TestCase
             'find gyms' => ['public.gyms.index', 'Find the right gym, faster.'],
             'for gyms' => ['public.for-gyms', 'Run the gym from the same ecosystem that brings members in.'],
             'for trainers' => ['public.for-trainers', 'Coach with the member context already in view.'],
-            'pricing' => ['public.pricing', 'Commercial terms that match the way you use Atlas.'],
+            'pricing' => ['public.pricing', '₹0 software. Zero cuts. Keep every rupee your gym earns.'],
             'faq' => ['public.faq', 'Understand Atlas before choosing your next step.'],
             'about' => ['public.about', 'A connected operating layer for the gym ecosystem.'],
             'contact' => ['public.contact', 'Reach the right team with the right context.'],
@@ -112,6 +125,14 @@ class PublicWebsiteExperienceTest extends TestCase
     {
         $this->get(route('public.home'))
             ->assertOk()
+            ->assertSee(route('public.free-gym-crm'))
+            ->assertSee(route('public.gym-admin-app'))
+            ->assertSee(route('public.gym-biometric-attendance'))
+            ->assertSee(route('public.gym-whatsapp-automation'))
+            ->assertSee(route('public.gym-billing-and-payroll'))
+            ->assertSee(route('public.workout-tracker-app'))
+            ->assertSee(route('public.tools'))
+            ->assertSee(route('public.compare'))
             ->assertSee(route('public.product'))
             ->assertSee(route('public.member-app'))
             ->assertSee(route('public.trainer-app'))
@@ -194,6 +215,17 @@ class PublicWebsiteExperienceTest extends TestCase
 
         $publicRoutes = [
             'public.home',
+            'public.free-gym-crm',
+            'public.gym-admin-app',
+            'public.gym-biometric-attendance',
+            'public.gym-whatsapp-automation',
+            'public.gym-billing-and-payroll',
+            'public.workout-tracker-app',
+            'public.tools',
+            'public.compare',
+            'public.exercises.index',
+            'public.workout-books.index',
+            'public.foods.index',
             'public.product',
             'public.member-app',
             'public.trainer-app',
@@ -215,7 +247,9 @@ class PublicWebsiteExperienceTest extends TestCase
                 ->assertOk()
                 ->assertDontSee('Platform Admin')
                 ->assertDontSee('Platform Administration')
-                ->assertDontSee('/platform-administration');
+                ->assertDontSee('/platform-administration')
+                ->assertDontSee('Smart Attendance')
+                ->assertDontSee('BLE Hub');
         }
 
         $this->get(route('public.sitemap'))
@@ -236,7 +270,7 @@ class PublicWebsiteExperienceTest extends TestCase
 
         $this->assertIsArray($faqSchema);
         $this->assertNotEmpty($faqSchema['mainEntity'] ?? []);
-        $this->assertGreaterThanOrEqual(8, count($faqSchema['mainEntity']));
+        $this->assertGreaterThanOrEqual(30, count($faqSchema['mainEntity']));
 
         foreach ($faqSchema['mainEntity'] as $entry) {
             $this->assertSame('Question', $entry['@type'] ?? null);
@@ -297,6 +331,17 @@ class PublicWebsiteExperienceTest extends TestCase
 
         $expectedStaticRoutes = [
             'public.home',
+            'public.free-gym-crm',
+            'public.gym-admin-app',
+            'public.gym-biometric-attendance',
+            'public.gym-whatsapp-automation',
+            'public.gym-billing-and-payroll',
+            'public.workout-tracker-app',
+            'public.tools',
+            'public.compare',
+            'public.exercises.index',
+            'public.workout-books.index',
+            'public.foods.index',
             'public.product',
             'public.member-app',
             'public.trainer-app',
@@ -326,17 +371,40 @@ class PublicWebsiteExperienceTest extends TestCase
 
     public function test_robots_file_allows_public_crawling_and_points_to_the_sitemap(): void
     {
-        $this->get(route('public.robots'))
+        $response = $this->get(route('public.robots'))
             ->assertOk()
             ->assertHeader('Content-Type', 'text/plain; charset=UTF-8')
             ->assertSee("User-agent: *\nAllow: /", false)
-            ->assertSee('Sitemap: '.route('public.sitemap'), false);
+            ->assertSee('User-agent: GPTBot', false)
+            ->assertSee('User-agent: ClaudeBot', false)
+            ->assertSee('User-agent: PerplexityBot', false)
+            ->assertSee('User-agent: OAI-SearchBot', false)
+            ->assertSee('Sitemap: '.route('public.sitemap'), false)
+            ->assertSee(route('public.llms'), false);
+
+        $staticRobots = file_get_contents(public_path('robots.txt'));
+        $this->assertIsString($staticRobots);
+        $this->assertStringContainsString('User-agent: GPTBot', $staticRobots);
+        $this->assertStringContainsString('User-agent: ClaudeBot', $staticRobots);
+        $this->assertStringContainsString('Sitemap: https://gymatlas.in/sitemap.xml', $staticRobots);
+        $this->assertStringContainsString('https://gymatlas.in/llms.txt', $staticRobots);
     }
 
     public function test_atlas_product_and_brand_assets_referenced_by_key_pages_exist_locally(): void
     {
         $routeNames = [
             'public.home',
+            'public.free-gym-crm',
+            'public.gym-admin-app',
+            'public.gym-biometric-attendance',
+            'public.gym-whatsapp-automation',
+            'public.gym-billing-and-payroll',
+            'public.workout-tracker-app',
+            'public.tools',
+            'public.compare',
+            'public.exercises.index',
+            'public.workout-books.index',
+            'public.foods.index',
             'public.product',
             'public.member-app',
             'public.trainer-app',
@@ -519,6 +587,97 @@ class PublicWebsiteExperienceTest extends TestCase
         ])
             ->assertRedirect(route('public.contact', ['inquiry_type' => 'user']))
             ->assertSessionHas('success');
+    }
+
+    public function test_llms_txt_and_llms_full_txt_expose_accurate_ai_search_context(): void
+    {
+        $this->get(route('public.llms'))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'text/plain; charset=UTF-8')
+            ->assertSee('# Gym Atlas')
+            ->assertSee('₹0')
+            ->assertSee('Gym Atlas Admin App (iOS & Android)', false)
+            ->assertSee(route('public.free-gym-crm'), false)
+            ->assertSee(route('public.gym-admin-app'), false)
+            ->assertSee(route('public.gym-biometric-attendance'), false)
+            ->assertSee(route('public.gym-whatsapp-automation'), false)
+            ->assertSee(route('public.gym-billing-and-payroll'), false)
+            ->assertSee(route('public.workout-tracker-app'), false)
+            ->assertSee(route('public.tools'), false)
+            ->assertSee(route('public.compare'), false)
+            ->assertDontSee('Platform Admin')
+            ->assertDontSee('Platform Administration')
+            ->assertDontSee('Smart Attendance')
+            ->assertDontSee('BLE Hub');
+
+        $this->get(route('public.llms-full'))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'text/plain; charset=UTF-8')
+            ->assertSee('Gym Atlas Web CRM')
+            ->assertSee('Gym Atlas Admin Mobile App')
+            ->assertSee('eSSL')
+            ->assertSee('ZKTeco')
+            ->assertSee('Hikvision')
+            ->assertSee('WhatsApp Business')
+            ->assertSee('Payroll')
+            ->assertSee('Workout Books')
+            ->assertDontSee('Platform Admin')
+            ->assertDontSee('Platform Administration')
+            ->assertDontSee('Smart Attendance')
+            ->assertDontSee('BLE Hub');
+    }
+
+    public function test_global_structured_data_includes_free_offer_ios_android_web_and_website_search(): void
+    {
+        $html = $this->get(route('public.home'))->assertOk()->getContent();
+        $schemas = collect($this->structuredDataFrom($html));
+
+        $software = $schemas->firstWhere('@type', 'SoftwareApplication');
+        $website = $schemas->firstWhere('@type', 'WebSite');
+
+        $this->assertIsArray($software);
+        $this->assertSame('iOS, Android, Web', $software['operatingSystem'] ?? null);
+        $this->assertSame('0', $software['offers']['price'] ?? null);
+        $this->assertSame('INR', $software['offers']['priceCurrency'] ?? null);
+        $this->assertNotEmpty($software['featureList'] ?? []);
+
+        $this->assertIsArray($website);
+        $this->assertSame('SearchAction', $website['potentialAction']['@type'] ?? null);
+    }
+
+    #[DataProvider('newLandingPageSchemaProvider')]
+    public function test_new_landing_pages_expose_synced_faq_and_breadcrumb_schemas(string $routeName, int $minFaqs): void
+    {
+        $response = $this->get(route($routeName))->assertOk();
+        $schemas = collect($this->structuredDataFrom($response->getContent()));
+
+        $breadcrumb = $schemas->firstWhere('@type', 'BreadcrumbList');
+        $faqSchema = $schemas->firstWhere('@type', 'FAQPage');
+
+        $this->assertIsArray($breadcrumb, "{$routeName} is missing BreadcrumbList schema.");
+        $this->assertCount(2, $breadcrumb['itemListElement'] ?? []);
+
+        $this->assertIsArray($faqSchema, "{$routeName} is missing FAQPage schema.");
+        $this->assertGreaterThanOrEqual($minFaqs, count($faqSchema['mainEntity'] ?? []));
+
+        foreach ($faqSchema['mainEntity'] as $entry) {
+            $response->assertSeeText($entry['name']);
+            $response->assertSeeText($entry['acceptedAnswer']['text']);
+        }
+    }
+
+    public static function newLandingPageSchemaProvider(): array
+    {
+        return [
+            'free gym crm' => ['public.free-gym-crm', 6],
+            'gym admin app' => ['public.gym-admin-app', 5],
+            'biometric attendance' => ['public.gym-biometric-attendance', 6],
+            'whatsapp automation' => ['public.gym-whatsapp-automation', 5],
+            'billing and payroll' => ['public.gym-billing-and-payroll', 6],
+            'workout tracker app' => ['public.workout-tracker-app', 5],
+            'tools' => ['public.tools', 4],
+            'compare' => ['public.compare', 5],
+        ];
     }
 
     private function structuredDataFrom(string $html): array

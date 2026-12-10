@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gym_flutter_core/atlas_pill_tabs.dart';
 import 'package:gym_flutter_core/india_time.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/theme/app_colors.dart';
-import '../../../core/widgets/common_widgets.dart';
 import '../../../core/widgets/empty_state.dart';
 import '../../../core/widgets/error_state.dart';
 import '../../../core/widgets/premium_card.dart';
@@ -32,6 +32,7 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
   bool _loadingMoreEvents = false;
   bool _loading = true;
   bool _saving = false;
+  bool _showGymRankings = false;
   bool _refreshing = false;
   final Set<int> _claiming = {};
   String? _error;
@@ -339,16 +340,11 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
                   controller: controller,
                   padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
                   itemCount: rules.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (_, index) {
                     final rule = rules[index];
-                    return Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceSoft,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.stroke),
-                      ),
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -406,8 +402,8 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
     final gym = _rewardMap(_data['gym']);
     return DefaultTabController(
       length: 3,
-      child: AppGradientScaffold(
-        title: 'Rewards',
+      child: Scaffold(
+        backgroundColor: AppColors.background,
         body: SafeArea(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -438,15 +434,9 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
                 ),
               ),
               if (_data['enabled'] == true)
-                const TabBar(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                  labelPadding: EdgeInsets.symmetric(horizontal: 4),
-                  dividerColor: AppColors.stroke,
-                  tabs: [
-                    Tab(text: 'Overview'),
-                    Tab(text: 'Rankings'),
-                    Tab(text: 'Activity'),
-                  ],
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: _RewardsTabSlider(),
                 ),
               Expanded(
                 child: _loading
@@ -480,7 +470,7 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
     child: ListView.separated(
       key: PageStorageKey<String>(key),
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
       itemCount: children.length,
       itemBuilder: (context, index) => children[index],
       separatorBuilder: (context, index) => const SizedBox(height: 20),
@@ -525,13 +515,6 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
           for (final goal in customGoals) _CustomRewardGoal(goal: goal),
         ],
       ),
-      _RewardSection(
-        title: 'Attendance streaks',
-        children: [
-          _Streak(label: 'Global', streak: globalStreak),
-          if (gym.isNotEmpty) _Streak(label: 'At your gym', streak: gymStreak),
-        ],
-      ),
       if (gym.isNotEmpty)
         _RewardSection(
           title: 'Gym perks',
@@ -543,22 +526,14 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
                 ]
               : perks.map(_perk).toList(),
         ),
-      if (badgesCatalog.isNotEmpty)
-        _RewardSection(
-          title: 'Badges',
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final badge in badgesCatalog) _BadgeTile(badge: badge),
-                ],
-              ),
-            ),
-          ],
-        ),
+      _RewardSection(
+        title: 'Attendance streaks',
+        children: [
+          _Streak(label: 'Global', streak: globalStreak),
+          if (gym.isNotEmpty) _Streak(label: 'At your gym', streak: gymStreak),
+        ],
+      ),
+      if (badgesCatalog.isNotEmpty) _BadgesCard(badges: badgesCatalog),
       _RewardSection(title: 'Invite a friend', children: [_invite(referral)]),
     ];
   }
@@ -830,99 +805,202 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
     Map<String, dynamic> gym,
   ) {
     final visible = _data['leaderboard_visible'] == true;
+    final isGym = _showGymRankings && gym.isNotEmpty;
+    final board = isGym ? gym : global;
+    final rows = _rewardRows(board['top_ten']);
+    final publicRank = rows
+        .where((row) => row['is_current_user'] == true)
+        .firstOrNull?['rank'];
+    final showPersonalRank =
+        publicRank == null || publicRank != board['private_rank'];
+    final gymName = gym['gym_name']?.toString().trim() ?? '';
+    final theme = Theme.of(context).textTheme;
+
     return [
-      _RewardSurface(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _RewardPill(
-                      label: 'Global: ${_rankWithCount(global)}',
-                      color: AppColors.primary,
-                    ),
-                    if (gym.isNotEmpty)
-                      _RewardPill(
-                        label: 'Gym: ${_rankWithCount(gym)}',
-                        color: AppColors.success,
-                      ),
-                  ],
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  isGym ? 'Gym standings' : 'Global standings',
+                  style: theme.titleLarge,
                 ),
-                TextButton(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  onPressed: _saving
-                      ? null
-                      : () => _saveProfile(
-                          !visible,
-                          _data['display_name']?.toString(),
-                        ),
-                  child: Text(visible ? 'Listed publicly' : 'Join board'),
-                ),
+              ),
+              IconButton(
+                tooltip: 'Leaderboard settings',
+                onPressed: _saving ? null : _showLeaderboardSettings,
+                icon: const Icon(Icons.tune_rounded),
+              ),
+            ],
+          ),
+          if (gym.isNotEmpty)
+            PopupMenuButton<bool>(
+              initialValue: isGym,
+              tooltip: 'Choose leaderboard',
+              onSelected: (value) => setState(() => _showGymRankings = value),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: false, child: Text('Global')),
+                PopupMenuItem(value: true, child: Text('Gym')),
               ],
-            ),
-          ),
-        ],
-      ),
-      _RewardSection(title: 'Global top 10', children: _boardRows(global)),
-      if (gym.isNotEmpty)
-        _RewardSection(title: 'Gym top 10', children: _boardRows(gym)),
-      _RewardSection(
-        title: 'Leaderboard profile',
-        children: [
-          SwitchListTile.adaptive(
-            title: const Text('Show me on leaderboards'),
-            subtitle: const Text(
-              'Turning this off hides your name and score from public leaderboards.',
-            ),
-            value: visible,
-            onChanged: _saving
-                ? null
-                : (value) =>
-                      _saveProfile(value, _data['display_name']?.toString()),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TextButton.icon(
-                onPressed: _saving ? null : _editName,
-                icon: const Icon(Icons.edit_outlined),
-                label: Text(
-                  _data['display_name'] == null
-                      ? 'Set leaderboard name'
-                      : 'Edit leaderboard name',
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 4,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        isGym && gymName.isNotEmpty
+                            ? gymName
+                            : isGym
+                            ? 'Your gym'
+                            : 'All members',
+                        style: theme.bodyMedium?.copyWith(
+                          color: AppColors.primaryBright,
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.expand_more_rounded, size: 20),
+                  ],
                 ),
               ),
             ),
+          const SizedBox(height: 8),
+          _RewardSurface(
+            children: [
+              if (rows.isEmpty)
+                const _RewardNote(
+                  'No members have joined this leaderboard yet.',
+                ),
+              for (final row in rows)
+                _BoardRow(
+                  rank: row['rank'],
+                  name: row['display_name']?.toString() ?? 'Member',
+                  points: row['points'],
+                  isSelf: row['is_current_user'] == true,
+                ),
+              if (showPersonalRank)
+                _BoardRow(
+                  rank: board['private_rank'],
+                  name: 'Your standing',
+                  points: board['points'],
+                  isSelf: true,
+                  detail: [
+                    if (board['private_rank'] == null) 'Unranked',
+                    if (board['participant_count'] case final num total
+                        when total > 0)
+                      'of ${_count(total)} members',
+                    if (!visible) 'Private',
+                  ].join(' · '),
+                ),
+            ],
           ),
         ],
       ),
     ];
   }
 
-  List<Widget> _activity() {
-    return [
-      _RewardSection(
-        title: 'Recent points',
-        children: _events.isEmpty
-            ? [
-                const _RewardNote(
-                  'Your points will appear here after eligible activity.',
+  Future<void> _showLeaderboardSettings() async {
+    final editName = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (_, updateSheet) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Leaderboard profile',
+                        style: Theme.of(sheetContext).textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Close',
+                      onPressed: () => Navigator.pop(sheetContext),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
                 ),
-              ]
-            : [for (final event in _events) _PointEvent(event: event)],
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Show me on leaderboards'),
+                  subtitle: const Text(
+                    'Share your display name and score on public rankings.',
+                  ),
+                  value: _data['leaderboard_visible'] == true,
+                  onChanged: _saving
+                      ? null
+                      : (visible) async {
+                          final saving = _saveProfile(
+                            visible,
+                            _data['display_name']?.toString(),
+                          );
+                          updateSheet(() {});
+                          await saving;
+                          if (sheetContext.mounted) updateSheet(() {});
+                        },
+                ),
+                TextButton.icon(
+                  onPressed: _saving
+                      ? null
+                      : () => Navigator.pop(sheetContext, true),
+                  icon: const Icon(Icons.edit_outlined),
+                  label: Text(
+                    _data['display_name'] == null
+                        ? 'Set leaderboard name'
+                        : 'Edit leaderboard name',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
+    );
+    if (editName == true && mounted) await _editName();
+  }
+
+  List<Widget> _activity() {
+    final groups = <String, List<Map<String, dynamic>>>{};
+    for (final event in _events) {
+      final earnedAt = tryParseIndiaDate(event['earned_at']?.toString() ?? '');
+      final date = earnedAt == null
+          ? ''
+          : DateFormat('yyyy-MM-dd').format(inIndia(earnedAt));
+      groups.putIfAbsent(date, () => []).add(event);
+    }
+
+    return [
+      Text('Recent points', style: Theme.of(context).textTheme.titleLarge),
+      if (groups.isEmpty)
+        const _RewardSurface(
+          children: [
+            _RewardNote(
+              'Your points will appear here after eligible activity.',
+            ),
+          ],
+        ),
+      for (final group in groups.entries)
+        _RewardSection(
+          title: group.key.isEmpty
+              ? null
+              : DateFormat(
+                  'EEEE, d MMM yyyy',
+                ).format(DateTime.parse(group.key)),
+          children: [
+            for (final event in group.value) _PointEvent(event: event),
+          ],
+        ),
       if (_eventsHasMore)
         Center(
           child: OutlinedButton.icon(
@@ -938,6 +1016,46 @@ class _MemberRewardsScreenState extends State<MemberRewardsScreen> {
           ),
         ),
     ];
+  }
+}
+
+class _RewardsTabSlider extends StatelessWidget {
+  const _RewardsTabSlider();
+
+  static const _items = [
+    (label: 'Overview', icon: Icons.dashboard_customize_rounded),
+    (label: 'Rankings', icon: Icons.leaderboard_outlined),
+    (label: 'Activity', icon: Icons.receipt_long_rounded),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = DefaultTabController.of(context);
+    final compact =
+        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(12) > 14;
+
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (_, _) => AtlasPillTabBar(
+        surface: AppColors.surfaceOverlay,
+        borderColor: AppColors.stroke,
+        expand: true,
+        children: [
+          for (var index = 0; index < _items.length; index++)
+            AtlasPillTab(
+              label: _items[index].label,
+              icon: compact ? null : _items[index].icon,
+              active: controller.index == index,
+              activeColor: AppColors.primary,
+              activeBorderColor: AppColors.primaryBright,
+              inactiveColor: AppColors.textSecondary,
+              compact: compact,
+              onTap: () => controller.animateTo(index),
+            ),
+        ],
+      ),
+    );
   }
 }
 
@@ -1151,88 +1269,56 @@ class _RewardBalance extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final typography = Theme.of(context).textTheme;
-    const muted = Color(0xFFCDD5E4);
-    return Material(
-      color: AppColors.textPrimary,
-      borderRadius: BorderRadius.circular(24),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                const Icon(
-                  Icons.emoji_events_outlined,
-                  color: AppColors.accentAmber,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Points balance',
-                    style: typography.titleMedium?.copyWith(
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 12,
-              runSpacing: 4,
-              children: [
-                Text(
-                  _count(global['points']),
-                  style: typography.displaySmall?.copyWith(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                Text(
-                  _rankWithCount(global),
-                  style: typography.labelLarge?.copyWith(color: muted),
-                ),
-              ],
-            ),
-            Text(
-              'Lifetime global points',
-              style: typography.bodySmall?.copyWith(color: muted),
-            ),
-            if (gym.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Divider(height: 1, color: Colors.white.withValues(alpha: .22)),
-              const SizedBox(height: 14),
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                spacing: 16,
-                runSpacing: 3,
-                children: [
-                  Text(
-                    gym['gym_name']?.toString() ?? 'Your gym',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: typography.titleSmall?.copyWith(color: Colors.white),
-                  ),
-                  Text(
-                    '${_count(gym['points'])} pts · ${_rankWithCount(gym)}',
-                    style: typography.labelLarge?.copyWith(color: Colors.white),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 3),
-              Text(
-                'Last 30 days',
-                style: typography.bodySmall?.copyWith(color: muted),
-              ),
-            ],
-          ],
+    final theme = Theme.of(context).textTheme;
+    final balanceTiles = [
+      if (global['points'] is num)
+        _HomeRewardBalance(
+          value: _count(global['points']),
+          label: 'Lifetime global points',
         ),
+      if (gym['points'] is num)
+        _HomeRewardBalance(
+          value: _count(gym['points']),
+          label: 'Gym points · Last 30 days',
+        ),
+    ];
+
+    return PremiumCard(
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
+        children: [
+          Row(
+            spacing: 8,
+            children: [
+              const Icon(
+                Icons.emoji_events_outlined,
+                color: AppColors.primaryBright,
+                size: 20,
+              ),
+              Expanded(child: Text('Points balance', style: theme.titleMedium)),
+            ],
+          ),
+          if (balanceTiles.isNotEmpty)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 12,
+                  children: [
+                    for (final tile in balanceTiles) Expanded(child: tile),
+                  ],
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1382,45 +1468,47 @@ class _Goal extends StatelessWidget {
     final theme = Theme.of(context);
     final accent = completed ? AppColors.success : AppColors.primary;
     return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 12,
         children: [
-          Row(
-            children: [
-              Icon(icon, color: accent, size: 20),
-              const SizedBox(width: 8),
-              Expanded(child: Text(title, style: theme.textTheme.titleSmall)),
-              if (leadingBadge != null) ...[
-                leadingBadge!,
-                if (completed) const SizedBox(width: 6),
+          CircleAvatar(
+            radius: 17,
+            backgroundColor: accent.withValues(alpha: 0.09),
+            foregroundColor: accent,
+            child: Icon(icon, size: 17),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 6,
+              children: [
+                Text(title, style: theme.textTheme.titleSmall),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(value, style: theme.textTheme.labelLarge),
+                    if (leadingBadge != null) leadingBadge!,
+                    if (completed)
+                      const _RewardPill(
+                        label: 'Done',
+                        color: AppColors.success,
+                      ),
+                  ],
+                ),
+                LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 4,
+                  color: accent,
+                  backgroundColor: AppColors.stroke,
+                  borderRadius: BorderRadius.circular(4),
+                  semanticsLabel: title,
+                ),
+                Text(detail, style: theme.textTheme.bodySmall),
               ],
-              if (completed)
-                const _RewardPill(label: 'Done', color: AppColors.success),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            value,
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-          const SizedBox(height: 8),
-          LinearProgressIndicator(
-            value: progress,
-            minHeight: 6,
-            color: accent,
-            backgroundColor: accent.withValues(alpha: .14),
-            borderRadius: BorderRadius.circular(8),
-            semanticsLabel: title,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            detail,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: AppColors.textSecondary,
             ),
           ),
         ],
@@ -1461,6 +1549,47 @@ class _Streak extends StatelessWidget {
   );
 }
 
+class _BadgesCard extends StatelessWidget {
+  const _BadgesCard({required this.badges});
+
+  final List<Map<String, dynamic>> badges;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final earned = badges.where((badge) => badge['earned'] != false).toList();
+    final locked = badges.where((badge) => badge['earned'] == false);
+
+    return _RewardSection(
+      title: 'Badges',
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: [
+              Text(
+                '${earned.length} of ${badges.length} earned',
+                style: theme.titleSmall,
+              ),
+              LinearProgressIndicator(
+                value: earned.length / badges.length,
+                minHeight: 4,
+                borderRadius: BorderRadius.circular(4),
+                color: AppColors.primary,
+                backgroundColor: AppColors.stroke,
+                semanticsLabel: 'Badges earned',
+              ),
+            ],
+          ),
+        ),
+        for (final badge in [...earned, ...locked]) _BadgeTile(badge: badge),
+      ],
+    );
+  }
+}
+
 class _BadgeTile extends StatelessWidget {
   const _BadgeTile({required this.badge});
 
@@ -1468,51 +1597,57 @@ class _BadgeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
     final earned = badge['earned'] != false;
-    final title = badge['title']?.toString().trim().isNotEmpty == true
-        ? badge['title'].toString().trim()
-        : _humanize(badge['slug']);
+    final title = badge['title']?.toString().trim();
     final description = badge['description']?.toString().trim();
+    final earnedAt = tryParseIndiaDate(badge['earned_at']?.toString() ?? '');
+    final color = earned ? AppColors.primaryBright : AppColors.textMuted;
+    final icon = switch (badge['slug']) {
+      'first_visit' => Icons.how_to_reg_rounded,
+      'three_day_streak' => Icons.local_fire_department_outlined,
+      'centurion' => Icons.stars_outlined,
+      'gym_explorer' => Icons.explore_outlined,
+      _ => Icons.workspace_premium_outlined,
+    };
 
-    return Tooltip(
-      message: description ?? title,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: earned
-              ? AppColors.accentAmber.withValues(alpha: 0.14)
-              : AppColors.surfaceSoft,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: earned
-                ? AppColors.accentAmber.withValues(alpha: 0.45)
-                : AppColors.stroke,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 12,
+        children: [
+          CircleAvatar(
+            radius: 19,
+            backgroundColor: earned
+                ? const Color(0xFFEEF1FF)
+                : AppColors.surfaceSoft,
+            foregroundColor: color,
+            child: Icon(earned ? icon : Icons.lock_outline_rounded, size: 18),
           ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              earned
-                  ? Icons.workspace_premium_rounded
-                  : Icons.lock_outline_rounded,
-              size: 16,
-              color: earned ? AppColors.warning : AppColors.textMuted,
-            ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                title,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: earned
-                      ? AppColors.textPrimary
-                      : AppColors.textSecondary,
-                  fontWeight: FontWeight.w700,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 4,
+              children: [
+                Text(
+                  title?.isNotEmpty == true ? title! : _humanize(badge['slug']),
+                  style: theme.titleSmall,
                 ),
-              ),
+                if (description?.isNotEmpty == true)
+                  Text(description!, style: theme.bodySmall),
+                Text(
+                  earned
+                      ? earnedAt == null
+                            ? 'Earned'
+                            : 'Earned ${DateFormat.MMMd().format(inIndia(earnedAt))}'
+                      : 'Locked',
+                  style: theme.labelSmall?.copyWith(color: color),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1548,20 +1683,22 @@ class _RewardPill extends StatelessWidget {
 class _RewardSection extends StatelessWidget {
   const _RewardSection({required this.title, required this.children});
 
-  final String title;
+  final String? title;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Text(
-        title,
-        style: Theme.of(
-          context,
-        ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-      ),
-      const SizedBox(height: 9),
+      if (title case final String value) ...[
+        Text(
+          value,
+          style: Theme.of(
+            context,
+          ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 9),
+      ],
       _RewardSurface(children: children),
     ],
   );
@@ -1662,7 +1799,7 @@ class _PointEvent extends StatelessWidget {
                     ),
                     if (earnedAt != null)
                       Text(
-                        DateFormat.MMMd().add_jm().format(inIndia(earnedAt)),
+                        DateFormat.jm().format(inIndia(earnedAt)),
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: AppColors.textSecondary,
                         ),
@@ -1704,6 +1841,9 @@ class _PointEvent extends StatelessWidget {
     if (type.contains('referral')) {
       return (icon: Icons.group_add_rounded, color: AppColors.accentPurple);
     }
+    if (type == 'goal_completed') {
+      return (icon: Icons.flag_outlined, color: AppColors.primary);
+    }
     if (type.contains('badge')) {
       return (
         icon: Icons.workspace_premium_rounded,
@@ -1723,74 +1863,81 @@ class _PointEvent extends StatelessWidget {
   );
 }
 
-List<Widget> _boardRows(Map<String, dynamic> score) {
-  final rows = _rewardRows(score['top_ten']);
-  if (rows.isEmpty) {
-    return [
-      const _RewardNote('No members have joined this public leaderboard yet.'),
-    ];
-  }
-  return [for (final row in rows) _BoardRow(row: row)];
-}
-
 class _BoardRow extends StatelessWidget {
-  const _BoardRow({required this.row});
+  const _BoardRow({
+    required this.rank,
+    required this.name,
+    required this.points,
+    required this.isSelf,
+    this.detail,
+  });
 
-  final Map<String, dynamic> row;
+  final Object? rank;
+  final String name;
+  final Object? points;
+  final bool isSelf;
+  final String? detail;
 
   @override
   Widget build(BuildContext context) {
-    final rank = (row['rank'] as num?)?.toInt() ?? 0;
-    final isSelf = row['is_current_user'] == true;
-    final rankColor = switch (rank) {
-      1 => AppColors.warning,
-      2 => AppColors.textSecondary,
-      3 => const Color(0xFFB45309),
-      _ => AppColors.primary,
-    };
+    final theme = Theme.of(context).textTheme;
+    final color = isSelf ? AppColors.primaryBright : AppColors.textSecondary;
+    final score = Text(
+      points is num ? '${_count(points)} pts' : '—',
+      style: theme.labelLarge?.copyWith(
+        color: isSelf ? AppColors.primaryBright : AppColors.textPrimary,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
 
-    return Container(
-      color: isSelf ? AppColors.primary.withValues(alpha: 0.06) : null,
-      child: ListTile(
-        leading: Container(
-          width: 30,
-          height: 30,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: rank <= 3
-                ? rankColor.withValues(alpha: 0.14)
-                : AppColors.surfaceSoft,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Text(
-            '#$rank',
-            style: TextStyle(
-              fontWeight: FontWeight.w800,
-              color: rankColor,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ),
-        title: Wrap(
-          spacing: 6,
-          runSpacing: 4,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              row['display_name']?.toString() ?? 'Member',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            if (isSelf)
-              const _RewardPill(label: 'You', color: AppColors.primary),
-          ],
-        ),
-        trailing: Text(
-          '${_count(row['points'])} pts',
-          style: const TextStyle(
-            fontWeight: FontWeight.w700,
-            fontFeatures: [FontFeature.tabularFigures()],
-          ),
+    return ColoredBox(
+      color: isSelf
+          ? AppColors.primary.withValues(alpha: .06)
+          : AppColors.surface,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final stackScore =
+                constraints.maxWidth < 245 ||
+                MediaQuery.textScalerOf(context).scale(1) > 1.3;
+            return Row(
+              spacing: 12,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 32, maxWidth: 64),
+                  child: Text(
+                    rank is num ? '#${_count(rank)}' : '—',
+                    style: theme.labelLarge?.copyWith(
+                      color: color,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 4,
+                    children: [
+                      Text(name, style: theme.titleSmall),
+                      if (detail case final String text when text.isNotEmpty)
+                        Text(
+                          text,
+                          style: theme.labelMedium?.copyWith(color: color),
+                        )
+                      else if (isSelf && detail == null)
+                        Text(
+                          'You',
+                          style: theme.labelMedium?.copyWith(color: color),
+                        ),
+                      if (stackScore) score,
+                    ],
+                  ),
+                ),
+                if (!stackScore) Flexible(child: score),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1803,16 +1950,6 @@ List<Map<String, dynamic>> _rewardRows(Object? value) =>
 final _rewardNumber = NumberFormat.decimalPattern();
 
 String _count(Object? value) => _rewardNumber.format(value as num? ?? 0);
-
-String _rankWithCount(Map<String, dynamic> score) {
-  final privateRank = score['private_rank'];
-  if (privateRank == null) return 'Unranked';
-  final total = score['participant_count'];
-  if (total is num && total > 0) {
-    return 'Rank #${_count(privateRank)} of ${_count(total)}';
-  }
-  return 'Rank #${_count(privateRank)}';
-}
 
 double _progress(Object? value, Object? goal) {
   final target = goal as num? ?? 0;

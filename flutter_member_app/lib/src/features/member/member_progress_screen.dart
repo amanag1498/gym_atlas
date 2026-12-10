@@ -244,170 +244,6 @@ class _MemberProgressScreenState extends State<MemberProgressScreen>
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _editWorkoutPreferences() async {
-    final target = TextEditingController(
-      text: _workoutPreferences['target_weight_kg']?.toString() ?? '',
-    );
-    final minutes = TextEditingController(
-      text: _workoutPreferences['reminder_minutes_before']?.toString() ?? '60',
-    );
-    final workoutTimeValue =
-        _workoutPreferences['default_workout_time']?.toString() ?? '18:00';
-    final workoutTime = TextEditingController(
-      text: workoutTimeValue.length >= 5
-          ? workoutTimeValue.substring(0, 5)
-          : '18:00',
-    );
-    final quietStartValue =
-        _workoutPreferences['quiet_hours_start']?.toString() ?? '';
-    final quietEndValue =
-        _workoutPreferences['quiet_hours_end']?.toString() ?? '';
-    final quietStart = TextEditingController(
-      text: quietStartValue.length >= 5 ? quietStartValue.substring(0, 5) : '',
-    );
-    final quietEnd = TextEditingController(
-      text: quietEndValue.length >= 5 ? quietEndValue.substring(0, 5) : '',
-    );
-    var showGoal = _workoutPreferences['show_weight_goal'] != false;
-    var reminderEnabled =
-        _workoutPreferences['scheduled_workout_reminder_enabled'] == true;
-    var missedFollowUp =
-        _workoutPreferences['missed_workout_follow_up_enabled'] == true;
-    var streakEncouragement =
-        _workoutPreferences['streak_encouragement_enabled'] == true;
-    final save = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Workout progress settings'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: target,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'Target weight (kg)',
-                    helperText: 'Leave blank to clear the goal.',
-                  ),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Show goal on chart'),
-                  value: showGoal,
-                  onChanged: (value) => setDialogState(() => showGoal = value),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Scheduled workout reminders'),
-                  value: reminderEnabled,
-                  onChanged: (value) =>
-                      setDialogState(() => reminderEnabled = value),
-                ),
-                if (reminderEnabled)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: workoutTime,
-                          decoration: const InputDecoration(
-                            labelText: 'Workout time HH:mm',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: minutes,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Minutes before',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Missed-workout follow-up'),
-                  value: missedFollowUp,
-                  onChanged: (value) =>
-                      setDialogState(() => missedFollowUp = value),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Consistency encouragement'),
-                  value: streakEncouragement,
-                  onChanged: (value) =>
-                      setDialogState(() => streakEncouragement = value),
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: quietStart,
-                        decoration: const InputDecoration(
-                          labelText: 'Quiet from HH:mm',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: quietEnd,
-                        decoration: const InputDecoration(
-                          labelText: 'Quiet until HH:mm',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Save'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (save != true || !mounted) return;
-    await widget.repository.updateWorkoutPreferences({
-      'target_weight_kg': target.text.trim().isEmpty
-          ? null
-          : double.tryParse(target.text.trim()),
-      'show_weight_goal': showGoal,
-      'scheduled_workout_reminder_enabled': reminderEnabled,
-      'reminder_minutes_before': int.tryParse(minutes.text.trim()) ?? 60,
-      'default_workout_time': workoutTime.text.trim(),
-      'missed_workout_follow_up_enabled': missedFollowUp,
-      'streak_encouragement_enabled': streakEncouragement,
-      'quiet_hours_start': quietStart.text.trim().isEmpty
-          ? null
-          : quietStart.text.trim(),
-      'quiet_hours_end': quietEnd.text.trim().isEmpty
-          ? null
-          : quietEnd.text.trim(),
-      'timezone': 'Asia/Kolkata',
-    });
-    target.dispose();
-    minutes.dispose();
-    workoutTime.dispose();
-    quietStart.dispose();
-    quietEnd.dispose();
-    await _afterSave('Workout progress settings updated.');
-  }
-
   Future<void> _overrideWorkout(Map<String, dynamic> item) async {
     final original = tryParseIndiaDate(item['original_date']?.toString() ?? '');
     if (original == null) return;
@@ -808,19 +644,14 @@ class _MemberProgressScreenState extends State<MemberProgressScreen>
           ? ErrorStateView(message: _error!, onRetry: _load)
           : Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(
                     AppSpacing.lg,
                     AppSpacing.md,
                     AppSpacing.lg,
                     0,
                   ),
-                  child: GuideTarget(
-                    id: 'member_metrics_v1/preferences',
-                    child: _BodyProgressHeader(
-                      onOpenSettings: _editWorkoutPreferences,
-                    ),
-                  ),
+                  child: _BodyProgressHeader(),
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -925,48 +756,28 @@ class _MemberProgressScreenState extends State<MemberProgressScreen>
 }
 
 class _BodyProgressHeader extends StatelessWidget {
-  const _BodyProgressHeader({required this.onOpenSettings});
-
-  final VoidCallback onOpenSettings;
+  const _BodyProgressHeader();
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    final theme = Theme.of(context).textTheme;
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 6,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Body progress',
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  color: AppColors.textPrimary,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -0.7,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'See what is changing, then add your next check-in.',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: AppColors.textSecondary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+        Text(
+          'Body progress',
+          style: theme.headlineSmall?.copyWith(
+            color: AppColors.textPrimary,
+            fontWeight: FontWeight.w900,
+            letterSpacing: -0.7,
           ),
         ),
-        const SizedBox(width: 12),
-        Tooltip(
-          message: 'Progress settings',
-          child: Semantics(
-            button: true,
-            label: 'Open progress settings',
-            child: MemberHeaderActionButton(
-              icon: Icons.tune_rounded,
-              onTap: onOpenSettings,
-            ),
+        Text(
+          'See what is changing, then add your next check-in.',
+          style: theme.bodyMedium?.copyWith(
+            color: AppColors.textSecondary,
+            fontWeight: FontWeight.w600,
           ),
         ),
       ],

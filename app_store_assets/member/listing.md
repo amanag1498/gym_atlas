@@ -3,7 +3,7 @@
 ## App information
 
 - Name: `Gym Atlas`
-- Subtitle: `Train. Track. Stay coached.`
+- Subtitle: `Free Workout & Diet Tracker`
 - Primary category: `Health & Fitness`
 - Secondary category: `Lifestyle`
 - Content rights: the app does not contain third-party licensed content
@@ -11,40 +11,44 @@
 
 ## Promotional text
 
-Your workouts, diet guidance, daily activity, gym membership and trainer
-support—together in one focused fitness companion.
+Log unlimited workouts, follow Workout Books, track PRs and Food Catalog macros
+for ₹0—with or without a gym—plus memberships, PDF receipts and coach chat.
 
 ## Keywords
 
-`workout,fitness,gym,trainer,steps,progress,diet,attendance,membership,coaching`
+`workout tracker,gym logbook,pr,exercise,diet,macros,indian food,fitness,coach`
 
 ## Description
 
-Gym Atlas brings your gym journey into one calm, connected place.
+Gym Atlas is a 100% free workout logbook, Indian & everyday diet tracker, and
+connected gym member app—start individually with unlimited routines and zero
+subscription fees, with or without joining a gym.
 
-Follow assigned workouts and meal-based diet plans, log training sessions and
-sets, review attendance and membership details, and track body progress over
-time. With permission, Gym Atlas can also show daily steps, distance and active
-calories from Apple Health.
+Follow curated Workout Books, trainer-assigned splits, or your own routines from
+the Exercise Catalog. Log sets, reps, and weights in seconds, monitor PRs and
+volume trends, export routines as PDFs or shareable links, and track meal-based
+diet plans with the Food Catalog. With permission, Gym Atlas can also display
+daily activity summaries.
 
-Discover nearby gyms, review available plans and trial options, connect with
-your assigned trainer, and keep coaching conversations alongside the work they
-relate to.
+Connect a gym on Atlas anytime without losing your lifting history to access
+your active membership, PDF fee receipts, attendance logs, streaks, rewards,
+events, and direct trainer chat.
 
 Key features:
 
-- Assigned workout plans, session logging and workout history
-- Meal-based diet plans and coaching guidance
-- Progress measurements and user-selected progress photos
-- Daily step, distance and active-calorie summaries
-- Attendance, membership and payment-status visibility
-- Nearby gym discovery and trial requests
-- Direct trainer chat and push notifications
-- Profile, privacy, support and account-deletion controls
+- Unlimited personal workout plans, Workout Books and Exercise Catalog
+- Live set, rep and weight logging with PRs, volume history and PDF/link sharing
+- Flexible meal-based diet plans and Indian & general Food Catalog macros
+- Body weight, measurements and user-selected progress photos
+- Optional daily activity summaries and workout reminders
+- Connected gym attendance, membership status, PDF receipts and rewards
+- Nearby gym discovery, trial requests, event booking and direct trainer chat
+- Profile, privacy, support and self-service account-deletion controls
 
-Some features require an active Gym Atlas membership or trainer assignment.
-Apple Health and location access are optional and requested only when you use
-the related feature.
+Personal training and diet tools require no gym; gym membership, PDF receipts
+and coaching features activate when you join an Atlas gym or trainer. Apple
+Health and location access are optional and requested only when you use the
+related feature.
 
 ## URLs
 

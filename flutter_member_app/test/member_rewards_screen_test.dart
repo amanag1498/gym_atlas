@@ -30,25 +30,33 @@ void main() {
 
     await tester.tap(find.text('Rankings'));
     await tester.pumpAndSettle();
-    expect(find.text('Global top 10'), findsOneWidget);
-    expect(find.text('Gym top 10'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.byType(SwitchListTile),
-      230,
-      scrollable: find.descendant(
-        of: find.byKey(const PageStorageKey<String>('rankings')),
-        matching: find.byType(Scrollable),
-      ),
-    );
+    expect(find.text('Global standings'), findsOneWidget);
+    expect(find.text('Maya R.'), findsOneWidget);
+    expect(find.text('Your standing'), findsOneWidget);
+    expect(find.text('Private'), findsOneWidget);
+    await tester.tap(find.byTooltip('Choose leaderboard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gym'));
+    await tester.pumpAndSettle();
+    expect(find.text('Gym standings'), findsOneWidget);
+    expect(find.text('Jordan'), findsOneWidget);
+    expect(find.text('Maya R.'), findsNothing);
+    await tester.tap(find.byTooltip('Leaderboard settings'));
+    await tester.pumpAndSettle();
     final toggle = find.byType(Switch);
     await Scrollable.ensureVisible(tester.element(toggle), alignment: .5);
     await tester.pumpAndSettle();
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(repository.visible, isTrue);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.text('Activity'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Activity'));
     await tester.pumpAndSettle();
+    expect(find.text('Tuesday, 8 Dec 2026'), findsOneWidget);
     expect(find.text('Owner achievement'), findsOneWidget);
     expect(find.text('+20 global'), findsOneWidget);
     expect(find.text('+20 gym'), findsOneWidget);
@@ -119,6 +127,21 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
 
+      await tester.scrollUntilVisible(
+        find.text('1 of 2 earned'),
+        180,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const PageStorageKey<String>('overview')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(find.text('First Visit'), findsOneWidget);
+      expect(find.text('Centurion'), findsOneWidget);
+      expect(find.text('100 global points'), findsOneWidget);
+      expect(find.text('Locked'), findsOneWidget);
+
       // Referral dialog validation & honest backend feedback
       await tester.scrollUntilVisible(
         find.text('Have a friend’s code?'),
@@ -152,7 +175,10 @@ void main() {
       await tester.tap(find.text('Rankings'));
       await tester.pumpAndSettle();
       expect(find.text('You'), findsOneWidget);
-      expect(find.text('Global: Rank #1 of 40'), findsOneWidget);
+      expect(find.text('#2'), findsOneWidget);
+      expect(find.text('Sam Rivera'), findsOneWidget);
+      expect(find.text('#1'), findsOneWidget);
+      expect(find.text('Your standing'), findsNothing);
 
       // Activity pagination
       await tester.tap(find.text('Activity'));
@@ -260,6 +286,7 @@ class _RichRewardsRepository extends MemberRepository {
             'points': 420,
             'is_current_user': true,
           },
+          {'rank': 2, 'display_name': 'Sam Rivera', 'points': 395},
         ],
       },
       'gym': {
@@ -367,6 +394,7 @@ class _RichRewardsRepository extends MemberRepository {
         {
           'type': 'attendance',
           'description': 'Gym visit bonus',
+          'earned_at': '2026-12-08T07:30:00+05:30',
           'global_points': 10,
           'gym_points': 10,
         },
@@ -454,6 +482,7 @@ class _RewardsRepository extends MemberRepository {
       'recent_events': [
         {
           'description': 'Owner achievement',
+          'earned_at': '2026-12-07T21:00:00Z',
           'global_points': 20,
           'gym_points': 20,
         },

@@ -127,14 +127,7 @@ void main() {
       ),
     );
     expect(tester.takeException(), isNull);
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('weekly-activity-chart')),
-      350,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('Last 7 days'), findsOneWidget);
-    expect(find.text('1 workout logged'), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp(r'.*, 1 session')), findsOneWidget);
+    expect(find.text('Last 7 days'), findsNothing);
     await tester.scrollUntilVisible(
       find.text('Actual History Workout'),
       400,
@@ -291,18 +284,17 @@ void main() {
     );
     expect(find.text('ACTIVE GYM'), findsNothing);
     expect(find.text('Switch'), findsNothing);
-    final progress = find.byKey(const ValueKey('weekly-activity-chart'));
     await tester.scrollUntilVisible(
-      progress,
+      find.text('Recent workouts'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('No workouts logged this week'), findsOneWidget);
+    expect(find.text('Last 7 days'), findsNothing);
+    expect(find.text('Open logs'), findsOneWidget);
     expect(
-      find.descendant(of: progress, matching: find.text('View logbook')),
+      find.text('Choose a workout to start building history.'),
       findsOneWidget,
     );
-    expect(find.bySemanticsLabel(RegExp(r'.*, 0 sessions')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

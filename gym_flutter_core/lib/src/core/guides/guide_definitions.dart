@@ -144,11 +144,6 @@ const memberGuides = <GuideDefinition>[
       'Watch your trends',
       'Add regular check-ins to compare your measurements over time. A single reading is only one part of your progress.',
     ),
-    GuideStep(
-      'preferences',
-      'Your training preferences',
-      'Adjust your workout preferences here. Manage consent and data requests in Settings → Privacy & consent.',
-    ),
   ]),
   GuideDefinition('member_notifications_v1', 'Notifications', 'Notifications', [
     GuideStep(

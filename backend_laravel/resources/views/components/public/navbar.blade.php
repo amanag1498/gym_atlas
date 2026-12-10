@@ -5,36 +5,85 @@
 
     $productLinks = [
         [
-            'label' => 'Product overview',
-            'description' => 'See how every Atlas experience connects.',
-            'route' => 'public.product',
-            'fallback' => 'public.home',
+            'label' => 'Free Gym CRM',
+            'description' => '12 CRM modules, billing, payroll, WhatsApp & biometrics at ₹0.',
+            'route' => 'public.free-gym-crm',
+            'fallback' => 'public.for-gyms',
+            'icon' => 'building',
+        ],
+        [
+            'label' => 'Gym Admin App',
+            'description' => 'Free iOS & Android mobile app for gym owners and staff.',
+            'route' => 'public.gym-admin-app',
+            'fallback' => 'public.for-gyms',
             'icon' => 'sparkles',
         ],
         [
+            'label' => 'Workout Tracker App',
+            'description' => 'Free iOS & Android workout logbook and diet tracker.',
+            'route' => 'public.workout-tracker-app',
+            'fallback' => 'public.member-app',
+            'icon' => 'member',
+        ],
+        [
             'label' => 'Member App',
-            'description' => 'Discover gyms and stay consistent with your plan.',
+            'description' => 'Train solo or connect with your gym on iOS & Android.',
             'route' => 'public.member-app',
             'fallback' => 'public.gyms.index',
             'icon' => 'member',
         ],
         [
             'label' => 'Trainer App',
-            'description' => 'Plan, coach and follow every member journey.',
+            'description' => 'Free iOS & Android coaching workspace for trainers.',
             'route' => 'public.trainer-app',
             'fallback' => 'public.for-trainers',
             'icon' => 'trainer',
         ],
         [
             'label' => 'Gym Management',
-            'description' => 'Run members, teams, attendance and revenue.',
+            'description' => 'Run branches, members, attendance, dues and reports.',
             'route' => 'public.gym-management',
             'fallback' => 'public.for-gyms',
             'icon' => 'building',
         ],
         [
+            'label' => 'Biometric & QR Attendance',
+            'description' => 'eSSL, ZKTeco, Hikvision & mobile QR check-ins at ₹0.',
+            'route' => 'public.gym-biometric-attendance',
+            'fallback' => 'public.free-gym-crm',
+            'icon' => 'building',
+        ],
+        [
+            'label' => 'WhatsApp Automation',
+            'description' => 'Official Meta signup using your existing gym number.',
+            'route' => 'public.gym-whatsapp-automation',
+            'fallback' => 'public.free-gym-crm',
+            'icon' => 'sparkles',
+        ],
+        [
+            'label' => 'Billing & Trainer Payroll',
+            'description' => 'PDF receipts, pending dues & commission splits with 0% cut.',
+            'route' => 'public.gym-billing-and-payroll',
+            'fallback' => 'public.free-gym-crm',
+            'icon' => 'building',
+        ],
+        [
+            'label' => 'Free Tools & Calculators',
+            'description' => 'CRM savings, 1RM strength & Indian macro calculators.',
+            'route' => 'public.tools',
+            'fallback' => 'public.pricing',
+            'icon' => 'flow',
+        ],
+        [
+            'label' => 'Product overview',
+            'description' => 'See how all 4 free Gym Atlas surfaces connect.',
+            'route' => 'public.product',
+            'fallback' => 'public.home',
+            'icon' => 'sparkles',
+        ],
+        [
             'label' => 'How Atlas works',
-            'description' => 'Follow the complete discovery-to-progress journey.',
+            'description' => 'Follow the journey from setup to daily progress.',
             'route' => 'public.how-it-works',
             'fallback' => 'public.home',
             'icon' => 'flow',
@@ -93,9 +142,9 @@
 
                     <div class="public-product-panel" id="public-product-panel" data-public-product-panel aria-hidden="true" inert>
                         <div class="public-product-panel-intro">
-                            <span class="public-footer-eyebrow">One connected ecosystem</span>
-                            <strong>Built around every fitness journey.</strong>
-                            <p>Explore the experiences for members, trainers and gym teams.</p>
+                            <span class="public-footer-eyebrow">₹0 Connected Ecosystem</span>
+                            <strong>Web reception CRM plus real iOS &amp; Android apps.</strong>
+                            <p>Pick the tool built for owners, floor trainers, or everyday lifters.</p>
                         </div>
                         <div class="public-product-links">
                             @foreach ($productLinks as $link)
@@ -113,14 +162,16 @@
                 </div>
 
                 <a class="public-nav-link {{ request()->routeIs('public.gyms.*') ? 'is-active' : '' }}" href="{{ route('public.gyms.index') }}" @if (request()->routeIs('public.gyms.*')) aria-current="page" @endif>Find Gyms</a>
-                <a class="public-nav-link {{ request()->routeIs('public.pricing') ? 'is-active' : '' }}" href="{{ route('public.pricing') }}" @if (request()->routeIs('public.pricing')) aria-current="page" @endif>Pricing</a>
-                <a class="public-nav-link {{ request()->routeIs('public.faq') ? 'is-active' : '' }}" href="{{ $routeHref('public.faq', 'public.contact') }}" @if (request()->routeIs('public.faq')) aria-current="page" @endif>Resources</a>
-                <a class="public-nav-link {{ request()->routeIs('public.about') ? 'is-active' : '' }}" href="{{ route('public.about') }}" @if (request()->routeIs('public.about')) aria-current="page" @endif>Company</a>
+                <a class="public-nav-link {{ request()->routeIs('public.tools') ? 'is-active' : '' }}" href="{{ $routeHref('public.tools', 'public.pricing') }}" @if (request()->routeIs('public.tools')) aria-current="page" @endif>Calculators</a>
+                <a class="public-nav-link {{ request()->routeIs('public.compare') ? 'is-active' : '' }}" href="{{ $routeHref('public.compare', 'public.pricing') }}" @if (request()->routeIs('public.compare')) aria-current="page" @endif>Compare</a>
+                <a class="public-nav-link {{ request()->routeIs('public.pricing') ? 'is-active' : '' }}" href="{{ route('public.pricing') }}" @if (request()->routeIs('public.pricing')) aria-current="page" @endif>Pricing (₹0)</a>
+                <a class="public-nav-link {{ request()->routeIs('public.faq') ? 'is-active' : '' }}" href="{{ $routeHref('public.faq', 'public.contact') }}" @if (request()->routeIs('public.faq')) aria-current="page" @endif>FAQ</a>
+                <a class="public-nav-link {{ request()->routeIs('public.about') ? 'is-active' : '' }}" href="{{ route('public.about') }}" @if (request()->routeIs('public.about')) aria-current="page" @endif>About</a>
             </nav>
 
             <div class="public-nav-actions">
                 <a href="{{ route('web.gym.login') }}" class="public-button public-button-secondary">Gym Login</a>
-                <a href="{{ route('public.for-gyms') }}" class="public-button public-button-primary">Get Started</a>
+                <a href="{{ route('public.for-gyms') }}" class="public-button public-button-primary">Start Free</a>
             </div>
         </div>
     </div>

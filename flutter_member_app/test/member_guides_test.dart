@@ -10,7 +10,6 @@ import 'package:flutter_member_app/src/features/auth/session_controller.dart';
 import 'package:flutter_member_app/src/features/member/member_home_screen.dart';
 import 'package:flutter_member_app/src/features/member/member_settings_screen.dart';
 import 'package:flutter_member_app/src/core/secure_storage_service.dart';
-import 'package:flutter_member_app/src/features/member/member_repository.dart';
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
@@ -72,12 +71,10 @@ void main() {
       await tester.pumpWidget(
         app(
           MemberSettingsScreen(
-            repository: MemberRepository(client),
             session: session,
             onOpenProfile: () async {},
             onOpenMembership: () async {},
             onOpenAttendance: () async {},
-            onPreferencesChanged: () async {},
           ),
         ),
       );

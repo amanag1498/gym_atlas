@@ -29,13 +29,33 @@
     if (filled(request('distance'))) $activeFilterChips->push('Within '.request('distance').' km');
     foreach ($booleanFilters as $field => $label) if (request()->boolean($field)) $activeFilterChips->push($label);
     foreach ($selectedFacilities as $slug) $activeFilterChips->push(str($slug)->replace('-', ' ')->title());
+
+    $collectionSchema = [
+        '@context' => 'https://schema.org',
+        '@type' => 'CollectionPage',
+        'name' => 'Find Gyms in India on Gym Atlas',
+        'url' => route('public.gyms.index'),
+        'description' => 'Discover gyms across India by city, facilities, timings, trainers, and published plans, and book a trial directly.',
+    ];
+    $breadcrumbSchema = [
+        '@context' => 'https://schema.org',
+        '@type' => 'BreadcrumbList',
+        'itemListElement' => [
+            ['@type' => 'ListItem', 'position' => 1, 'name' => 'Home', 'item' => route('public.home')],
+            ['@type' => 'ListItem', 'position' => 2, 'name' => 'Find Gyms', 'item' => route('public.gyms.index')],
+        ],
+    ];
 @endphp
 
 @push('public-head')
     <link rel="stylesheet" href="{{ asset('css/public-gyms.css') }}?v={{ filemtime(public_path('css/public-gyms.css')) }}">
 @endpush
 
-<x-public.layouts.app page-title="Find Gyms" page-description="Discover active public gyms, compare facilities and pricing, and request a trial.">
+<x-public.layouts.app
+    page-title="Find Gyms in India: Compare Facilities, Plans & Trials"
+    page-description="Discover gyms across India by city, facilities, timings, trainers, and published plans. Compare options and submit a free trial enquiry directly to the gym."
+    :schemas="[$collectionSchema, $breadcrumbSchema]"
+>
     <div class="gym-discovery-v3">
         <header class="gym-discovery-v3__hero">
             <div class="public-container-wide">
@@ -43,7 +63,7 @@
                     <div>
                         <span class="gym-v3-kicker">Atlas gym discovery</span>
                         <h1>Find the right gym, faster.</h1>
-                        <p>Compare real locations, current facilities, public pricing and visit options without opening oversized listing cards.</p>
+                        <p>Compare gyms across India by city, facilities, timings, trainers, and published plans, then request a trial directly with the gym team.</p>
                     </div>
                     <form method="GET" action="{{ route('public.gyms.index') }}" class="gym-v3-hero-search" aria-label="Quick gym search">
                         <label>
@@ -77,6 +97,15 @@
                     @if ($activeFilterCount)<span>{{ $activeFilterCount }}</span>@endif
                 </button>
             </div>
+
+            @if ($cities->isNotEmpty())
+                <div class="atlas-city-rail" aria-label="Browse gyms by city">
+                    <a href="{{ route('public.gyms.index') }}" class="atlas-city-pill {{ blank(request('city')) ? 'is-active' : '' }}">All cities</a>
+                    @foreach ($cities->take(12) as $cityName)
+                        <a href="{{ route('public.gyms.city', Str::slug($cityName)) }}" class="atlas-city-pill {{ request('city') === $cityName ? 'is-active' : '' }}">{{ $cityName }}</a>
+                    @endforeach
+                </div>
+            @endif
 
             @if ($activeFilterChips->isNotEmpty())
                 <div class="gym-v3-active-filters" aria-label="Active filters">
@@ -159,7 +188,7 @@
                             <article class="gym-v3-card">
                                 <a href="{{ route('public.gyms.show', $gym->slug) }}" class="gym-v3-card__media" style="background-image:url('{{ $heroImage }}')" aria-label="View {{ $gym->name }}">
                                     <div class="gym-v3-card__badges">
-                                        @if ($gym->is_verified)<span><i class="ti ti-rosette-discount-check"></i> Verified</span>@endif
+                                        @if ($gym->is_verified)<span><i class="ti ti-circle-check"></i> Verified</span>@endif
                                         @if ($gym->trial_available)<span class="is-green">Trial</span>@endif
                                     </div>
                                     <span class="gym-v3-open-state {{ $gym->is_open_now ? 'is-open' : '' }}">{{ $gym->is_open_now ? 'Open now' : 'Closed' }}</span>
@@ -177,11 +206,27 @@
                                 </div>
                             </article>
                         @empty
-                            <div class="gym-v3-empty"><i class="ti ti-map-search"></i><h3>No gyms match these filters</h3><p>Try a broader city, fewer facilities, or a wider price range.</p><a href="{{ route('public.gyms.index') }}">Clear filters</a></div>
+                            @if ($activeFilterCount > 0)
+                                <div class="gym-v3-empty"><i class="ti ti-map-pin"></i><h3>No gyms match these filters</h3><p>Try a broader city, fewer facilities, or a wider price range.</p><a href="{{ route('public.gyms.index') }}">Clear filters</a></div>
+                            @else
+                                <div class="gym-v3-empty"><i class="ti ti-map-pin"></i><h3>Public gym listings are growing</h3><p class="mx-auto max-w-[54ch]">No gyms are published in this directory view yet. Own a gym in India? List your branches and receive trial enquiries free at ₹0.</p><a href="{{ route('public.for-gyms') }}#lead-form">List your gym free</a></div>
+                            @endif
                         @endforelse
                     </div>
                     @if ($gyms->hasPages())<div class="atlas-pagination-wrap gym-v3-pagination">{{ $gyms->links() }}</div>@endif
                 </section>
+            </div>
+
+            <div class="public-surface-dark mt-12 grid items-center gap-6 p-7 sm:p-10 lg:grid-cols-[1fr_auto]">
+                <div>
+                    <p class="text-xs font-bold uppercase tracking-[.18em] text-cyan-300">For gym owners in India</p>
+                    <h2 class="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">Run a gym? List your branches and receive trial enquiries for ₹0.</h2>
+                    <p class="mt-2 max-w-2xl text-sm leading-6 text-slate-300">Publish your facilities, timings, and plans on Gym Atlas while managing memberships, billing, payroll, WhatsApp, and biometrics with our free CRM and iOS/Android Admin app.</p>
+                </div>
+                <div class="flex flex-wrap gap-3">
+                    <a href="{{ route('public.free-gym-crm') }}" class="public-button public-button-primary">Explore Free Gym CRM</a>
+                    <a href="{{ route('public.for-gyms') }}#lead-form" class="public-button border border-white/20 bg-white/10 text-white hover:bg-white/15">List your gym free</a>
+                </div>
             </div>
         </section>
     </div>

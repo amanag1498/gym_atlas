@@ -50,6 +50,12 @@ class UpdatePlatformSettingsRequest extends FormRequest
             'trainer_ios_min_build' => ['sometimes', 'required', 'integer', 'min:1'],
             'trainer_ios_min_version' => ['sometimes', 'required', 'string', 'max:40'],
             'trainer_ios_store_url' => ['nullable', 'url', 'max:2048'],
+            'admin_android_min_build' => ['sometimes', 'required', 'integer', 'min:1'],
+            'admin_android_min_version' => ['sometimes', 'required', 'string', 'max:40'],
+            'admin_android_store_url' => ['nullable', 'url', 'max:2048'],
+            'admin_ios_min_build' => ['sometimes', 'required', 'integer', 'min:1'],
+            'admin_ios_min_version' => ['sometimes', 'required', 'string', 'max:40'],
+            'admin_ios_store_url' => ['nullable', 'url', 'max:2048'],
             'upgrade_title' => ['sometimes', 'required', 'string', 'max:120'],
             'upgrade_message' => ['sometimes', 'required', 'string', 'max:500'],
         ];
@@ -93,7 +99,7 @@ class UpdatePlatformSettingsRequest extends FormRequest
                 return;
             }
 
-            foreach (['member_android', 'member_ios', 'trainer_android', 'trainer_ios'] as $target) {
+            foreach (['member_android', 'member_ios', 'trainer_android', 'trainer_ios', 'admin_android', 'admin_ios'] as $target) {
                 $minimumBuild = (int) ($effective["{$target}_min_build"] ?? 1);
                 $storeUrl = trim((string) ($effective["{$target}_store_url"] ?? ''));
                 if ($minimumBuild > 1 && $storeUrl === '') {

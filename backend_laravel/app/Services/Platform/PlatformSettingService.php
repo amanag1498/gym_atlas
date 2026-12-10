@@ -97,15 +97,54 @@ class PlatformSettingService
             'member_android_store_url' => 'https://play.google.com/store/apps/details?id=com.techybugs.gymatlas.member',
             'member_ios_min_build' => 1,
             'member_ios_min_version' => '1.0.0',
-            'member_ios_store_url' => null,
+            'member_ios_store_url' => 'https://apps.apple.com/in/app/gym-atlas-fitness-workouts/id6796442492',
             'trainer_android_min_build' => 1,
             'trainer_android_min_version' => '1.0.0',
             'trainer_android_store_url' => 'https://play.google.com/store/apps/details?id=com.techybugs.gymatlas.trainer',
             'trainer_ios_min_build' => 1,
             'trainer_ios_min_version' => '1.0.0',
-            'trainer_ios_store_url' => null,
+            'trainer_ios_store_url' => 'https://apps.apple.com/in/app/gym-atlas-coach/id6796442592',
+            'admin_android_min_build' => 1,
+            'admin_android_min_version' => '1.0.0',
+            'admin_android_store_url' => 'https://play.google.com/store/apps/details?id=com.techybugs.gymatlas.admin',
+            'admin_ios_min_build' => 1,
+            'admin_ios_min_version' => '1.0.0',
+            'admin_ios_store_url' => 'https://apps.apple.com/in/app/id6844947470',
             'upgrade_title' => 'Update Atlas to continue',
             'upgrade_message' => 'A newer version is required to keep your account secure and your experience running smoothly.',
+        ];
+    }
+
+    /**
+     * @return array{member: array{android: ?string, ios: ?string}, trainer: array{android: ?string, ios: ?string}, admin: array{android: ?string, ios: ?string}}
+     */
+    public function publicStoreUrls(): array
+    {
+        try {
+            $values = $this->all();
+        } catch (\Throwable) {
+            $values = $this->defaults();
+        }
+
+        $normalize = static function (mixed $url): ?string {
+            $trimmed = trim((string) ($url ?? ''));
+
+            return $trimmed !== '' ? $trimmed : null;
+        };
+
+        return [
+            'member' => [
+                'android' => $normalize($values['member_android_store_url'] ?? null),
+                'ios' => $normalize($values['member_ios_store_url'] ?? null),
+            ],
+            'trainer' => [
+                'android' => $normalize($values['trainer_android_store_url'] ?? null),
+                'ios' => $normalize($values['trainer_ios_store_url'] ?? null),
+            ],
+            'admin' => [
+                'android' => $normalize($values['admin_android_store_url'] ?? null),
+                'ios' => $normalize($values['admin_ios_store_url'] ?? null),
+            ],
         ];
     }
 

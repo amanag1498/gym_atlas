@@ -1,27 +1,40 @@
 @php
     $principles = [
-        ['title' => 'Connect the whole journey', 'copy' => 'Discovery, trial follow-up, membership, gym operations and coaching should continue as one understandable relationship.'],
-        ['title' => 'Make work visible', 'copy' => 'Members, trainers and operators need the right context at the moment they must decide or act.'],
-        ['title' => 'Keep control intentional', 'copy' => 'Public visibility, role access, gym permissions, audit history and user safety controls should remain explicit.'],
-        ['title' => 'Turn records into follow-up', 'copy' => 'Attendance, dues, plans, notes, progress and trial status matter when they guide the next useful action.'],
+        ['title' => 'No software paywalls', 'copy' => 'Gyms should not have to pay ₹2,000 to ₹15,000 per month or give up a cut of membership fees just to track dues, payroll, WhatsApp reminders, and attendance.'],
+        ['title' => 'Mobile-first for real owners', 'copy' => 'Running a gym happens on the floor, not behind a reception desktop. That is why Gym Atlas includes a dedicated iOS and Android Admin app alongside the Web CRM.'],
+        ['title' => 'Solo-first for members & trainers', 'copy' => 'Lifters can log unlimited routines and meals without joining a gym, and verified trainers can coach personal clients separately from gym-assigned rosters.'],
+        ['title' => 'Built for Indian gyms, ready anywhere', 'copy' => 'From INR billing, eSSL/ZKTeco/Hikvision biometric sync, WhatsApp Business reminders, and Indian food macros to global lifting and studio workflows.'],
+    ];
+
+    $breadcrumbSchema = [
+        '@context' => 'https://schema.org',
+        '@type' => 'BreadcrumbList',
+        'itemListElement' => [
+            ['@type' => 'ListItem', 'position' => 1, 'name' => 'Home', 'item' => route('public.home')],
+            ['@type' => 'ListItem', 'position' => 2, 'name' => 'About', 'item' => route('public.about')],
+        ],
     ];
 @endphp
 
-<x-public.layouts.app page-title="About Atlas" page-description="Atlas connects gym discovery, member continuity, trainer coaching and gym management in one fitness ecosystem.">
+<x-public.layouts.app
+    page-title="About Gym Atlas by Techybugs"
+    page-description="Gym Atlas by Techybugs is built in India for gyms, trainers, and lifters worldwide — delivering a ₹0 Gym CRM, iOS & Android Admin App, Coach App, and Workout Tracker."
+    :schemas="[$breadcrumbSchema]"
+>
     <section class="atlas-editorial-hero pb-20 pt-32 sm:pb-24 sm:pt-40">
         <div class="public-container-wide grid items-center gap-8 lg:grid-cols-[1.02fr_.98fr]">
             <div class="relative z-10 py-6 lg:py-14">
-                <p class="public-eyebrow">The Atlas story</p>
+                <p class="public-eyebrow">About Gym Atlas</p>
                 <h1 class="mt-6 max-w-4xl text-4xl font-semibold leading-[.98] tracking-[-.055em] text-white sm:text-6xl lg:text-7xl">A connected operating layer for the gym ecosystem.</h1>
-                <p class="mt-7 max-w-2xl text-base leading-8 text-slate-300 sm:text-lg">Atlas exists so finding a gym, joining it, running it and coaching within it do not become separate stories held together by spreadsheets, screenshots and chat threads.</p>
+                <p class="mt-7 max-w-2xl text-base leading-8 text-slate-300 sm:text-lg">Built by Techybugs in India for gyms and fitness communities everywhere, Gym Atlas replaces paper registers, scattered Excel sheets, and pricey CRM subscriptions with one ₹0 platform across Web, iOS, and Android.</p>
                 <div class="mt-9 flex flex-wrap gap-3">
-                    <a href="{{ url('/how-it-works') }}" class="public-button public-button-primary">Follow the journey</a>
-                    <a href="{{ url('/product') }}" class="public-button public-button-ghost-light">Explore the platform</a>
+                    <a href="{{ route('public.free-gym-crm') }}" class="public-button public-button-primary">Explore Free Gym CRM</a>
+                    <a href="{{ route('public.compare') }}" class="public-button public-button-ghost-light">Compare vs paid software</a>
                 </div>
             </div>
-            <div class="atlas-orbit-map" aria-label="The four connected Atlas product surfaces">
+            <div class="atlas-orbit-map" aria-label="The four connected free Atlas apps and CRM">
                 <div class="atlas-orbit-core"><img src="{{ asset('images/public-site/brand/atlas-mark-512.png') }}" width="512" height="512" alt="Atlas" class="h-16 w-16 object-contain"></div>
-                @foreach ([['Member App','Discover and progress'],['Trainer App','Plan and follow up'],['Gym Admin','Operate and retain']] as $surface)
+                @foreach ([['Web CRM','₹0 · 12 modules'],['Admin App','iOS & Android'],['Coach App','iOS & Android'],['Member App','Workout & Diet']] as $surface)
                     <div class="atlas-orbit-node"><strong>{{ $surface[0] }}</strong><span>{{ $surface[1] }}</span></div>
                 @endforeach
             </div>
@@ -31,9 +44,9 @@
     <section class="public-section bg-white" aria-labelledby="about-mission-heading">
         <div class="public-container-wide grid gap-14 lg:grid-cols-[.82fr_1.18fr]">
             <div class="lg:sticky lg:top-28 lg:self-start">
-                <p class="public-kicker">Why Atlas exists</p>
-                <h2 id="about-mission-heading" class="mt-5 max-w-xl text-4xl font-semibold leading-[1.03] tracking-[-.05em] text-slate-950 sm:text-5xl">The fitness journey should feel continuous.</h2>
-                <p class="mt-6 max-w-xl leading-8 text-slate-600">A visitor should understand a gym before enquiring. A gym should receive structured demand and continue it into membership. A trainer should coach with member context. Members should see their progress without losing continuity.</p>
+                <p class="public-kicker">Why we built Atlas</p>
+                <h2 id="about-mission-heading" class="mt-5 max-w-xl text-4xl font-semibold leading-[1.03] tracking-[-.05em] text-slate-950 sm:text-5xl">Enterprise gym tools without the monthly software bill.</h2>
+                <p class="mt-6 max-w-xl leading-8 text-slate-600">Most gyms in India and around the world still juggle registers, WhatsApp chats, separate biometric software, and standalone workout apps. Gym Atlas puts all four sides on one free system that works out of the box.</p>
             </div>
             <div>
                 @foreach ($principles as $principle)
@@ -49,10 +62,10 @@
     <section class="overflow-hidden bg-slate-50 py-16 sm:py-24">
         <div class="public-container-wide">
             <div class="mb-10 grid items-end gap-6 md:grid-cols-2">
-                <div><p class="public-kicker">One relationship, many perspectives</p><h2 class="mt-4 text-4xl font-semibold tracking-[-.05em] text-slate-950 sm:text-5xl">Real product surfaces, working together.</h2></div>
-                <p class="max-w-xl leading-8 text-slate-600 md:justify-self-end">Members see progress. Trainers see coaching context. Operators see the work that keeps a gym healthy. Atlas connects those perspectives without pretending they are the same job.</p>
+                <div><p class="public-kicker">One record, four perspectives</p><h2 class="mt-4 text-4xl font-semibold tracking-[-.05em] text-slate-950 sm:text-5xl">Built for owners, staff, coaches, and lifters.</h2></div>
+                <p class="max-w-xl leading-8 text-slate-600 md:justify-self-end">Members see their workouts, meals, and PRs. Coaches see client progress. Owners see collections, dues, payroll, attendance, and leads across Web, iOS, and Android.</p>
             </div>
-            <figure class="atlas-editorial-art"><img src="{{ asset('images/public-site/editorial/gym-operations-team.webp') }}" width="1800" height="900" alt="Gym team using Atlas to coordinate member operations" loading="lazy"><figcaption>Members and verified trainers can begin independently. When they connect with a gym, each role keeps a purpose-built perspective while sharing the right operational context.</figcaption></figure>
+            <figure class="atlas-editorial-art"><img src="{{ asset('images/public-site/editorial/gym-operations-team.webp') }}" width="1800" height="900" alt="Gym team using Atlas to coordinate member operations" loading="lazy"><figcaption>Every Gym Atlas app and CRM module is available for ₹0, with strict role-based separation between members, verified trainers, staff, and branch owners.</figcaption></figure>
             <div class="atlas-visual-ribbon">
                 @foreach ([['product/member/dashboard-720.webp','Member progress dashboard'],['product/trainer/clients-720.webp','Trainer client overview'],['product/member/workouts-720.webp','Member workout plan'],['product/trainer/workout-builder-720.webp','Trainer workout builder']] as $visual)
                     <figure><img src="{{ asset('images/'.$visual[0]) }}" width="720" height="1280" alt="{{ $visual[1] }}" loading="lazy"></figure>
@@ -61,5 +74,5 @@
         </div>
     </section>
 
-    <section class="public-section bg-white"><div class="public-container"><x-public.cta-section eyebrow="See how it connects" title="Follow the Atlas journey from discovery to daily progress." copy="Explore the product surfaces and understand what each person can do in the current ecosystem." primary-label="Explore Atlas" :primary-href="url('/product')" secondary-label="How Atlas works" :secondary-href="url('/how-it-works')" /></div></section>
+    <section class="public-section bg-white"><div class="public-container"><x-public.cta-section eyebrow="Get started free" title="Bring your gym, coaching, or training onto Gym Atlas." copy="Onboard a gym at ₹0, compare us against paid software, or browse gyms near you." primary-label="Explore Free Gym CRM" :primary-href="route('public.free-gym-crm')" secondary-label="How Atlas works" :secondary-href="route('public.how-it-works')" /></div></section>
 </x-public.layouts.app>

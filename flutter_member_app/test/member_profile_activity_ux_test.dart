@@ -121,10 +121,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Checked in today'), findsOneWidget);
+    expect(find.text('Checked in'), findsOneWidget);
     expect(find.text('2'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('Recent Check-ins'),
+      find.text('Visit history'),
       300,
       scrollable: find.byType(Scrollable).first,
     );
@@ -132,13 +132,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Koramangala'), findsOneWidget);
     expect(find.text('Koramangala • Biometric check-in'), findsOneWidget);
+    expect(find.text('Sunday, 20 Sep 2026'), findsOneWidget);
+    expect(find.text('1:00 PM'), findsOneWidget);
+    expect(find.text('Auto checkout'), findsOneWidget);
+    expect(find.text('3:00 PM'), findsOneWidget);
     expect(find.text('Load more visits'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    await tester.ensureVisible(find.text('Load more visits'));
     await tester.tap(find.text('Load more visits'));
     await tester.pumpAndSettle();
     expect(repository.attendancePages, <int>[1, 2]);
     expect(find.textContaining('Indiranagar'), findsOneWidget);
+    expect(find.text('Not recorded'), findsOneWidget);
     expect(find.text('Load more visits'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -219,6 +225,10 @@ class _ProfileActivityRepository extends MemberRepository {
       },
       'check_in_method': page == 1 ? 'biometric' : 'manual',
       'checked_in_at': '2026-09-${page == 1 ? '20' : '18'}T07:30:00Z',
+      if (page == 1) ...{
+        'checked_out_at': '2026-09-20T09:30:00Z',
+        'checkout_source': 'system_auto',
+      },
     };
     return <String, dynamic>{
       'data': <Map<String, dynamic>>[visit],

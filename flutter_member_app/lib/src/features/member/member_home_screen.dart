@@ -554,12 +554,10 @@ class _MemberHomeScreenState extends State<MemberHomeScreen>
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (context) => MemberSettingsScreen(
-          repository: _memberRepository,
           session: session,
           onOpenProfile: _openProfileScreen,
           onOpenMembership: _openMembershipScreen,
           onOpenAttendance: _openAttendanceScreen,
-          onPreferencesChanged: _load,
         ),
       ),
     );
@@ -2119,7 +2117,6 @@ class _DashboardPage extends StatelessWidget {
     ];
     final readinessCount = readinessSignals.where((value) => value).length;
     final readinessPercent = (0.18 + (readinessCount * 0.16)).clamp(0.18, 0.98);
-    final weeklyActivity = _weeklyActivityDays(history);
     final latestWorkoutItems = _latestWorkoutItems(history);
     final heroLabel = 'Today\'s readiness';
     final heroTitle = checkedInToday
@@ -2250,14 +2247,6 @@ class _DashboardPage extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             RevealOnBuild(
-              delay: const Duration(milliseconds: 75),
-              child: _WeeklyActivityStrip(
-                days: weeklyActivity,
-                onOpenLogbook: onOpenLogbook,
-              ),
-            ),
-            const SizedBox(height: 16),
-            RevealOnBuild(
               delay: const Duration(milliseconds: 90),
               child: _DashboardSection(
                 eyebrow: 'Movement',
@@ -2304,32 +2293,6 @@ class _DashboardPage extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  List<_WeeklyActivityDay> _weeklyActivityDays(
-    List<Map<String, dynamic>> sessions,
-  ) {
-    final today = indiaNow();
-    final normalizedToday = indiaDateTime(today.year, today.month, today.day);
-    return List<_WeeklyActivityDay>.generate(7, (index) {
-      final day = normalizedToday.subtract(Duration(days: 6 - index));
-      final count = sessions.where((session) {
-        final date = tryParseIndiaDate(
-          session['session_date']?.toString() ?? '',
-        );
-        if (date == null) {
-          return false;
-        }
-        return date.year == day.year &&
-            date.month == day.month &&
-            date.day == day.day;
-      }).length;
-      return _WeeklyActivityDay(
-        date: day,
-        sessions: count,
-        isToday: index == 6,
-      );
-    });
   }
 
   List<Map<String, Object>> _latestWorkoutItems(
@@ -2390,18 +2353,6 @@ class _DashboardPage extends StatelessWidget {
     }
     return num.tryParse(value?.toString() ?? '')?.round();
   }
-}
-
-class _WeeklyActivityDay {
-  const _WeeklyActivityDay({
-    required this.date,
-    required this.sessions,
-    required this.isToday,
-  });
-
-  final DateTime date;
-  final int sessions;
-  final bool isToday;
 }
 
 class _DashboardChipData {
@@ -3438,110 +3389,6 @@ class _DashboardFocusBanner extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _WeeklyActivityStrip extends StatelessWidget {
-  const _WeeklyActivityStrip({required this.days, required this.onOpenLogbook});
-
-  final List<_WeeklyActivityDay> days;
-  final VoidCallback onOpenLogbook;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context).textTheme;
-    final total = days.fold<int>(0, (total, day) => total + day.sessions);
-    final peak = days.fold<int>(1, (peak, day) => math.max(peak, day.sessions));
-
-    return PremiumCard(
-      key: const ValueKey('weekly-activity-chart'),
-      borderRadius: 24,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Last 7 days', style: theme.titleMedium),
-          const SizedBox(height: 4),
-          if (total == 0) ...[
-            Text('No workouts logged this week', style: theme.bodyMedium),
-            const SizedBox(height: 4),
-            TextButton.icon(
-              onPressed: onOpenLogbook,
-              icon: const Icon(Icons.arrow_forward_rounded, size: 16),
-              iconAlignment: IconAlignment.end,
-              label: const Text('View logbook'),
-            ),
-          ] else ...[
-            Text(
-              '$total ${total == 1 ? 'workout' : 'workouts'} logged',
-              style: theme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                for (final day in days)
-                  Expanded(
-                    child: _WeeklyActivityColumn(day: day, peak: peak),
-                  ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _WeeklyActivityColumn extends StatelessWidget {
-  const _WeeklyActivityColumn({required this.day, required this.peak});
-
-  final _WeeklyActivityDay day;
-  final int peak;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context).textTheme;
-    final dayLabel = DateFormat('E').format(day.date);
-    return Semantics(
-      excludeSemantics: true,
-      label:
-          '${DateFormat('EEEE, MMMM d').format(day.date)}, ${day.sessions} ${day.sessions == 1 ? 'session' : 'sessions'}',
-      child: Column(
-        spacing: 8,
-        children: [
-          SizedBox(
-            height: 48,
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              child: Container(
-                width: 16,
-                height: day.sessions == 0 ? 3 : 48 * day.sessions / peak,
-                decoration: BoxDecoration(
-                  color: day.sessions == 0
-                      ? AppColors.stroke
-                      : day.isToday
-                      ? AppColors.primaryBright
-                      : AppColors.primary.withValues(alpha: 0.58),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-            ),
-          ),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              dayLabel,
-              style: theme.labelSmall?.copyWith(
-                color: day.isToday
-                    ? AppColors.primaryBright
-                    : AppColors.textMuted,
-                fontWeight: day.isToday ? FontWeight.w700 : null,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

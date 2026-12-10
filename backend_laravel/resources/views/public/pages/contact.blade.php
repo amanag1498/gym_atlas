@@ -3,22 +3,43 @@
     $supportEmail = $settings['support_email'] ?? null;
     $supportPhone = $settings['support_phone'] ?? null;
     $whatsappNumber = preg_replace('/\D+/', '', (string) config('services.public_whatsapp.number', '+917451008842')) ?: '917451008842';
-    $whatsappUrl = 'https://wa.me/'.$whatsappNumber.'?text='.rawurlencode('Hello Atlas, I would like help with app access or onboarding.');
+    $whatsappUrl = 'https://wa.me/'.$whatsappNumber.'?text='.rawurlencode('Hello Atlas, I would like help getting started on Gym Atlas.');
     $inquiryOptions = [
-        'user' => ['label' => 'Member or visitor', 'help' => 'Independent Member App access, gym discovery or account questions.'],
-        'gym' => ['label' => 'Gym', 'help' => 'Onboarding, operations and public-listing questions.'],
-        'trainer' => ['label' => 'Trainer', 'help' => 'Independent verification or gym-connected Trainer App access.'],
-        'support' => ['label' => 'Support', 'help' => 'Technical, privacy, safety or account help.'],
+        'user' => ['label' => 'Member or lifter', 'help' => 'Questions about the free iOS & Android workout tracker, diet logs, or gym discovery.'],
+        'gym' => ['label' => 'Gym owner or staff', 'help' => 'Onboarding your gym onto the ₹0 CRM, iOS & Android Admin app, CSV import, or biometrics.'],
+        'trainer' => ['label' => 'Personal trainer', 'help' => 'Trainer account verification for private clients or connecting with your gym.'],
+        'support' => ['label' => 'Support & privacy', 'help' => 'Technical help, safety reports, or account data questions.'],
+    ];
+
+    $contactSchema = [
+        '@context' => 'https://schema.org',
+        '@type' => 'ContactPage',
+        'name' => 'Contact Gym Atlas',
+        'url' => route('public.contact'),
+        'description' => 'Contact the Gym Atlas team for free gym CRM onboarding, iOS & Android trainer verification, member app help, or technical support.',
+    ];
+
+    $breadcrumbSchema = [
+        '@context' => 'https://schema.org',
+        '@type' => 'BreadcrumbList',
+        'itemListElement' => [
+            ['@type' => 'ListItem', 'position' => 1, 'name' => 'Home', 'item' => route('public.home')],
+            ['@type' => 'ListItem', 'position' => 2, 'name' => 'Contact', 'item' => route('public.contact')],
+        ],
     ];
 @endphp
 
-<x-public.layouts.app page-title="Contact Atlas" page-description="Send a structured Atlas enquiry for member help, gym onboarding, trainer access or account support.">
+<x-public.layouts.app
+    page-title="Contact Gym Atlas"
+    page-description="Reach the Gym Atlas team on WhatsApp or via enquiry form for ₹0 gym CRM onboarding, trainer verification, workout tracker help, or support."
+    :schemas="[$contactSchema, $breadcrumbSchema]"
+>
     <section class="atlas-contact-stage overflow-hidden pb-20 pt-36 sm:pb-28 sm:pt-44" aria-labelledby="contact-form-heading">
         <div class="public-container-wide relative grid gap-12 lg:grid-cols-[.8fr_1.2fr] lg:items-start">
             <div class="lg:sticky lg:top-28">
-                <p class="public-eyebrow">Atlas support desk</p>
+                <p class="public-eyebrow">Talk to the Atlas team</p>
                 <h1 class="mt-6 text-4xl font-semibold leading-[.98] tracking-[-.055em] text-white sm:text-6xl">Reach the right team with the right context.</h1>
-                <p class="mt-6 max-w-xl text-base leading-8 text-slate-300 sm:text-lg">Choose who you are and explain what you need. Your request stays categorized from the first message, so it reaches the right workflow.</p>
+                <p class="mt-6 max-w-xl text-base leading-8 text-slate-300 sm:text-lg">Pick whether you are a gym owner, trainer, or member, and tell us what you need. For faster replies in India, message us directly on WhatsApp.</p>
                 <a href="{{ $whatsappUrl }}" target="_blank" rel="noopener noreferrer" class="mt-7 flex items-center gap-4 rounded-2xl bg-[#25D366] p-4 text-white shadow-[0_18px_50px_rgba(37,211,102,.2)] transition hover:-translate-y-0.5 hover:bg-[#1fbd59] hover:text-white">
                     <span class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/20 text-xl" aria-hidden="true"><i class="ti ti-brand-whatsapp"></i></span>
                     <span><strong class="block">WhatsApp Atlas</strong><small class="mt-1 block text-white/85">Chat with us at +91 74510 08842</small></span><span class="ml-auto text-xl" aria-hidden="true">→</span>
@@ -29,6 +50,10 @@
                             <span>{{ strtoupper(substr($option['label'], 0, 1)) }}</span><span><strong class="block text-sm text-white">{{ $option['label'] }}</strong><small class="mt-1 block leading-5 text-slate-400">{{ $option['help'] }}</small></span>
                         </a>
                     @endforeach
+                </div>
+                <div class="mt-6 flex flex-wrap gap-4 text-sm font-semibold text-cyan-300">
+                    <a href="{{ route('public.faq') }}" class="hover:text-white">Read 30+ FAQs →</a>
+                    <a href="{{ route('public.free-gym-crm') }}" class="hover:text-white">Explore Free Gym CRM →</a>
                 </div>
                 @if ($supportPhone || $supportEmail)
                     <div class="mt-8 flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-6 text-sm text-slate-300">
@@ -44,7 +69,7 @@
 
                 <div class="atlas-contact-form-shell p-6 sm:p-10">
                     <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-7">
-                        <div><p class="public-kicker">Structured enquiry</p><h2 id="contact-form-heading" class="mt-3 text-3xl font-semibold tracking-[-.04em] text-slate-950">Tell us what you need.</h2></div>
+                        <div><p class="public-kicker">Send a message</p><h2 id="contact-form-heading" class="mt-3 text-3xl font-semibold tracking-[-.04em] text-slate-950">Tell us what you need.</h2></div>
                         <span class="rounded-full bg-brand-50 px-3 py-2 text-xs font-bold text-brand-700">{{ $inquiryOptions[$inquiryType]['label'] }}</span>
                     </div>
                     <form method="POST" action="{{ route('public.contact.store') }}" class="mt-7 space-y-5">
@@ -57,8 +82,8 @@
                             <div class="atlas-field"><label for="phone" class="mb-2 block text-sm font-semibold text-slate-800">Phone number <span class="font-normal text-slate-500">(optional)</span></label><input id="phone" name="phone" type="text" value="{{ old('phone') }}" class="form-control" autocomplete="tel" @error('phone') aria-invalid="true" aria-describedby="contact_phone_error" @enderror>@error('phone')<p id="contact_phone_error" class="mt-2 text-sm text-rose-600">{{ $message }}</p>@enderror</div>
                             <div class="atlas-field"><label for="inquiry_type" class="mb-2 block text-sm font-semibold text-slate-800">Enquiry type <span class="text-rose-600" aria-hidden="true">*</span></label><select id="inquiry_type" name="inquiry_type" class="form-control" required @error('inquiry_type') aria-invalid="true" aria-describedby="contact_type_error" @enderror>@foreach ($inquiryOptions as $value => $option)<option value="{{ $value }}" @selected(old('inquiry_type', $inquiryType) === $value)>{{ $option['label'] }}</option>@endforeach</select>@error('inquiry_type')<p id="contact_type_error" class="mt-2 text-sm text-rose-600">{{ $message }}</p>@enderror</div>
                         </div>
-                        <div class="atlas-field"><label for="message" class="mb-2 block text-sm font-semibold text-slate-800">How can we help? <span class="text-rose-600" aria-hidden="true">*</span></label><textarea id="message" name="message" rows="7" class="form-control" required @error('message') aria-invalid="true" aria-describedby="contact_message_error" @enderror>{{ old('message') }}</textarea>@error('message')<p id="contact_message_error" class="mt-2 text-sm text-rose-600">{{ $message }}</p>@enderror</div>
-                        <div class="flex flex-col gap-4 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between"><p class="max-w-sm text-xs leading-6 text-slate-500">Fields marked required help the team identify and respond to your request.</p><div class="flex flex-col gap-3 sm:flex-row"><a href="{{ $whatsappUrl }}" target="_blank" rel="noopener noreferrer" class="public-button bg-[#25D366] text-white hover:bg-[#1fbd59]">WhatsApp</a><button type="submit" class="public-button public-button-primary">Send message <span aria-hidden="true">→</span></button></div></div>
+                        <div class="atlas-field"><label for="message" class="mb-2 block text-sm font-semibold text-slate-800">How can we help? <span class="text-rose-600" aria-hidden="true">*</span></label><textarea id="message" name="message" rows="5" class="form-control" required @error('message') aria-invalid="true" aria-describedby="contact_message_error" @enderror>{{ old('message') }}</textarea>@error('message')<p id="contact_message_error" class="mt-2 text-sm text-rose-600">{{ $message }}</p>@enderror</div>
+                        <div class="flex flex-col gap-4 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between"><p class="max-w-sm text-xs leading-6 text-slate-500">Include your gym name or email so our team can respond quickly.</p><div class="flex flex-col gap-3 sm:flex-row"><a href="{{ $whatsappUrl }}" target="_blank" rel="noopener noreferrer" class="public-button bg-[#25D366] text-white hover:bg-[#1fbd59]">WhatsApp</a><button type="submit" class="public-button public-button-primary">Send message <span aria-hidden="true">→</span></button></div></div>
                     </form>
                 </div>
             </div>

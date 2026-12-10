@@ -10,6 +10,15 @@ class MemberWorkoutPreference extends Model
 {
     use HasFactory;
 
+    protected $attributes = [
+        'show_weight_goal' => true,
+        'scheduled_workout_reminder_enabled' => true,
+        'reminder_minutes_before' => 60,
+        'default_workout_time' => '18:00:00',
+        'missed_workout_follow_up_enabled' => true,
+        'streak_encouragement_enabled' => true,
+    ];
+
     protected $fillable = [
         'member_id', 'target_weight_kg', 'target_weight_updated_at', 'show_weight_goal',
         'timezone', 'scheduled_workout_reminder_enabled', 'reminder_minutes_before',

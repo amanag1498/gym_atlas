@@ -15,11 +15,25 @@ class WorkoutScheduleService
 {
     public function __construct(private readonly WorkoutAnalyticsService $analytics) {}
 
+    public function preferenceFor(User $member): MemberWorkoutPreference
+    {
+        return DB::transaction(function () use ($member): MemberWorkoutPreference {
+            $preference = $member->workoutPreference()->firstOrCreate();
+            if ($preference->wasRecentlyCreated) {
+                $this->syncScheduledWorkoutReminders($member, $preference);
+
+                return $preference->refresh();
+            }
+
+            return $preference;
+        });
+    }
+
     /** @param array<string, mixed> $payload */
     public function savePreference(User $member, array $payload): MemberWorkoutPreference
     {
         return DB::transaction(function () use ($member, $payload): MemberWorkoutPreference {
-            $preference = MemberWorkoutPreference::query()->firstOrNew(['member_id' => $member->id]);
+            $preference = $member->workoutPreference()->firstOrCreate();
             if (array_key_exists('target_weight_kg', $payload)
                 && (string) $preference->target_weight_kg !== (string) $payload['target_weight_kg']) {
                 $payload['target_weight_updated_at'] = $payload['target_weight_kg'] === null ? null : now();

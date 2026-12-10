@@ -3,7 +3,7 @@
 ## App information
 
 - Name: `Gym Atlas Admin`
-- Subtitle: `Run your gym from anywhere`
+- Subtitle: `Free Gym CRM & Owner App`
 - Primary category: `Business`
 - Secondary category: `Health & Fitness`
 - Content rights: the app does not contain third-party licensed content
@@ -11,31 +11,33 @@
 
 ## Promotional text
 
-Run your gym from your phone: track collections, renewals, attendance, staff
-payroll, self-enrollment QR codes, rewards, events and WhatsApp leads.
+Run your gym from your iPhone for ₹0: track collections, dues, PDF invoices,
+QR & biometric attendance, staff payroll, WhatsApp Business, rewards & branches.
 
 ## Keywords
 
-`gym,admin,fitness,billing,attendance,memberships,payroll,crm,owner,management`
+`gym crm,gym management,fitness,billing,attendance,essl,payroll,owner,india`
 
 ## Description
 
-Gym Atlas Admin gives gym owners, branch managers, and authorized staff a
-complete mobile workspace for daily gym operations.
+Gym Atlas Admin gives gym owners, branch managers, and staff a free (₹0, 0%
+collection cut) mobile workspace for daily gym operations across India and
+worldwide—synced live with the Gym Atlas Web CRM.
 
-Track revenue and pending dues, onboard members, scan QR attendance, manage
-biometric devices and Smart Attendance hubs, configure trainer/staff salaries
-and commissions, run events, and manage member rewards across branches.
+Track cash, UPI, and card revenue and pending dues, onboard walk-in members via
+self-enrollment QR posters, scan QR attendance, review eSSL/ZKTeco/Hikvision
+biometric logs, configure staff salaries and trainer commissions, run events,
+and manage member rewards across branches.
 
 Key features:
 
-- Live operational dashboard with 30-day revenue and attendance charts
-- Multi-gym and branch scope switcher
+- Live operational dashboard with 30-day revenue and attendance trends
+- Multi-gym and branch scope switcher with role-based staff permissions
 - Member directory, CSV import/export, self-enrollment QR posters and trials
-- Membership lifecycle, custom fees, PDF invoices and finance ledger
-- Fixed salary profiles, commission splits and monthly payroll payouts
-- QR, manual, biometric and Smart Attendance check-ins + correction approvals
-- Diet plans, events, announcements, WhatsApp Business inbox and campaigns
+- Membership renewals, freezes, custom fees, PDF invoices and reversible ledger
+- Fixed salary profiles, trainer commission splits and monthly payroll payouts
+- Manual check-ins, mobile QR scanner and eSSL, ZKTeco & Hikvision biometrics
+- Diet plans, events, announcements, official Meta WhatsApp Business and leads
 - Gym profile photo uploads, public listing controls, rewards and audit logs
 
 Access requires an active Gym Atlas owner, branch manager, or staff account.

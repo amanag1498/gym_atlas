@@ -4,7 +4,6 @@ import 'package:flutter_member_app/src/core/models.dart';
 import 'package:flutter_member_app/src/core/secure_storage_service.dart';
 import 'package:flutter_member_app/src/features/auth/auth_service.dart';
 import 'package:flutter_member_app/src/features/auth/session_controller.dart';
-import 'package:flutter_member_app/src/features/member/member_repository.dart';
 import 'package:flutter_member_app/src/features/member/member_settings_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -38,12 +37,10 @@ void main() {
             disableAnimations: true,
           ),
           child: MemberSettingsScreen(
-            repository: MemberRepository(client),
             session: session,
             onOpenProfile: _noop,
             onOpenMembership: _noop,
             onOpenAttendance: _noop,
-            onPreferencesChanged: _noop,
           ),
         ),
       ),
@@ -60,7 +57,7 @@ void main() {
       find.text('Check-ins, attendance, and automatic gym visits'),
       findsOneWidget,
     );
-    expect(find.text('Progress & Reminders'), findsOneWidget);
+    expect(find.text('Progress & Reminders'), findsNothing);
     expect(find.text('Cloud'), findsNothing);
     expect(tester.takeException(), isNull);
 

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gym_flutter_core/gym_flutter_core.dart';
 
@@ -121,6 +122,16 @@ void main() {
     expect(find.text('Atlas'), findsOneWidget);
     expect(tester.getCenter(find.byType(Image)).dx, closeTo(160, 0.01));
     expect(tester.getCenter(find.text('fitness')).dx, closeTo(160, 0.01));
+    final opening = find.descendant(
+      of: find.text('Start your'),
+      matching: find.byType(RichText),
+    );
+    final paragraph = tester.renderObject<RenderParagraph>(opening);
+    final your = paragraph.getBoxesForSelection(
+      const TextSelection(baseOffset: 6, extentOffset: 10),
+    );
+    expect(your, isNotEmpty);
+    expect(your.last.right, lessThanOrEqualTo(paragraph.size.width + .01));
   });
 
   testWidgets('splash appears at launch and then reveals the app', (

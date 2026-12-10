@@ -91,7 +91,8 @@ class _MemberMembershipScreenState extends State<MemberMembershipScreen> {
     final upcomingClosure = membership?['upcoming_closure'] is Map
         ? Map<String, dynamic>.from(membership!['upcoming_closure'] as Map)
         : const <String, dynamic>{};
-    final operatingState = operatingStatus['state']?.toString().toLowerCase() ?? '';
+    final operatingState =
+        operatingStatus['state']?.toString().toLowerCase() ?? '';
     final hasCustomFee = customFee['custom_fee_enabled'] == true;
     final operatingLabel = operatingStatus['label']?.toString().trim() ?? '';
     final operatingDetail = operatingStatus['detail']?.toString().trim() ?? '';
@@ -114,7 +115,9 @@ class _MemberMembershipScreenState extends State<MemberMembershipScreen> {
         !(operatingState == 'holiday' && upcomingClosure['is_today'] == true);
     final occupancyCount = (liveOccupancy['members_in_gym_count'] as num?)
         ?.toInt();
-    final occupancyBusyness = liveOccupancy['busyness_label']?.toString().trim();
+    final occupancyBusyness = liveOccupancy['busyness_label']
+        ?.toString()
+        .trim();
     final inGymText = occupancyCount != null
         ? '$occupancyCount in gym · ${occupancyBusyness?.isNotEmpty == true ? occupancyBusyness : 'Quiet'}'
         : null;
@@ -168,10 +171,12 @@ class _MemberMembershipScreenState extends State<MemberMembershipScreen> {
                     _FitAnimatedSection(
                       child: GuideTarget(
                         id: 'member_membership_v1/status',
-                        child: _MembershipProfileHeader(
+                        child: _MembershipSummaryCard(
                           gymName: gymName,
                           branchName: branchName,
                           status: status,
+                          paid: _formatCurrency(membership['amount_paid']),
+                          expiry: _formatDate(membership['expiry_date']),
                         ),
                       ),
                     ),
@@ -198,34 +203,6 @@ class _MemberMembershipScreenState extends State<MemberMembershipScreen> {
                       ),
                       const SizedBox(height: 15),
                     ],
-                    _FitAnimatedSection(
-                      delay: const Duration(milliseconds: 70),
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: _FitInfoCell(
-                              title: status,
-                              subtitle: 'Status',
-                            ),
-                          ),
-                          const SizedBox(width: 15),
-                          Expanded(
-                            child: _FitInfoCell(
-                              title: _formatCurrency(membership['amount_paid']),
-                              subtitle: 'Paid',
-                            ),
-                          ),
-                          const SizedBox(width: 15),
-                          Expanded(
-                            child: _FitInfoCell(
-                              title: _formatDate(membership['expiry_date']),
-                              subtitle: 'Expiry',
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 25),
                     if (showClosureBanner) ...<Widget>[
                       _FitAnimatedSection(
                         delay: const Duration(milliseconds: 95),
@@ -429,6 +406,7 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
   bool _loading = true;
   bool _loadingMore = false;
   String? _error;
+  bool _loadMoreFailed = false;
   ApiPagination _pagination = const ApiPagination.singlePage();
   List<Map<String, dynamic>> _attendance = const <Map<String, dynamic>>[];
   Map<String, dynamic> _attendanceStatus = const <String, dynamic>{};
@@ -441,8 +419,9 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
   }
 
   Future<void> _load({bool append = false}) async {
-    if (append && (_loadingMore || !_pagination.hasMore)) return;
+    if (_loadingMore || (append && (_loading || !_pagination.hasMore))) return;
     setState(() {
+      _loadMoreFailed = false;
       if (append) {
         _loadingMore = true;
       } else {
@@ -473,8 +452,13 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
           results[2]['data'] as Map? ?? const <String, dynamic>{},
         );
       }
-    } catch (exception) {
-      _error = _activityHistoryError(exception);
+    } catch (_) {
+      if (append) {
+        _loadMoreFailed = true;
+      } else {
+        _error =
+            'Could not load your attendance. Check your connection and try again.';
+      }
     }
 
     if (mounted) {
@@ -487,19 +471,20 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final latestGym = _attendance.isEmpty
-        ? 'No gym yet'
-        : _attendance.first['gym'] is Map
-        ? _stringValue(
-            (_attendance.first['gym'] as Map)['name'],
-            fallback: 'Gym unavailable',
-          )
-        : 'Gym unavailable';
     final checkedInToday = _attendanceStatus['checked_in_today'] == true;
     final attendanceEnabled = _attendanceStatus['enabled'] == true;
+    final visitsByDay = <String, List<Map<String, dynamic>>>{};
+    for (final visit in _attendance) {
+      final date = tryParseIndiaDate(visit['checked_in_at']?.toString() ?? '');
+      final day = date == null
+          ? 'Date unavailable'
+          : DateFormat('EEEE, d MMM yyyy').format(inIndia(date));
+      visitsByDay.putIfAbsent(day, () => []).add(visit);
+    }
+    final theme = Theme.of(context).textTheme;
 
     return AppGradientScaffold(
-      title: 'Activity History',
+      title: 'Attendance History',
       body: SafeArea(
         bottom: false,
         child: _loading
@@ -519,101 +504,149 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
                     AppSpacing.lg,
                     AppSpacing.xl,
                   ),
-                  children: <Widget>[
+                  children: [
                     _MembershipTopBar(
-                      title: 'Activity History',
-                      subtitle: 'Attendance history and latest check-ins.',
-                      onRefresh: _loading ? null : _load,
+                      title: 'Attendance History',
+                      onRefresh: _load,
                     ),
                     const SizedBox(height: AppSpacing.md),
-                    _FitAnimatedSection(
-                      child: GuideTarget(
-                        id: 'member_attendance_v1/status',
-                        child: _AttendanceHeader(
-                          latestGym: latestGym,
-                          totalVisits: _pagination.total,
-                          checkedInToday: checkedInToday,
-                          enabled: attendanceEnabled,
-                          statusMessage: _stringValue(
-                            _attendanceStatus['message'],
-                            fallback:
-                                'Connect to an active gym membership to use check-ins.',
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 15),
-                    _FitAnimatedSection(
-                      delay: const Duration(milliseconds: 45),
-                      child: GuideTarget(
-                        id: 'member_attendance_v1/biometric',
-                        child: _BiometricAttendanceCard(
-                          attendanceEnabled: attendanceEnabled,
-                          biometricEnabled:
-                              _biometricProfile['biometric_enabled'] == true,
-                          biometricRegistered:
-                              _biometricProfile['biometric_registered'] == true,
-                          message: _stringValue(
-                            _biometricProfile['message'],
-                            fallback:
-                                'Ask your gym to enroll your biometric attendance profile.',
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 25),
-                    _FitAnimatedSection(
-                      delay: const Duration(milliseconds: 90),
-                      child: GuideTarget(
-                        id: 'member_attendance_v1/history',
-                        child: _FitGroup(
-                          title: 'Recent Check-ins',
-                          children: _attendance.isEmpty
-                              ? <Widget>[
-                                  _FitInlineEmpty(
-                                    icon: Icons.fact_check_outlined,
-                                    title: 'No attendance history yet',
-                                    message: attendanceEnabled
-                                        ? 'Your verified gym visits will appear here after your first check-in.'
-                                        : 'Attendance becomes available with active gym access.',
-                                  ),
-                                ]
-                              : <Widget>[
-                                  ..._attendance.map(
-                                    (entry) =>
-                                        _AttendanceHistoryRow(entry: entry),
-                                  ),
-                                  if (_pagination.hasMore) ...<Widget>[
-                                    const SizedBox(height: 8),
-                                    SizedBox(
-                                      width: double.infinity,
-                                      child: OutlinedButton.icon(
-                                        onPressed: _loadingMore
-                                            ? null
-                                            : () => _load(append: true),
-                                        icon: _loadingMore
-                                            ? const SizedBox.square(
-                                                dimension: 16,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      strokeWidth: 2,
-                                                    ),
-                                              )
-                                            : const Icon(
-                                                Icons.expand_more_rounded,
-                                              ),
-                                        label: Text(
-                                          _loadingMore
-                                              ? 'Loading visits...'
-                                              : 'Load more visits',
-                                        ),
-                                      ),
+                    GuideTarget(
+                      id: 'member_attendance_v1/status',
+                      child: PremiumCard(
+                        padding: const EdgeInsets.all(AppSpacing.md),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            IntrinsicHeight(
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    flex: 2,
+                                    child: _AttendanceStat(
+                                      value: !attendanceEnabled
+                                          ? 'Unavailable'
+                                          : checkedInToday
+                                          ? 'Checked in'
+                                          : 'No check-in yet',
+                                      label: 'Today',
                                     ),
-                                  ],
+                                  ),
+                                  const VerticalDivider(
+                                    width: 16,
+                                    thickness: 1,
+                                    color: AppColors.stroke,
+                                  ),
+                                  Expanded(
+                                    child: _AttendanceStat(
+                                      value: '${_pagination.total}',
+                                      label: 'Total visits',
+                                    ),
+                                  ),
                                 ],
+                              ),
+                            ),
+                            if (!attendanceEnabled) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                _stringValue(
+                                  _attendanceStatus['message'],
+                                  fallback:
+                                      'Attendance requires an active gym membership.',
+                                ),
+                                style: theme.bodySmall,
+                              ),
+                            ],
+                            const Divider(height: 24, color: AppColors.stroke),
+                            GuideTarget(
+                              id: 'member_attendance_v1/biometric',
+                              child: _BiometricAttendanceStatus(
+                                ready:
+                                    attendanceEnabled &&
+                                    _biometricProfile['biometric_enabled'] ==
+                                        true &&
+                                    _biometricProfile['biometric_registered'] ==
+                                        true,
+                                message: _stringValue(
+                                  _biometricProfile['message'],
+                                  fallback:
+                                      'Ask your gym about biometric check-in.',
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
+                    const SizedBox(height: AppSpacing.lg),
+                    GuideTarget(
+                      id: 'member_attendance_v1/history',
+                      child: Text('Visit history', style: theme.titleLarge),
+                    ),
+                    if (visitsByDay.isEmpty) ...[
+                      const SizedBox(height: AppSpacing.sm),
+                      PremiumCard(
+                        padding: const EdgeInsets.all(AppSpacing.md),
+                        child: _FitInlineEmpty(
+                          icon: Icons.fact_check_outlined,
+                          title: 'No attendance history yet',
+                          message: attendanceEnabled
+                              ? 'Your gym visits will appear here after your first check-in.'
+                              : 'Attendance becomes available with active gym access.',
+                        ),
+                      ),
+                    ],
+                    for (final group in visitsByDay.entries) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(top: 16, bottom: 8),
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            group.key,
+                            style: theme.labelLarge?.copyWith(
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                      PremiumCard(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Column(
+                          children: [
+                            for (
+                              var index = 0;
+                              index < group.value.length;
+                              index++
+                            ) ...[
+                              if (index > 0)
+                                const Divider(
+                                  height: 1,
+                                  color: AppColors.stroke,
+                                ),
+                              _AttendanceHistoryRow(entry: group.value[index]),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (_pagination.hasMore) ...[
+                      const SizedBox(height: AppSpacing.md),
+                      if (_loadMoreFailed)
+                        Text(
+                          'Could not load more visits. Try again.',
+                          style: theme.bodySmall?.copyWith(
+                            color: AppColors.error,
+                          ),
+                        ),
+                      OutlinedButton(
+                        onPressed: _loadingMore
+                            ? null
+                            : () => _load(append: true),
+                        child: Text(
+                          _loadingMore ? 'Loading visits…' : 'Load more visits',
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -625,12 +658,12 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
 class _MembershipTopBar extends StatelessWidget {
   const _MembershipTopBar({
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     required this.onRefresh,
   });
 
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final VoidCallback? onRefresh;
 
   @override
@@ -677,13 +710,15 @@ class _MembershipTopBar extends StatelessWidget {
                   fontWeight: FontWeight.w800,
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: AppColors.textSecondary),
-              ),
+              if (subtitle case final String text) ...[
+                const SizedBox(height: 2),
+                Text(
+                  text,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -733,138 +768,56 @@ class _FitAnimatedSection extends StatelessWidget {
   }
 }
 
-class _MembershipProfileHeader extends StatelessWidget {
-  const _MembershipProfileHeader({
+class _MembershipSummaryCard extends StatelessWidget {
+  const _MembershipSummaryCard({
     required this.gymName,
     required this.branchName,
     required this.status,
+    required this.paid,
+    required this.expiry,
   });
 
   final String gymName;
   final String branchName;
   final String status;
+  final String paid;
+  final String expiry;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final metrics = {'Status': status, 'Paid': paid, 'Expiry': expiry};
     return PremiumCard(
-      child: Row(
-        children: <Widget>[
-          Container(
-            width: 54,
-            height: 54,
-            decoration: BoxDecoration(
-              color: AppColors.surfaceSoft,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.stroke),
-            ),
-            child: const Icon(
-              Icons.fitness_center_rounded,
-              color: AppColors.primaryBright,
-              size: 26,
-            ),
-          ),
-          const SizedBox(width: 15),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  gymName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: AppColors.textPrimary,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  '$branchName • $status',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: AppColors.textSecondary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _AttendanceHeader extends StatelessWidget {
-  const _AttendanceHeader({
-    required this.latestGym,
-    required this.totalVisits,
-    required this.checkedInToday,
-    required this.enabled,
-    required this.statusMessage,
-  });
-
-  final String latestGym;
-  final int totalVisits;
-  final bool checkedInToday;
-  final bool enabled;
-  final String statusMessage;
-
-  @override
-  Widget build(BuildContext context) {
-    return PremiumCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
+        children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
+            spacing: AppSpacing.sm,
+            children: [
               Container(
-                width: 54,
-                height: 54,
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
                   color: AppColors.surfaceSoft,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AppColors.stroke),
+                  borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(
-                  checkedInToday
-                      ? Icons.verified_rounded
-                      : enabled
-                      ? Icons.directions_walk_rounded
-                      : Icons.lock_outline_rounded,
+                child: const Icon(
+                  Icons.fitness_center_rounded,
                   color: AppColors.primaryBright,
-                  size: 28,
+                  size: 22,
                 ),
               ),
-              const SizedBox(width: 15),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
+                  spacing: 4,
+                  children: [
+                    Text(gymName, style: theme.titleMedium),
                     Text(
-                      checkedInToday
-                          ? 'Checked in today'
-                          : enabled
-                          ? 'Ready to check in'
-                          : 'Attendance unavailable',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: AppColors.textPrimary,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      enabled
-                          ? totalVisits == 0
-                                ? 'Your first verified gym visit will appear below.'
-                                : 'Latest visit: $latestGym'
-                          : statusMessage,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      branchName,
+                      style: theme.bodySmall?.copyWith(
                         color: AppColors.textSecondary,
-                        fontWeight: FontWeight.w600,
-                        height: 1.35,
                       ),
                     ),
                   ],
@@ -872,29 +825,42 @@ class _AttendanceHeader extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: AppSpacing.md),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceSoft,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.stroke),
-            ),
+          const Divider(height: 24, thickness: 1, color: AppColors.stroke),
+          IntrinsicHeight(
             child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: _AttendanceStat(
-                    value: '$totalVisits',
-                    label: totalVisits == 1 ? 'Total visit' : 'Total visits',
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final metric in metrics.entries) ...[
+                  if (metric.key != metrics.keys.first)
+                    const VerticalDivider(
+                      width: 1,
+                      thickness: 1,
+                      color: AppColors.stroke,
+                    ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        spacing: 4,
+                        children: [
+                          Text(
+                            metric.value,
+                            style: theme.titleSmall,
+                            textAlign: TextAlign.center,
+                          ),
+                          Text(
+                            metric.key,
+                            style: theme.bodySmall?.copyWith(
+                              color: AppColors.textSecondary,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-                Container(width: 1, height: 32, color: AppColors.stroke),
-                Expanded(
-                  child: _AttendanceStat(
-                    value: checkedInToday ? 'Checked in' : 'Not yet',
-                    label: 'Today',
-                  ),
-                ),
+                ],
               ],
             ),
           ),
@@ -912,128 +878,62 @@ class _AttendanceStat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
     return Column(
-      children: <Widget>[
-        Text(
-          value,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-        const SizedBox(height: 3),
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
         Text(
           label,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: AppColors.textSecondary,
-            fontWeight: FontWeight.w600,
-          ),
+          style: theme.bodySmall?.copyWith(color: AppColors.textSecondary),
         ),
+        Text(value, style: theme.titleSmall),
       ],
     );
   }
 }
 
-class _BiometricAttendanceCard extends StatelessWidget {
-  const _BiometricAttendanceCard({
-    required this.attendanceEnabled,
-    required this.biometricEnabled,
-    required this.biometricRegistered,
+class _BiometricAttendanceStatus extends StatelessWidget {
+  const _BiometricAttendanceStatus({
+    required this.ready,
     required this.message,
   });
 
-  final bool attendanceEnabled;
-  final bool biometricEnabled;
-  final bool biometricRegistered;
+  final bool ready;
   final String message;
 
   @override
   Widget build(BuildContext context) {
-    final ready = attendanceEnabled && biometricEnabled && biometricRegistered;
-
-    return PremiumCard(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: AppColors.surfaceSoft,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.stroke),
-            ),
-            child: Icon(
-              ready ? Icons.fingerprint_rounded : Icons.fingerprint_outlined,
-              color: ready ? AppColors.primaryBright : AppColors.textSecondary,
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  ready ? 'Biometric check-in ready' : 'Biometric setup',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    color: AppColors.textPrimary,
-                    fontWeight: FontWeight.w800,
-                  ),
+    final theme = Theme.of(context).textTheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 12,
+      children: [
+        Icon(
+          Icons.fingerprint_rounded,
+          size: 22,
+          color: ready ? AppColors.primaryBright : AppColors.textSecondary,
+        ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 4,
+            children: [
+              Text(
+                ready ? 'Biometric check-in ready' : 'Biometric setup',
+                style: theme.titleSmall,
+              ),
+              Text(
+                message,
+                style: theme.bodySmall?.copyWith(
+                  color: AppColors.textSecondary,
                 ),
-                const SizedBox(height: 5),
-                Text(
-                  message,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: AppColors.textSecondary,
-                    height: 1.4,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FitInfoCell extends StatelessWidget {
-  const _FitInfoCell({required this.title, required this.subtitle});
-
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    return PremiumCard(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-              color: AppColors.textPrimary,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: AppColors.textSecondary,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -1203,72 +1103,60 @@ class _AttendanceHistoryRow extends StatelessWidget {
       if (branchName.isNotEmpty) branchName,
       if (method.isNotEmpty) method,
     ].join(' • ');
-    final checkedInAt = _formatDateTime(entry['checked_in_at']);
+    final checkedInRaw = entry['checked_in_at'];
+    final checkedIn = tryParseIndiaDate(checkedInRaw?.toString() ?? '');
     final windowEndRaw = entry['attendance_window_ends_at']?.toString() ?? '';
-    final checkedInRaw = entry['checked_in_at']?.toString() ?? '';
     final windowEnd = windowEndRaw.isNotEmpty
-        ? DateTime.tryParse(windowEndRaw)?.toUtc()
-        : (checkedInRaw.isNotEmpty
-              ? DateTime.tryParse(checkedInRaw)
-                    ?.toUtc()
-                    .add(const Duration(hours: 2))
-              : null);
-    final isStillInWindow =
-        windowEnd != null && windowEnd.isAfter(DateTime.now().toUtc());
+        ? tryParseIndiaDate(windowEndRaw)
+        : checkedIn?.add(const Duration(hours: 2));
+    final isStillInWindow = windowEnd?.isAfter(indiaNow()) ?? false;
     final isSystemAuto =
         entry['checkout_source'] == 'system_auto' ||
         entry['auto_checked_out'] == true;
-    final checkedOutAt = entry['checked_out_at'] != null
-        ? '${_formatDateTime(entry['checked_out_at'])}${isSystemAuto ? ' (Auto)' : ''}'
+    final checkedOutRaw = entry['checked_out_at'];
+    final checkInLabel = _formatAttendanceTime(
+      checkedInRaw,
+      sameDayAs: checkedIn,
+    );
+    final checkOutLabel = checkedOutRaw != null
+        ? _formatAttendanceTime(checkedOutRaw, sameDayAs: checkedIn)
         : isStillInWindow
         ? 'In gym'
         : 'Not recorded';
+    final theme = Theme.of(context).textTheme;
 
-    return Semantics(
-      label:
-          '$gymName, in $checkedInAt, out $checkedOutAt'
-          '${supportingDetails.isEmpty ? '' : ', $supportingDetails'}',
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const _FitRowIcon(icon: Icons.event_available_rounded),
-            const SizedBox(width: 15),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    gymName,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: AppColors.textPrimary,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    'In $checkedInAt • Out $checkedOutAt',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: AppColors.textSecondary,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  if (supportingDetails.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 2),
-                    Text(
-                      supportingDetails,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: AppColors.textMuted,
-                        height: 1.3,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(gymName, style: theme.titleSmall),
+          if (supportingDetails.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              supportingDetails,
+              style: theme.bodySmall?.copyWith(color: AppColors.textSecondary),
             ),
           ],
-        ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 12,
+            children: [
+              Expanded(
+                child: _AttendanceStat(value: checkInLabel, label: 'Check-in'),
+              ),
+              Expanded(
+                child: _AttendanceStat(
+                  value: checkOutLabel,
+                  label: isSystemAuto && checkedOutRaw != null
+                      ? 'Auto checkout'
+                      : 'Check-out',
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1536,18 +1424,15 @@ String _formatDate(Object? value) {
   return DateFormat('dd MMM yyyy').format(inIndia(date));
 }
 
-String _formatDateTime(Object? value) {
+String _formatAttendanceTime(Object? value, {DateTime? sameDayAs}) {
   final text = value?.toString().trim() ?? '';
-  if (text.isEmpty) {
-    return 'Not recorded yet';
-  }
-
-  final date = tryParseIndiaDate(text);
-  if (date == null) {
-    return text;
-  }
-
-  return DateFormat('dd MMM yyyy • hh:mm a').format(inIndia(date));
+  if (text.isEmpty) return 'Not recorded';
+  final parsed = tryParseIndiaDate(text);
+  if (parsed == null) return text;
+  final date = inIndia(parsed);
+  final sameDay =
+      sameDayAs != null && DateUtils.isSameDay(date, inIndia(sameDayAs));
+  return DateFormat(sameDay ? 'h:mm a' : 'd MMM yyyy · h:mm a').format(date);
 }
 
 String _checkInMethodLabel(Object? value) {
@@ -1564,10 +1449,6 @@ String _checkInMethodLabel(Object? value) {
     default:
       return '${_titleCase(method)} check-in';
   }
-}
-
-String _activityHistoryError(Object _) {
-  return 'We could not load your activity history. Check your connection and try again.';
 }
 
 String _formatCurrency(Object? value) {

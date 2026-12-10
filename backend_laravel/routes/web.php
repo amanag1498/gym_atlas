@@ -51,17 +51,21 @@ use App\Http\Controllers\Web\IndependentTrainerMemberInvitationController;
 use App\Http\Controllers\Web\MemberEmailInvitationController;
 use App\Http\Controllers\Web\Public\EventBookingController as PublicEventBookingController;
 use App\Http\Controllers\Web\Public\GymSelfEnrollmentController as PublicGymSelfEnrollmentController;
+use App\Http\Controllers\Web\Public\PublicSeoHubController;
 use App\Http\Controllers\Web\Public\SharedWorkoutPlanController as PublicSharedWorkoutPlanController;
 use App\Http\Controllers\Web\Public\WhatsAppOnboardingController;
 use App\Http\Controllers\Web\TrainerEmailInvitationController;
 use App\Http\Requests\Web\Public\StoreContactSubmissionRequest;
 use App\Http\Requests\Web\Public\StoreGymTrialRequest;
 use App\Models\ContactSubmission;
+use App\Models\Exercise;
 use App\Models\Facility;
 use App\Models\Gym;
 use App\Models\MemberProfile;
 use App\Models\TrainerProfile;
 use App\Models\TrialRequest;
+use App\Models\WorkoutBook;
+use Illuminate\Support\Str;
 use App\Services\Discovery\GymDiscoveryService;
 use App\Services\Platform\PlatformSettingService;
 use App\Services\Trials\TrialRequestService;
@@ -130,22 +134,47 @@ Route::get('/', function (GymDiscoveryService $discoveryService) {
 Route::get('/sitemap.xml', function () {
     $staticRoutes = collect([
         ['url' => route('public.home'), 'priority' => '1.0', 'changefreq' => 'weekly'],
+        ['url' => route('public.free-gym-crm'), 'priority' => '0.95', 'changefreq' => 'weekly'],
+        ['url' => route('public.gym-admin-app'), 'priority' => '0.9', 'changefreq' => 'monthly'],
+        ['url' => route('public.gym-biometric-attendance'), 'priority' => '0.9', 'changefreq' => 'monthly'],
+        ['url' => route('public.gym-whatsapp-automation'), 'priority' => '0.9', 'changefreq' => 'monthly'],
+        ['url' => route('public.gym-billing-and-payroll'), 'priority' => '0.9', 'changefreq' => 'monthly'],
+        ['url' => route('public.workout-tracker-app'), 'priority' => '0.95', 'changefreq' => 'weekly'],
+        ['url' => route('public.tools'), 'priority' => '0.9', 'changefreq' => 'monthly'],
+        ['url' => route('public.compare'), 'priority' => '0.9', 'changefreq' => 'monthly'],
+        ['url' => route('public.exercises.index'), 'priority' => '0.9', 'changefreq' => 'weekly'],
+        ['url' => route('public.workout-books.index'), 'priority' => '0.85', 'changefreq' => 'weekly'],
+        ['url' => route('public.foods.index'), 'priority' => '0.85', 'changefreq' => 'weekly'],
         ['url' => route('public.product'), 'priority' => '0.9', 'changefreq' => 'monthly'],
         ['url' => route('public.member-app'), 'priority' => '0.9', 'changefreq' => 'monthly'],
         ['url' => route('public.trainer-app'), 'priority' => '0.9', 'changefreq' => 'monthly'],
         ['url' => route('public.gym-management'), 'priority' => '0.9', 'changefreq' => 'monthly'],
         ['url' => route('public.how-it-works'), 'priority' => '0.8', 'changefreq' => 'monthly'],
         ['url' => route('public.gyms.index'), 'priority' => '0.9', 'changefreq' => 'daily'],
-        ['url' => route('public.for-gyms'), 'priority' => '0.8', 'changefreq' => 'monthly'],
-        ['url' => route('public.for-trainers'), 'priority' => '0.8', 'changefreq' => 'monthly'],
-        ['url' => route('public.pricing'), 'priority' => '0.7', 'changefreq' => 'monthly'],
+        ['url' => route('public.for-gyms'), 'priority' => '0.85', 'changefreq' => 'monthly'],
+        ['url' => route('public.for-trainers'), 'priority' => '0.85', 'changefreq' => 'monthly'],
+        ['url' => route('public.pricing'), 'priority' => '0.8', 'changefreq' => 'monthly'],
         ['url' => route('public.about'), 'priority' => '0.6', 'changefreq' => 'monthly'],
-        ['url' => route('public.faq'), 'priority' => '0.6', 'changefreq' => 'monthly'],
+        ['url' => route('public.faq'), 'priority' => '0.8', 'changefreq' => 'weekly'],
         ['url' => route('public.contact'), 'priority' => '0.6', 'changefreq' => 'monthly'],
         ['url' => route('public.privacy-policy'), 'priority' => '0.3', 'changefreq' => 'yearly'],
         ['url' => route('public.terms'), 'priority' => '0.3', 'changefreq' => 'yearly'],
         ['url' => route('public.account-deletion'), 'priority' => '0.3', 'changefreq' => 'yearly'],
     ]);
+
+    $indiaCityCrmRoutes = collect(PublicSeoHubController::indianCities())
+        ->map(fn (array $city): array => [
+            'url' => route('public.gym-crm-city', $city['slug']),
+            'priority' => '0.8',
+            'changefreq' => 'monthly',
+        ]);
+
+    $alternativeRoutes = collect(PublicSeoHubController::alternatives())
+        ->map(fn (array $alt): array => [
+            'url' => route('public.alternatives.show', $alt['slug']),
+            'priority' => '0.85',
+            'changefreq' => 'monthly',
+        ]);
 
     $gymRoutes = Schema::hasTable('gyms')
         ? Gym::query()
@@ -158,25 +187,136 @@ Route::get('/sitemap.xml', function () {
             ->where('is_active', true)
             ->where('status', 'active')
             ->whereNotNull('slug')
-            ->get(['slug', 'updated_at'])
-            ->map(fn (Gym $gym) => [
-                'url' => route('public.gyms.show', $gym->slug),
-                'priority' => '0.7',
-                'changefreq' => 'weekly',
-                'lastmod' => $gym->updated_at?->toAtomString(),
+            ->get(['slug', 'city', 'operational_access_enabled', 'updated_at'])
+        : collect();
+
+    $gymProfileEntries = $gymRoutes->map(fn (Gym $gym): array => [
+        'url' => route('public.gyms.show', $gym->slug),
+        'priority' => '0.7',
+        'changefreq' => 'weekly',
+        'lastmod' => $gym->updated_at?->toAtomString(),
+    ]);
+
+    $gymCityEntries = Schema::hasTable('gyms')
+        ? Gym::query()
+            ->where('public_listing_enabled', true)
+            ->where('public_listing_approval_status', 'approved')
+            ->where(function ($query): void {
+                $query->where('approval_status', 'approved')
+                    ->orWhereNull('approval_status');
+            })
+            ->where('is_active', true)
+            ->where('status', 'active')
+            ->where('operational_access_enabled', true)
+            ->whereNotNull('city')
+            ->where('city', '!=', '')
+            ->withPlatformAccess()
+            ->pluck('city')
+            ->map(fn (string $city): string => Str::slug($city))
+            ->filter()
+            ->unique()
+            ->map(fn (string $citySlug): array => [
+                'url' => route('public.gyms.city', $citySlug),
+                'priority' => '0.75',
+                'changefreq' => 'daily',
             ])
         : collect();
 
+    $workoutBookEntries = Schema::hasTable('workout_books')
+        ? WorkoutBook::query()
+            ->where('status', 'published')
+            ->whereNotNull('slug')
+            ->get(['slug', 'updated_at'])
+            ->map(fn (WorkoutBook $book): array => [
+                'url' => route('public.workout-books.show', $book->slug),
+                'priority' => '0.75',
+                'changefreq' => 'weekly',
+                'lastmod' => $book->updated_at?->toAtomString(),
+            ])
+        : collect();
+
+    $exerciseEntries = Schema::hasTable('exercises')
+        ? Exercise::query()
+            ->where('is_global', true)
+            ->where('is_active', true)
+            ->where('status', 'active')
+            ->whereNull('gym_id')
+            ->orderBy('id')
+            ->limit(2000)
+            ->get(['id', 'name', 'updated_at'])
+            ->map(fn (Exercise $exercise): array => [
+                'url' => route('public.exercises.show', [
+                    'exercise' => $exercise->id,
+                    'slug' => Str::slug($exercise->name) ?: 'exercise',
+                ]),
+                'priority' => '0.65',
+                'changefreq' => 'monthly',
+                'lastmod' => $exercise->updated_at?->toAtomString(),
+            ])
+        : collect();
+
+    $allEntries = $staticRoutes
+        ->concat($indiaCityCrmRoutes)
+        ->concat($alternativeRoutes)
+        ->concat($gymCityEntries)
+        ->concat($gymProfileEntries)
+        ->concat($workoutBookEntries)
+        ->concat($exerciseEntries)
+        ->unique('url')
+        ->values();
+
     return response()
-        ->view('public.sitemap', ['entries' => $staticRoutes->concat($gymRoutes)])
+        ->view('public.sitemap', ['entries' => $allEntries])
         ->header('Content-Type', 'application/xml; charset=UTF-8');
 })->name('public.sitemap');
 
-Route::get('/robots.txt', fn () => response(
-    "User-agent: *\nAllow: /\nSitemap: ".route('public.sitemap')."\n",
-    200,
-    ['Content-Type' => 'text/plain; charset=UTF-8'],
-))->name('public.robots');
+Route::get('/robots.txt', function () {
+    $lines = [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /admin/',
+        'Disallow: /admin/login',
+        'Disallow: /gym/login',
+        '',
+        'User-agent: GPTBot',
+        'Allow: /',
+        '',
+        'User-agent: OAI-SearchBot',
+        'Allow: /',
+        '',
+        'User-agent: ChatGPT-User',
+        'Allow: /',
+        '',
+        'User-agent: ClaudeBot',
+        'Allow: /',
+        '',
+        'User-agent: PerplexityBot',
+        'Allow: /',
+        '',
+        'User-agent: Google-Extended',
+        'Allow: /',
+        '',
+        'User-agent: Applebot-Extended',
+        'Allow: /',
+        '',
+        'Sitemap: '.route('public.sitemap'),
+        '# AI Product Reference: '.route('public.llms'),
+    ];
+
+    return response(implode("\n", $lines)."\n", 200, [
+        'Content-Type' => 'text/plain; charset=UTF-8',
+    ]);
+})->name('public.robots');
+
+Route::get('/llms.txt', fn () => response()
+    ->view('public.llms')
+    ->header('Content-Type', 'text/plain; charset=UTF-8'))
+    ->name('public.llms');
+
+Route::get('/llms-full.txt', fn () => response()
+    ->view('public.llms-full')
+    ->header('Content-Type', 'text/plain; charset=UTF-8'))
+    ->name('public.llms-full');
 
 Route::get('/gyms', function (Request $request, GymDiscoveryService $discoveryService) {
     $filters = array_filter([
@@ -257,13 +397,33 @@ Route::post('/gyms/{slug}/trial-request', function (
         ->withFragment('request-trial');
 })->name('public.gyms.trial-request');
 
+Route::get('/gyms/city/{citySlug}', [PublicSeoHubController::class, 'gymsByCity'])->name('public.gyms.city');
+
 Route::get('/gyms/{slug}', function (string $slug, GymDiscoveryService $discoveryService) {
     return view('public.gyms.show', [
         'gym' => $discoveryService->publicGymBySlug($slug),
     ]);
 })->name('public.gyms.show');
 
+Route::get('/exercises', [PublicSeoHubController::class, 'exercisesIndex'])->name('public.exercises.index');
+Route::get('/exercises/{exercise}/{slug?}', [PublicSeoHubController::class, 'exercisesShow'])
+    ->whereNumber('exercise')
+    ->name('public.exercises.show');
+Route::get('/workout-books', [PublicSeoHubController::class, 'workoutBooksIndex'])->name('public.workout-books.index');
+Route::get('/workout-books/{slug}', [PublicSeoHubController::class, 'workoutBooksShow'])->name('public.workout-books.show');
+Route::get('/foods', [PublicSeoHubController::class, 'foodsIndex'])->name('public.foods.index');
+Route::get('/gym-crm-india/{citySlug}', [PublicSeoHubController::class, 'gymCrmCity'])->name('public.gym-crm-city');
+Route::get('/alternatives/{slug}', [PublicSeoHubController::class, 'alternativeShow'])->name('public.alternatives.show');
+
 Route::view('/for-gyms', 'public.pages.for-gyms')->name('public.for-gyms');
+Route::view('/free-gym-crm', 'public.pages.free-gym-crm')->name('public.free-gym-crm');
+Route::view('/gym-admin-app', 'public.pages.gym-admin-app')->name('public.gym-admin-app');
+Route::view('/gym-biometric-attendance', 'public.pages.gym-biometric-attendance')->name('public.gym-biometric-attendance');
+Route::view('/gym-whatsapp-automation', 'public.pages.gym-whatsapp-automation')->name('public.gym-whatsapp-automation');
+Route::view('/gym-billing-and-payroll', 'public.pages.gym-billing-and-payroll')->name('public.gym-billing-and-payroll');
+Route::view('/workout-tracker-app', 'public.pages.workout-tracker-app')->name('public.workout-tracker-app');
+Route::view('/tools', 'public.pages.tools')->name('public.tools');
+Route::view('/compare', 'public.pages.compare')->name('public.compare');
 Route::view('/for-trainers', 'public.pages.for-trainers')->name('public.for-trainers');
 Route::view('/product', 'public.pages.product')->name('public.product');
 Route::view('/member-app', 'public.pages.member-app')->name('public.member-app');
@@ -311,7 +471,7 @@ Route::get('/privacy-policy', function (PlatformSettingService $platformSettingS
 })->name('public.privacy-policy');
 
 Route::get('/account-deletion', function (Request $request, PlatformSettingService $platformSettingService) {
-    $appType = in_array($request->query('app'), ['member', 'trainer'], true)
+    $appType = in_array($request->query('app'), ['member', 'trainer', 'admin'], true)
         ? (string) $request->query('app')
         : 'account';
 

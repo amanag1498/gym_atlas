@@ -179,31 +179,17 @@ class _LaunchArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textScaler = MediaQuery.textScalerOf(context);
-    final locale = Localizations.maybeLocaleOf(context);
-    final headlineStyle = DefaultTextStyle.of(context).style.merge(_headline);
-    double wordWidth(String text) => TextPainter.computeWidth(
-      text: TextSpan(text: text, style: headlineStyle),
-      textDirection: TextDirection.ltr,
-      textScaler: textScaler,
-      locale: locale,
-      maxLines: 1,
-    );
-
-    final sideWidth = math
-        .max(wordWidth(_opening), wordWidth(_closing))
-        .ceilToDouble();
     final animation = entrance;
-    if (animation == null) return _frame(1, textScaler, sideWidth);
+    if (animation == null) return _frame(1, textScaler);
 
     return AnimatedBuilder(
       key: const ValueKey('startup-loader-animation'),
       animation: animation,
-      builder: (context, child) =>
-          _frame(animation.value, textScaler, sideWidth),
+      builder: (context, child) => _frame(animation.value, textScaler),
     );
   }
 
-  Widget _frame(double progress, TextScaler textScaler, double sideWidth) {
+  Widget _frame(double progress, TextScaler textScaler) {
     final wordGap = textScaler.scale(9);
     final markSize = textScaler.scale(98);
     final logoGap = textScaler.scale(4);
@@ -245,12 +231,13 @@ class _LaunchArtwork extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             textDirection: TextDirection.ltr,
             children: [
-              SizedBox(
-                width: sideWidth,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: _typedText(_opening, typedLength),
-                ),
+              Stack(
+                alignment: Alignment.centerRight,
+                children: [
+                  // Both ends reserve the same width so the logo stays centered.
+                  _reservedWord(_closing),
+                  _typedText(_opening, typedLength),
+                ],
               ),
               SizedBox(width: wordGap),
               Stack(
@@ -332,15 +319,15 @@ class _LaunchArtwork extends StatelessWidget {
                 ],
               ),
               SizedBox(width: wordGap),
-              SizedBox(
-                width: sideWidth,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: _typedText(
+              Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  _reservedWord(_opening),
+                  _typedText(
                     _closing,
                     typedLength - _opening.length - _fitness.length - 2,
                   ),
-                ),
+                ],
               ),
             ],
           ),
@@ -348,6 +335,21 @@ class _LaunchArtwork extends StatelessWidget {
       ),
     );
   }
+
+  static Widget _reservedWord(String word) => Builder(
+    builder: (context) => RichText(
+      text: TextSpan(
+        text: word,
+        style: DefaultTextStyle.of(
+          context,
+        ).style.copyWith(color: Colors.transparent),
+      ),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      softWrap: false,
+    ),
+  );
 
   static Text _typedText(String text, int typedLength, {TextStyle? style}) {
     final visibleLength = typedLength.clamp(0, text.length);
@@ -365,6 +367,7 @@ class _LaunchArtwork extends StatelessWidget {
       style: style,
       textDirection: TextDirection.ltr,
       maxLines: 1,
+      softWrap: false,
     );
   }
 }

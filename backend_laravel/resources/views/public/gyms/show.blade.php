@@ -54,7 +54,7 @@
             <header class="gym-profile-v3__hero">
                 <div class="gym-profile-v3__identity">
                     <div class="gym-profile-v3__badges">
-                        @if($gym->is_verified)<span><i class="ti ti-rosette-discount-check"></i> Verified</span>@endif
+                        @if($gym->is_verified)<span><i class="ti ti-circle-check"></i> Verified</span>@endif
                         @if($gym->is_featured)<span>Featured</span>@endif
                         @if($gym->trial_available)<span class="is-green">Trial available</span>@endif
                     </div>
